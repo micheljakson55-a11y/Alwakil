@@ -17,7 +17,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
-   "usageMini","chatTitle","modelSelect","settingsModelSelect","themeToggle","langToggle",
+   "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
@@ -123,7 +123,6 @@
     document.querySelectorAll(".avatar").forEach(function (el) {
       el.textContent = prefs.lang === "ar" ? "ض" : "G";
     });
-    els.modelSelect.setAttribute("aria-label", t("model"));
     els.langSelect.value = prefs.lang;
     renderSuggestions();
     renderTools();
@@ -142,7 +141,7 @@
   function setModel(model) {
     if (ALLOWED_MODELS.indexOf(model) === -1) model = ALLOWED_MODELS[0];
     prefs.model = model; savePrefs();
-    els.modelSelect.value = model; els.settingsModelSelect.value = model;
+    els.settingsModelSelect.value = model;
   }
 
   /* ---------------- safe markdown ---------------- */
@@ -829,7 +828,6 @@
   els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
   els.themeSelect.addEventListener("change", function () { setTheme(els.themeSelect.value); });
   els.langSelect.addEventListener("change", function () { setLang(els.langSelect.value); });
-  els.modelSelect.addEventListener("change", function () { setModel(els.modelSelect.value); });
   els.settingsModelSelect.addEventListener("change", function () { setModel(els.settingsModelSelect.value); });
 
   var savedTimer = null;

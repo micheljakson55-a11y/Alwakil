@@ -124,8 +124,6 @@ html[dir="ltr"] .sidebar{transform:translateX(-105%)}
   backdrop-filter:blur(10px);z-index:10}
 .chat-title{flex:1;font-size:16.5px;font-weight:700;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar-actions{display:flex;align-items:center;gap:4px}
-.model-select{min-height:48px;max-width:44vw;border:1px solid var(--border);background:var(--surface);
-  border-radius:12px;padding:8px 10px;font-size:13.5px;font-weight:600}
 .lang-btn{min-height:48px;padding-inline:12px;font-size:14px}
 html[data-theme="dark"] .icon-moon{display:none}
 html[data-theme="light"] .icon-sun{display:none}
@@ -204,7 +202,6 @@ html[dir="rtl"] .code-head{padding:6px 14px 6px 8px}
 .send-btn:hover:not(:disabled){background:var(--accent-strong)}
 .stop-btn{border-radius:99px;min-height:48px}
 .stop-btn svg{width:16px;height:16px}
-.composer-hint{text-align:center;color:var(--faint);font-size:12px;margin:9px 8px 0}
 .notice{background:var(--danger-soft);border:1px solid var(--danger);color:var(--text);
   border-radius:14px;padding:12px 16px;margin-bottom:10px;font-size:14.5px}
 .attach-preview{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
@@ -217,6 +214,13 @@ html[dir="rtl"] .attach-chip{padding:6px 12px 6px 6px}
 .attach-remove{width:44px;height:44px;border:0;background:none;border-radius:10px;display:grid;place-items:center;color:var(--muted)}
 .attach-remove:hover{background:var(--danger-soft);color:var(--danger)}
 .attach-remove svg{width:16px;height:16px}
+
+.advanced-options{margin:4px 0 18px;border:1px solid var(--border);border-radius:14px;padding:4px 14px;background:var(--surface)}
+.advanced-options summary{min-height:48px;display:flex;align-items:center;cursor:pointer;font-weight:700;color:var(--muted);list-style:none}
+.advanced-options summary::-webkit-details-marker{display:none}
+.advanced-options summary::after{content:"▾";margin-inline-start:auto;color:var(--faint)}
+.advanced-options[open] summary::after{content:"▴"}
+.advanced-options .field{margin-bottom:14px}
 
 /* ---------- Panels ---------- */
 .panel-backdrop{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.55);
@@ -276,10 +280,8 @@ button.tool-card:hover{border-color:var(--accent)}
   .panel-backdrop{align-items:center;padding:24px}
   .panel{border-radius:24px}
   .chat-inner{padding-inline:24px}
-  .model-select{max-width:none}
 }
 @media (max-width:420px){
-  .model-select{max-width:34vw}
   .chat-title{display:none}
   .topbar{justify-content:space-between}
 }
