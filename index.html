@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="الوكيل — مساعد ذكي بالعربية أولاً. ALWAKIL, an Arabic-first AI assistant.">
+<meta name="color-scheme" content="dark light">
+<title>الوكيل | ALWAKIL</title>
+<script>
+/* Apply saved language/theme before first paint (no flash). */
+(function(){try{var p=JSON.parse(localStorage.getItem("alwakil_prefs_v1")||"{}");
+var lang=p.lang==="en"?"en":"ar";
+var theme=(p.theme==="light"||p.theme==="dark")?p.theme:
+ (window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");
+document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
+document.documentElement.dataset.theme=theme;}catch(e){}})();
+</script>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip-link" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
+
+<div class="app" id="app">
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar" aria-label="ALWAKIL">
+    <div class="sidebar-head">
+      <a class="brand" href="#" id="brandHome" aria-label="ALWAKIL">
+        <span class="brand-mark" aria-hidden="true">و</span>
+        <span class="brand-text">
+          <strong data-i18n="appName">الوكيل</strong>
+          <small data-i18n="tagline">مساعدك الذكي بالعربية أولاً</small>
+        </span>
+      </a>
+      <button type="button" class="icon-btn sidebar-close" id="sidebarClose" data-i18n-aria="closeMenu" aria-label="إغلاق القائمة">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <button type="button" class="btn btn-primary btn-block" id="newChatBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      <span data-i18n="newChat">محادثة جديدة</span>
+    </button>
+
+    <nav class="sidebar-nav" aria-label="ALWAKIL">
+      <button type="button" class="nav-item" data-open-panel="explorePanel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+        <span data-i18n="explore">استكشف الأدوات</span>
+      </button>
+      <button type="button" class="nav-item" data-open-panel="settingsPanel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg>
+        <span data-i18n="settings">الإعدادات</span>
+      </button>
+      <button type="button" class="nav-item" data-open-panel="subscriptionPanel">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-1.6 10H4.6L3 8z"/></svg>
+        <span data-i18n="subscription">الاشتراك</span>
+        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+      </button>
+    </nav>
+
+    <h2 class="sidebar-section" data-i18n="history">المحادثات</h2>
+    <div class="history" id="historyList" role="list"></div>
+    <p class="history-empty" id="historyEmpty" data-i18n="noHistory">لا توجد محادثات بعد. ابدأ أول محادثة.</p>
+
+    <div class="sidebar-foot">
+      <div class="usage-mini" id="usageMini" aria-live="polite"></div>
+      <button type="button" class="profile-row" data-open-panel="profilePanel">
+        <span class="avatar" aria-hidden="true">ض</span>
+        <span class="profile-meta">
+          <strong data-i18n="guest">ضيف</strong>
+          <small data-i18n="accountSoon">الحسابات قادمة قريباً</small>
+        </span>
+      </button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <!-- Main -->
+  <main class="main">
+    <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" id="menuBtn" data-i18n-aria="openMenu" aria-label="فتح القائمة" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+      <h1 class="chat-title" id="chatTitle" data-i18n="appName">الوكيل</h1>
+      <div class="topbar-actions">
+        <label class="model-wrap">
+          <span class="visually-hidden" data-i18n="model">النموذج</span>
+          <select id="modelSelect" class="model-select" aria-label="Model">
+            <option value="gemini-flash-lite-latest" data-i18n="modelFast">Gemini Flash Lite — سريع</option>
+            <option value="gemini-2.5-flash" data-i18n="modelFlash">Gemini 2.5 Flash — أذكى</option>
+            <option value="claude" disabled data-i18n="modelClaudeSoon">Claude — قريباً</option>
+            <option value="openai" disabled data-i18n="modelOpenAISoon">OpenAI — قريباً</option>
+          </select>
+        </label>
+        <button type="button" class="icon-btn" id="themeToggle" data-i18n-aria="toggleTheme" aria-label="تبديل المظهر">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+        <button type="button" class="btn btn-ghost lang-btn" id="langToggle" data-i18n="toggleLanguage">English</button>
+      </div>
+    </header>
+
+    <section class="chat-scroll" id="chatScroll">
+      <div class="chat-inner">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-mark" aria-hidden="true">و</div>
+          <h2 data-i18n="emptyTitle">كيف أقدر أساعدك اليوم؟</h2>
+          <p data-i18n="emptyDesc">اسأل، اكتب، برمج، أو أرفق صورة أو ملفاً لتحليله.</p>
+          <div class="suggestions" id="suggestions"></div>
+        </div>
+        <div class="messages" id="messages" aria-live="off"></div>
+        <p class="visually-hidden" role="status" aria-live="polite" id="liveStatus"></p>
+      </div>
+    </section>
+
+    <footer class="composer-wrap">
+      <div class="composer-inner">
+        <div class="notice" id="notice" role="alert" hidden></div>
+        <div class="attach-preview" id="attachPreview" hidden></div>
+        <form class="composer" id="composerForm">
+          <button type="button" class="icon-btn attach-btn" id="attachBtn" data-i18n-aria="attach" data-i18n-title="attachHint" aria-label="إرفاق صورة أو ملف">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.8 1.8 0 0 1-2.6-2.6L15 8.2"/></svg>
+          </button>
+          <input type="file" id="fileInput" hidden multiple
+                 accept="image/*,text/*,.pdf,.md,.markdown,.json,.csv,.txt,application/pdf">
+          <label class="visually-hidden" for="composerInput" data-i18n="composerPlaceholder">اكتب رسالتك للوكيل…</label>
+          <textarea id="composerInput" rows="1" dir="auto" autocomplete="off"
+                    data-i18n-placeholder="composerPlaceholder" placeholder="اكتب رسالتك للوكيل…"></textarea>
+          <button type="button" class="btn btn-danger stop-btn" id="stopBtn" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+            <span data-i18n="stop">إيقاف التوليد</span>
+          </button>
+          <button type="submit" class="send-btn" id="sendBtn" data-i18n-aria="send" aria-label="إرسال" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </form>
+        <p class="composer-hint" data-i18n="composerHint">Enter للإرسال، Shift+Enter لسطر جديد. قد يخطئ الذكاء الاصطناعي — تحقق من المعلومات المهمة.</p>
+      </div>
+    </footer>
+  </main>
+</div>
+
+<!-- Explore panel -->
+<div class="panel-backdrop" id="explorePanel" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="exploreTitle">
+    <header class="panel-head">
+      <h2 id="exploreTitle" data-i18n="explore">استكشف الأدوات</h2>
+      <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <p class="panel-desc" data-i18n="exploreDesc">ما يعمل الآن موسوم بوضوح، وما لم يُطلق بعد موسوم «قريباً» — بدون مزايا وهمية.</p>
+    <div class="tool-grid" id="toolGrid"></div>
+  </section>
+</div>
+
+<!-- Settings panel -->
+<div class="panel-backdrop" id="settingsPanel" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <header class="panel-head">
+      <h2 id="settingsTitle" data-i18n="settings">الإعدادات</h2>
+      <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <div class="field">
+      <label for="themeSelect" data-i18n="theme">المظهر</label>
+      <select id="themeSelect" class="input">
+        <option value="dark" data-i18n="themeDark">داكن</option>
+        <option value="light" data-i18n="themeLight">فاتح</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="langSelect" data-i18n="language">اللغة</label>
+      <select id="langSelect" class="input">
+        <option value="ar" data-i18n="langAr">العربية</option>
+        <option value="en" data-i18n="langEn">English</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="settingsModelSelect" data-i18n="model">النموذج</label>
+      <select id="settingsModelSelect" class="input">
+        <option value="gemini-flash-lite-latest" data-i18n="modelFast">Gemini Flash Lite — سريع</option>
+        <option value="gemini-2.5-flash" data-i18n="modelFlash">Gemini 2.5 Flash — أذكى</option>
+        <option value="claude" disabled data-i18n="modelClaudeSoon">Claude — قريباً</option>
+        <option value="openai" disabled data-i18n="modelOpenAISoon">OpenAI — قريباً</option>
+      </select>
+    </div>
+
+    <h3 class="panel-sub" data-i18n="memoryTitle">الذاكرة والتفضيلات</h3>
+    <p class="panel-desc" data-i18n="memoryDesc">تُحفظ على هذا الجهاز فقط وتُرسل كتلميح مع كل طلب لتخصيص الردود.</p>
+    <div class="field">
+      <label for="memoryName" data-i18n="memoryName">اسمك (اختياري)</label>
+      <input id="memoryName" class="input" type="text" maxlength="60" autocomplete="name"
+             data-i18n-placeholder="memoryNamePlaceholder" placeholder="مثال: عبدالرحمن">
+    </div>
+    <div class="field">
+      <label for="memoryStyle" data-i18n="memoryStyle">أسلوب الرد المفضل</label>
+      <select id="memoryStyle" class="input">
+        <option value="" data-i18n="styleDefault">افتراضي</option>
+        <option value="concise" data-i18n="styleConcise">مختصر ومباشر</option>
+        <option value="detailed" data-i18n="styleDetailed">مفصّل مع أمثلة</option>
+        <option value="friendly" data-i18n="styleFriendly">ودود وبسيط</option>
+        <option value="formal" data-i18n="styleFormal">رسمي واحترافي</option>
+      </select>
+    </div>
+    <p class="saved-note" id="savedNote" role="status" aria-live="polite"></p>
+
+    <h3 class="panel-sub" data-i18n="usage">الاستخدام اليومي</h3>
+    <div class="usage-box" id="usageBox"></div>
+    <p class="panel-desc" data-i18n="usageNote">عدّاد محلي على هذا الجهاز لأغراض التجربة، وليس فاتورة أو حداً من الخادم.</p>
+
+    <h3 class="panel-sub" data-i18n="dataTitle">بيانات هذا الجهاز</h3>
+    <p class="panel-desc" data-i18n="dataDesc">المحادثات والتفضيلات وعدّاد الاستخدام محفوظة محلياً في متصفحك.</p>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost" id="clearMemoryBtn" data-i18n="clearMemory">مسح الذاكرة</button>
+      <button type="button" class="btn btn-ghost btn-danger-text" id="clearChatsBtn" data-i18n="clearChats">مسح كل المحادثات</button>
+    </div>
+  </section>
+</div>
+
+<!-- Profile panel -->
+<div class="panel-backdrop" id="profilePanel" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="profileTitle">
+    <header class="panel-head">
+      <h2 id="profileTitle" data-i18n="profile">الملف الشخصي</h2>
+      <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <div class="profile-card">
+      <span class="avatar avatar-lg" aria-hidden="true">ض</span>
+      <div>
+        <strong data-i18n="guest">ضيف</strong>
+        <p data-i18n="guestDesc">تستخدم الوكيل كضيف. تُحفظ محادثاتك وتفضيلاتك على هذا الجهاز فقط.</p>
+      </div>
+    </div>
+    <div class="honest-box">
+      <strong data-i18n="accountSoon">الحسابات قادمة قريباً</strong>
+      <p data-i18n="accountSoonDesc">ستُفعَّل الحسابات لاحقاً عبر Supabase Auth للمزامنة بين الأجهزة. لا يوجد تسجيل دخول متاح حالياً، ولن نطلب منك كلمة مرور هنا.</p>
+      <button type="button" class="btn btn-ghost" disabled data-i18n="signInSoon">تسجيل الدخول — قريباً</button>
+    </div>
+  </section>
+</div>
+
+<!-- Subscription panel -->
+<div class="panel-backdrop" id="subscriptionPanel" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="subscriptionTitle">
+    <header class="panel-head">
+      <h2 id="subscriptionTitle" data-i18n="subscription">الاشتراك</h2>
+      <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <p class="panel-desc" data-i18n="subSoonDesc">لا يوجد دفع متاح حالياً. عندما تُطلق الخطط المدفوعة ستظهر هنا بأسعار واضحة قبل أي عملية شراء.</p>
+    <div class="plan-grid">
+      <article class="plan-card is-current">
+        <span class="badge badge-available" data-i18n="currentPlan">خطتك الحالية</span>
+        <h3 data-i18n="subFree">المجانية</h3>
+        <p data-i18n="subFreeDesc">المحادثة والتحليل الأساسي ضمن الحد اليومي على هذا الجهاز.</p>
+        <p class="plan-limit" id="planLimit"></p>
+      </article>
+      <article class="plan-card">
+        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+        <h3 data-i18n="subPro">الاحترافية</h3>
+        <p data-i18n="subProDesc">حدود أعلى ومزايا إضافية — لم تُطلق بعد.</p>
+        <button type="button" class="btn btn-ghost" disabled data-i18n="checkoutSoon">الاشتراك — قريباً</button>
+      </article>
+    </div>
+    <strong class="visually-hidden" data-i18n="subSoon">الخطط المدفوعة قادمة قريباً</strong>
+  </section>
+</div>
+
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

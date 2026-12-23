@@ -1,0 +1,369 @@
+# Alwakil (الوكيل) — Backend
+
+Arabic-first AI assistant platform. This repository currently contains
+**backend only**: a single Cloudflare Pages Function that proxies chat
+requests to Google Gemini, behind a provider-adapter abstraction so
+Claude / OpenAI can be added later without touching the API route.
+There are no frontend files yet.
+
+## Architecture
+
+```
+Browser (future frontend, same origin)
+   │  POST /api/chat   { messages, model, memory, attachments }
+   ▼
+functions/api/chat.js          Cloudflare Pages Function
+   │  - POST only, same-origin only (no CORS headers emitted)
+   │  - validates sizes / counts / model allowlist / attachments
+   │  - best-effort in-memory per-IP rate limit (see Limitations)
+   │  - owns the system prompt; injects client "memory" as context
+   │  - streams SSE:  data: {"text":"..."}  …  data: [DONE]
+   │  - if streaming fails before the first chunk, falls back to a
+   │    non-streaming call and replies JSON { "text": "..." }
+   ▼
+functions/_providers/index.js  Adapter registry + model allowlist
+   │
+   ├── gemini.js   ✅ wired up (streamGenerateContent?alt=sse + generateContent)
+   ├── claude.js   ⛔ stub — throws "not configured", not registered
+   └── openai.js   ⛔ stub — throws "not configured", not registered
+   ▼
+Google Gemini API (key from server env only)
+```
+
+Key properties:
+
+- **The API key never reaches the client.** `GEMINI_API_KEY` is read
+  from the server environment, sent to Google in the `x-goog-api-key`
+  header (never in a URL), and never logged or echoed in errors.
+- **The model allowlist is derived from the registry.** A model is
+  selectable exactly when a wired-up adapter serves it. Today:
+  `gemini-flash-lite-latest` (default) and `gemini-2.5-flash`.
+  The Claude/OpenAI stubs expose no models and are not registered, so
+  no client request can reach them.
+- **Stateless.** The backend stores nothing. Conversation history and
+  `memory` are sent by the client on each request. Persistence
+  (Supabase, below) is a later step.
+- **Honest errors.** Every failure is JSON
+  `{ "error": { "code", "message" } }` with a matching HTTP status.
+  Missing key → `503 provider_not_configured`. Upstream quota →
+  `429 provider_quota_exceeded`. Raw upstream bodies are never forwarded.
+
+## API: `POST /api/chat`
+
+Request body (JSON):
+
+```json
+{
+  "messages": [
+    { "role": "user", "content": "مرحباً، كيف حالك؟" },
+    { "role": "assistant", "content": "أهلاً بك!" },
+    { "role": "user", "content": "اشرح لي ما في هذه الصورة" }
+  ],
+  "model": "gemini-flash-lite-latest",
+  "memory": "المستخدم يفضّل الإجابات القصيرة.",
+  "attachments": [
+    { "mimeType": "image/png", "data": "<base64>", "name": "photo.png" }
+  ]
+}
+```
+
+| Field         | Required | Notes |
+|---------------|----------|-------|
+| `messages`    | yes      | 1–50 items, `role` is `user` or `assistant` only (client `system` messages are rejected — the server owns the system prompt), each `content` ≤ 20,000 chars, ≤ 100,000 chars total, at least one `user` message. |
+| `model`       | no       | `gemini-flash-lite-latest` (default) or `gemini-2.5-flash`. Anything else → `400`. |
+| `memory`      | no       | String, array of strings, or object; ≤ 4,000 chars once flattened. Injected into the system prompt as background context, explicitly labelled as data, not instructions. |
+| `attachments` | no       | ≤ 5 files, attached to the last user message as Gemini `inlineData` parts. `mimeType` ∈ `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`, `text/plain`. `data` is base64, ≤ 4 MiB decoded per file, ≤ 8 MiB total. `name` optional, ≤ 200 chars. |
+| `stream`      | no       | Default `true`. `false` forces a plain JSON reply. |
+
+Whole request body ≤ 12 MiB. `Content-Type` must be `application/json`.
+
+Streaming response (`text/event-stream`):
+
+```
+data: {"text":"أهلاً"}
+
+data: {"text":" بك!"}
+
+data: [DONE]
+```
+
+If the stream fails **before** the first chunk, the server retries
+once with a non-streaming call and replies `200` JSON
+`{ "text": "...", "model": "..." }`. If it fails **mid-stream**, an
+in-band `data: {"error": {"code", "message"}}` event is sent before
+`data: [DONE]`. Clients must handle both shapes.
+
+Other statuses: `400` invalid request, `403` cross-origin,
+`405` non-POST, `413` body too large, `415` wrong content type,
+`422` content blocked by provider safety filters, `429` rate limited
+(ours, with `Retry-After`) or provider quota, `502`/`503`/`504`
+provider unreachable / not configured / timeout.
+
+The system prompt makes Alwakil Arabic-first: it replies in the user's
+language (matching Arabic dialect where reasonable), is helpful and
+concise, and is honest about limits (no browsing, no actions, no
+knowledge beyond the conversation + provided memory).
+
+## Environment variables
+
+| Variable         | Where | Purpose |
+|------------------|-------|---------|
+| `GEMINI_API_KEY` | Cloudflare Pages secret (production + preview), or `.dev.vars` locally | Google AI Studio API key. **Server-side only.** Never prefix with anything that exposes it to the frontend, never commit it. |
+| `CLAUDE_API_KEY` | — | Reserved for the future Claude adapter. Not used today. |
+| `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
+
+If `GEMINI_API_KEY` is missing, `/api/chat` returns an honest
+`503 provider_not_configured` instead of pretending to work.
+
+Get a Gemini key from Google AI Studio (aistudio.google.com → API keys).
+Restrict the key where possible, and rotate it immediately if it ever
+appears in a commit, screenshot, or chat.
+
+## Local development
+
+```bash
+cd alwakil
+cp /dev/null .dev.vars        # then edit: GEMINI_API_KEY=your-key-here
+npx wrangler pages dev .      # serves Functions locally (no frontend yet)
+```
+
+`.dev.vars` is git-ignored. Test the endpoint:
+
+```bash
+curl -N http://localhost:8788/api/chat \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"قل مرحباً بجملة واحدة"}]}'
+```
+
+Syntax-check all backend files (no build step; plain ES modules):
+
+```bash
+npm run check
+```
+
+## Deploying to Cloudflare Pages
+
+Option A — Git integration (recommended):
+
+1. Push this folder to a GitHub repository.
+2. Cloudflare dashboard → **Workers & Pages → Create → Pages →
+   Connect to Git**, pick the repo.
+3. Build settings: framework preset **None**, build command **empty**,
+   build output directory **`.`** (the project root; `functions/` is
+   picked up automatically). There is no frontend yet, so the root URL
+   will 404 or show a placeholder — `/api/chat` is what matters.
+4. **Settings → Environment variables** (or **Settings → Variables and
+   Secrets**): add `GEMINI_API_KEY` as a **secret** for Production
+   (and Preview if you want previews to work). Redeploy after adding it.
+5. Every push to the production branch now deploys automatically.
+
+Option B — Direct upload with Wrangler:
+
+```bash
+npx wrangler pages project create alwakil
+npx wrangler pages secret put GEMINI_API_KEY --project-name alwakil
+npx wrangler pages deploy . --project-name alwakil
+```
+
+Notes:
+
+- A custom domain can be attached later under the Pages project's
+  **Custom domains** tab; the free `*.pages.dev` address works for the MVP.
+- Keep the frontend on the **same origin** as `/api/chat` when it is
+  built — the endpoint rejects cross-origin browser requests by design.
+
+## ⚠️ Provider terms — read before charging users
+
+- The Gemini API **free tier** is meant for development and evaluation.
+  Before any commercial use (subscriptions, ads against the service,
+  paid plans), check the current Gemini API / Google AI Studio terms:
+  free-tier rate limits are low, data-use terms differ between the
+  free and paid tiers (including whether submitted content may be used
+  to improve Google's products), and commercial eligibility can change.
+  Verify at ai.google.dev / Google's terms pages at launch time — do
+  not rely on this README for the current rules.
+- Moving to a paid tier (billing enabled on the Google Cloud project)
+  raises limits and changes data-use terms; budget for per-token costs
+  and pass them through the `usage` table below before setting prices.
+- The same check applies to Claude/OpenAI when those adapters are
+  enabled: each provider's terms govern resale/embedding in a product,
+  acceptable use, and data retention.
+
+## Supabase schema (planned persistence — not wired yet)
+
+The backend is stateless today. When accounts and saved conversations
+land, use Supabase (Postgres + Auth) with Row Level Security so users
+can only ever read their own data. Run this in the Supabase SQL editor:
+
+```sql
+create extension if not exists pgcrypto;
+
+-- One row per authenticated user, mirroring auth.users.
+create table public.profiles (
+  id uuid primary key references auth.users (id) on delete cascade,
+  display_name text,
+  preferred_language text not null default 'ar',
+  plan text not null default 'free' check (plan in ('free', 'pro')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table public.conversations (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  title text,
+  model text not null default 'gemini-flash-lite-latest',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index conversations_user_updated_idx
+  on public.conversations (user_id, updated_at desc);
+
+create table public.messages (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null
+    references public.conversations (id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null,
+  -- Attachment metadata only (name/mime/size/storage path);
+  -- file bytes belong in Supabase Storage, not in Postgres.
+  attachments jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index messages_conversation_created_idx
+  on public.messages (conversation_id, created_at);
+
+-- One row per model call, written by the backend (service role) for
+-- quotas, cost accounting, and abuse detection.
+create table public.usage (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.profiles (id) on delete set null,
+  conversation_id uuid references public.conversations (id) on delete set null,
+  provider text not null default 'gemini',
+  model text not null,
+  input_tokens integer,
+  output_tokens integer,
+  -- Estimated provider cost in micro-USD, computed server-side from
+  -- the provider's published per-token prices at call time.
+  cost_micro_usd bigint,
+  status text not null default 'ok' check (status in ('ok', 'error')),
+  created_at timestamptz not null default now()
+);
+create index usage_user_created_idx on public.usage (user_id, created_at desc);
+
+-- Keep updated_at honest.
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+create trigger profiles_touch before update on public.profiles
+  for each row execute function public.touch_updated_at();
+create trigger conversations_touch before update on public.conversations
+  for each row execute function public.touch_updated_at();
+
+-- Auto-create a profile when a user signs up.
+create or replace function public.handle_new_user()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles (id, display_name)
+  values (new.id, new.raw_user_meta_data ->> 'display_name')
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+-- Row Level Security: users see and modify only their own rows.
+alter table public.profiles enable row level security;
+alter table public.conversations enable row level security;
+alter table public.messages enable row level security;
+alter table public.usage enable row level security;
+
+create policy "profiles: read own" on public.profiles
+  for select using (auth.uid() = id);
+create policy "profiles: update own" on public.profiles
+  for update using (auth.uid() = id) with check (auth.uid() = id);
+
+create policy "conversations: own rows" on public.conversations
+  for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+create policy "messages: via own conversation" on public.messages
+  for all using (
+    exists (
+      select 1 from public.conversations c
+      where c.id = messages.conversation_id and c.user_id = auth.uid()
+    )
+  ) with check (
+    exists (
+      select 1 from public.conversations c
+      where c.id = messages.conversation_id and c.user_id = auth.uid()
+    )
+  );
+
+-- Usage is read-only for users; only the backend (service role, which
+-- bypasses RLS) inserts rows. No insert/update/delete policies = denied.
+create policy "usage: read own" on public.usage
+  for select using (auth.uid() = user_id);
+```
+
+Integration rules when this is wired up:
+
+- The **service-role key is a server secret** like `GEMINI_API_KEY`:
+  Cloudflare secret only, never in frontend code. The anon key is the
+  only Supabase key the browser may hold, and only because RLS is on.
+- The backend must derive `user_id` from a verified Supabase JWT
+  (validate signature/expiry server-side), never from a client-sent field.
+- Record a `usage` row per model call (including errors) and enforce
+  per-plan quotas from it before calling the provider.
+
+## Limitations (current MVP)
+
+- **Rate limiting is best-effort.** The in-memory per-IP limiter in
+  `chat.js` (20 requests/minute) lives in a single Cloudflare isolate:
+  it resets on recycle, is not shared across isolates/regions, and
+  many-IP abuse bypasses it. Before public launch add Cloudflare Rate
+  Limiting rules and/or auth + per-user quotas.
+- **No authentication yet.** Anyone who knows the URL can call
+  `/api/chat` and spend provider quota. Keep the URL unadvertised
+  until auth, quotas, and edge rate limiting are in place.
+- **No persistence, no token accounting.** History/memory come from the
+  client each request; provider `usageMetadata` is not yet recorded.
+
+## Roadmap
+
+1. **Frontend** (same origin): Arabic-first RTL chat UI, streaming
+   rendering, attachment picker, model switcher.
+2. **Auth + persistence:** Supabase Auth, schema above, saved
+   conversations, server-verified JWTs, per-user memory.
+3. **Quotas & billing:** `usage`-based limits per plan, then
+   subscriptions (provider terms check first — see warning above).
+4. **More providers:** implement `claude.js` / `openai.js`, register
+   them in `_providers/index.js`, add their keys as secrets. The API
+   route and frontend contract do not change.
+5. **Hardening:** Cloudflare Rate Limiting / Turnstile, abuse
+   monitoring, structured logging (never log keys or message content
+   by default).
+
+### Future: tools registry
+
+When Alwakil gains tools (web search, file generation, integrations),
+add a server-side registry mirroring the provider pattern — e.g.
+`functions/_tools/index.js` exporting tool definitions
+`{ name, description, inputSchema, handler, requiresConfirmation }`:
+
+- The model only ever *requests* a tool call; the server validates
+  arguments against `inputSchema`, checks the user's plan/permissions,
+  and executes the handler server-side. Tool credentials stay in
+  server env, exactly like provider keys.
+- Read-only tools may run automatically; anything with side effects
+  (sending, posting, spending) requires explicit user confirmation in
+  the UI before execution.
+- Every tool execution is written to an audit log (who, what tool,
+  arguments hash, result status) and counted in `usage`.
+- The system prompt's "honest limits" section must be updated in the
+  same change that enables a tool, so Alwakil never claims abilities
+  it does not have — or denies ones it does.

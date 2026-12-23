@@ -1,0 +1,863 @@
+/* ALWAKIL frontend — vanilla JS, no build step, no API keys in the browser.
+   Backend contract: POST /api/chat {messages, model, attachments, memory}
+   Response: SSE (data: {"text":"<delta>"} … data: [DONE], or {"error":…})
+             or JSON fallback {text} / {error}. */
+(function () {
+  "use strict";
+
+  var DAILY_LIMIT = 50;                 // local daily message limit (configurable)
+  var MAX_ATTACHMENTS = 3;
+  var MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024; // 4MB each
+  var CHATS_KEY = "alwakil_chats_v1";
+  var USAGE_KEY = "alwakil_usage_v1";
+  var PREFS_KEY = "alwakil_prefs_v1";
+  var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
+  var I18N = window.ALWAKIL_I18N || { ar: {}, en: {} };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var els = {};
+  ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
+   "usageMini","chatTitle","modelSelect","settingsModelSelect","themeToggle","langToggle",
+   "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
+   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","toolGrid",
+   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
+   "clearMemoryBtn","clearChatsBtn"].forEach(function (id) { els[id] = $(id); });
+
+  /* ---------------- state ---------------- */
+  function loadJSON(key, fallback) {
+    try { var v = JSON.parse(localStorage.getItem(key) || "null"); return v == null ? fallback : v; }
+    catch (e) { return fallback; }
+  }
+  function saveJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+    catch (e) { return false; }
+  }
+
+  var prefs = loadJSON(PREFS_KEY, {});
+  if (prefs.lang !== "en" && prefs.lang !== "ar") prefs.lang = "ar";
+  if (prefs.theme !== "light" && prefs.theme !== "dark") {
+    prefs.theme = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  if (ALLOWED_MODELS.indexOf(prefs.model) === -1) prefs.model = ALLOWED_MODELS[0];
+  prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
+  prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
+
+  var chats = loadJSON(CHATS_KEY, []);
+  if (!Array.isArray(chats)) chats = [];
+  chats = chats.filter(function (c) { return c && c.id && Array.isArray(c.messages); });
+  var activeChatId = prefs.activeChatId || null;
+  if (!chats.some(function (c) { return c.id === activeChatId; })) activeChatId = null;
+
+  var pendingAttachments = []; // {name, mimeType, data(base64), size}
+  var generating = false;
+  var abortController = null;
+  var lastRequest = null;      // {chatId, userContent, attachments} for regenerate in-session
+  var codeStore = {};          // id -> raw code, for copy buttons
+  var codeSeq = 0;
+  var lastFocused = null;
+
+  function t(key) {
+    return (I18N[prefs.lang] && I18N[prefs.lang][key]) || I18N.ar[key] || key;
+  }
+  function savePrefs() { prefs.activeChatId = activeChatId; saveJSON(PREFS_KEY, prefs); }
+  function saveChats() { saveJSON(CHATS_KEY, chats); }
+  function activeChat() {
+    for (var i = 0; i < chats.length; i++) if (chats[i].id === activeChatId) return chats[i];
+    return null;
+  }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+
+  /* ---------------- usage (local daily counter) ---------------- */
+  function todayKey() {
+    var d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function getUsage() {
+    var u = loadJSON(USAGE_KEY, null);
+    if (!u || u.date !== todayKey() || typeof u.count !== "number") {
+      u = { date: todayKey(), count: 0 };
+      saveJSON(USAGE_KEY, u);
+    }
+    return u;
+  }
+  function incrementUsage() {
+    var u = getUsage(); u.count += 1; saveJSON(USAGE_KEY, u); renderUsage(); return u;
+  }
+  function renderUsage() {
+    var u = getUsage();
+    var pct = Math.min(100, Math.round((u.count / DAILY_LIMIT) * 100));
+    var label = t("usage") + ": " + u.count + " " + t("usageOf") + " " + DAILY_LIMIT + " " + t("usageMessages");
+    els.usageMini.textContent = "";
+    var span = document.createElement("span"); span.textContent = label;
+    var bar = document.createElement("div"); bar.className = "usage-bar"; bar.setAttribute("aria-hidden", "true");
+    var fill = document.createElement("i"); fill.style.width = pct + "%"; bar.appendChild(fill);
+    els.usageMini.append(span, bar);
+    els.usageBox.textContent = "";
+    var strong = document.createElement("strong"); strong.textContent = label;
+    var bar2 = bar.cloneNode(true);
+    var limit = document.createElement("div");
+    limit.style.marginTop = "8px"; limit.style.color = "var(--muted)"; limit.style.fontSize = "13.5px";
+    limit.textContent = t("dailyLimit") + ": " + DAILY_LIMIT + " " + t("usageMessages");
+    els.usageBox.append(strong, bar2, limit);
+    els.planLimit.textContent = t("dailyLimit") + ": " + DAILY_LIMIT + " " + t("usageMessages");
+  }
+
+  /* ---------------- i18n / theme ---------------- */
+  function applyI18n() {
+    document.documentElement.lang = prefs.lang;
+    document.documentElement.dir = prefs.lang === "ar" ? "rtl" : "ltr";
+    document.title = prefs.lang === "ar" ? "الوكيل | ALWAKIL" : "ALWAKIL | الوكيل";
+    document.querySelectorAll("[data-i18n]").forEach(function (el) {
+      if (el.id === "chatTitle") return; // dynamic
+      el.textContent = t(el.getAttribute("data-i18n"));
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {
+      el.placeholder = t(el.getAttribute("data-i18n-placeholder"));
+    });
+    document.querySelectorAll("[data-i18n-aria]").forEach(function (el) {
+      el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria")));
+    });
+    document.querySelectorAll("[data-i18n-title]").forEach(function (el) {
+      el.title = t(el.getAttribute("data-i18n-title"));
+    });
+    document.querySelectorAll(".avatar").forEach(function (el) {
+      el.textContent = prefs.lang === "ar" ? "ض" : "G";
+    });
+    els.modelSelect.setAttribute("aria-label", t("model"));
+    els.langSelect.value = prefs.lang;
+    renderSuggestions();
+    renderTools();
+    renderHistory();
+    renderMessages();
+    renderUsage();
+    renderAttachPreview();
+    updateSendState();
+  }
+  function applyTheme() {
+    document.documentElement.dataset.theme = prefs.theme;
+    els.themeSelect.value = prefs.theme;
+  }
+  function setLang(lang) { prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
+  function setTheme(theme) { prefs.theme = theme === "light" ? "light" : "dark"; savePrefs(); applyTheme(); }
+  function setModel(model) {
+    if (ALLOWED_MODELS.indexOf(model) === -1) model = ALLOWED_MODELS[0];
+    prefs.model = model; savePrefs();
+    els.modelSelect.value = model; els.settingsModelSelect.value = model;
+  }
+
+  /* ---------------- safe markdown ---------------- */
+  function escapeHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+  var ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+
+  function renderInline(escaped) {
+    var codes = [];
+    var out = escaped.replace(/`([^`\n]+)`/g, function (_, c) {
+      codes.push("<code>" + c + "</code>");
+      return "\u0001" + (codes.length - 1) + "\u0001";
+    });
+    out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|mailto:[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    out = out.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+    out = out.replace(/\u0001(\d+)\u0001/g, function (_, i) { return codes[Number(i)]; });
+    return out;
+  }
+
+  function renderMarkdown(src) {
+    var blocks = [];
+    var text = String(src == null ? "" : src).replace(
+      /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g,
+      function (_, lang, code) {
+        var id = "c" + (++codeSeq);
+        codeStore[id] = code.replace(/\n$/, "");
+        var label = escapeHtml((lang || "").trim().slice(0, 30)) || "code";
+        blocks.push(
+          '<div class="code-block"><div class="code-head"><span>' + label + "</span>" +
+          '<button type="button" class="code-copy" data-copy-code="' + id + '" aria-label="' +
+          escapeHtml(t("copyCode")) + '">' + ICON_COPY + "<span>" + escapeHtml(t("copy")) + "</span></button></div>" +
+          "<pre><code>" + escapeHtml(codeStore[id]) + "</code></pre></div>"
+        );
+        return "\n\u0000" + (blocks.length - 1) + "\u0000\n";
+      });
+
+    var lines = text.split("\n"), html = [], para = [], list = null;
+    function flushPara() {
+      if (para.length) { html.push("<p>" + para.map(function (l) { return renderInline(escapeHtml(l)); }).join("<br>") + "</p>"); para = []; }
+    }
+    function flushList() {
+      if (list) { html.push("<" + list.type + ">" + list.items.map(function (i) {
+        return "<li>" + renderInline(escapeHtml(i)) + "</li>"; }).join("") + "</" + list.type + ">"); list = null; }
+    }
+    lines.forEach(function (line) {
+      var block = line.match(/^\u0000(\d+)\u0000$/);
+      if (block) { flushPara(); flushList(); html.push(blocks[Number(block[1])]); return; }
+      var heading = line.match(/^(#{1,4})\s+(.*)$/);
+      if (heading) {
+        flushPara(); flushList();
+        var lvl = heading[1].length;
+        html.push("<h" + lvl + ">" + renderInline(escapeHtml(heading[2])) + "</h" + lvl + ">"); return;
+      }
+      if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); flushList(); html.push("<hr>"); return; }
+      var quote = line.match(/^>\s?(.*)$/);
+      if (quote) { flushPara(); flushList(); html.push("<blockquote>" + renderInline(escapeHtml(quote[1])) + "</blockquote>"); return; }
+      var ul = line.match(/^\s*[-*•]\s+(.*)$/);
+      var ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ul || ol) {
+        flushPara();
+        var type = ul ? "ul" : "ol";
+        if (!list || list.type !== type) { flushList(); list = { type: type, items: [] }; }
+        list.items.push((ul || ol)[1]); return;
+      }
+      if (!line.trim()) { flushPara(); flushList(); return; }
+      flushList(); para.push(line);
+    });
+    flushPara(); flushList();
+    return html.join("");
+  }
+
+  /* ---------------- rendering: history / messages ---------------- */
+  function dayGroup(ts) {
+    var d = new Date(ts), now = new Date();
+    var start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (ts >= start) return t("today");
+    if (ts >= start - 86400000) return t("yesterday");
+    return t("earlier");
+  }
+  function renderHistory() {
+    var sorted = chats.slice().sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+    els.historyList.textContent = "";
+    els.historyEmpty.hidden = sorted.length > 0;
+    var lastGroup = null;
+    sorted.forEach(function (chat) {
+      var group = dayGroup(chat.updatedAt || chat.createdAt || 0);
+      if (group !== lastGroup) {
+        lastGroup = group;
+        var h = document.createElement("div"); h.className = "history-group"; h.textContent = group;
+        els.historyList.appendChild(h);
+      }
+      var row = document.createElement("div");
+      row.className = "history-item" + (chat.id === activeChatId ? " active" : "");
+      row.setAttribute("role", "listitem");
+      var open = document.createElement("button");
+      open.type = "button"; open.className = "history-open";
+      open.textContent = chat.title || t("untitledChat");
+      open.title = open.textContent;
+      if (chat.id === activeChatId) open.setAttribute("aria-current", "true");
+      open.addEventListener("click", function () {
+        if (generating) return;
+        activeChatId = chat.id; savePrefs(); renderHistory(); renderMessages(); closeSidebar();
+      });
+      var del = document.createElement("button");
+      del.type = "button"; del.className = "history-del";
+      del.setAttribute("aria-label", t("deleteChat") + ": " + (chat.title || t("untitledChat")));
+      del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0l-.8 13a1 1 0 0 1-1 .9H7.8a1 1 0 0 1-1-.9L6 7"/></svg>';
+      del.addEventListener("click", function () {
+        if (!window.confirm(t("confirmDeleteChat"))) return;
+        chats = chats.filter(function (c) { return c.id !== chat.id; });
+        if (activeChatId === chat.id) activeChatId = null;
+        saveChats(); savePrefs(); renderHistory(); renderMessages();
+      });
+      row.append(open, del);
+      els.historyList.appendChild(row);
+    });
+  }
+
+  function scrollToBottom() {
+    requestAnimationFrame(function () { els.chatScroll.scrollTop = els.chatScroll.scrollHeight; });
+  }
+
+  function renderMessages() {
+    var chat = activeChat();
+    els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName");
+    els.emptyState.hidden = !!(chat && chat.messages.length);
+    els.messages.textContent = "";
+    if (!chat) return;
+    chat.messages.forEach(function (msg, idx) { els.messages.appendChild(buildMessage(chat, msg, idx)); });
+  }
+
+  function buildMessage(chat, msg, idx) {
+    var wrap = document.createElement("article");
+    wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
+    wrap.dataset.msgIndex = String(idx);
+
+    var role = document.createElement("div");
+    role.className = "msg-role";
+    role.textContent = msg.role === "user" ? t("you") : t("assistant");
+    wrap.appendChild(role);
+
+    if (msg.attachments && msg.attachments.length) {
+      var atts = document.createElement("div"); atts.className = "msg-attachments";
+      msg.attachments.forEach(function (a) {
+        var chip = document.createElement("span"); chip.className = "msg-attachment";
+        chip.textContent = a.name; chip.title = t("attachmentNote") + ": " + a.name;
+        atts.appendChild(chip);
+      });
+      wrap.appendChild(atts);
+    }
+
+    var body = document.createElement("div");
+    body.className = "msg-body";
+    body.dir = "auto";
+    if (msg.role === "user") {
+      body.textContent = msg.content;
+    } else if (msg.status === "streaming" && !msg.content) {
+      body.innerHTML = '<span class="typing" role="status" aria-label="' + escapeHtml(t("thinking")) + '"><i></i><i></i><i></i></span>';
+    } else if (msg.content) {
+      body.classList.add("md");
+      if (msg.status === "streaming") body.classList.add("stream-cursor");
+      body.innerHTML = renderMarkdown(msg.content);
+    }
+    wrap.appendChild(body);
+
+    if (msg.status === "stopped") {
+      var note = document.createElement("div"); note.className = "msg-note"; note.textContent = t("stopped");
+      wrap.appendChild(note);
+    }
+    if (msg.status === "error") {
+      var err = document.createElement("div"); err.className = "msg-error"; err.setAttribute("role", "alert");
+      var strong = document.createElement("strong"); strong.textContent = t("errorTitle");
+      var p = document.createElement("span"); p.textContent = msg.errorMessage || t("errorGeneric");
+      err.append(strong, p); wrap.appendChild(err);
+    }
+
+    if (msg.role === "assistant" && msg.status !== "streaming") {
+      var actions = document.createElement("div"); actions.className = "msg-actions";
+      if (msg.content) actions.appendChild(actionBtn(t("copy"), ICON_COPY, function (btn) {
+        copyText(msg.content, btn);
+      }));
+      var isLast = idx === chat.messages.length - 1;
+      if (isLast) {
+        actions.appendChild(actionBtn(msg.status === "error" ? t("retry") : t("regenerate"),
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>',
+          function () { regenerate(); }));
+      }
+      if (actions.children.length) wrap.appendChild(actions);
+    }
+    return wrap;
+  }
+  function actionBtn(label, icon, onClick) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "msg-action";
+    b.innerHTML = icon;
+    var s = document.createElement("span"); s.textContent = label; b.appendChild(s);
+    b.addEventListener("click", function () { onClick(b); });
+    return b;
+  }
+  function copyText(text, btn) {
+    function done() {
+      if (!btn) return;
+      var span = btn.querySelector("span"); if (!span) return;
+      var old = span.textContent; span.textContent = t("copied");
+      setTimeout(function () { span.textContent = old; }, 1600);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) { /* clipboard unavailable */ }
+    ta.remove();
+  }
+  els.messages.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-copy-code]");
+    if (btn && codeStore[btn.getAttribute("data-copy-code")] != null) {
+      copyText(codeStore[btn.getAttribute("data-copy-code")], btn);
+    }
+  });
+
+  function renderSuggestions() {
+    els.suggestions.textContent = "";
+    ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].forEach(function (key) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "suggestion"; b.textContent = t(key);
+      b.addEventListener("click", function () { sendMessage(t(key), []); });
+      els.suggestions.appendChild(b);
+    });
+  }
+
+  /* ---------------- explore tools (honest availability) ---------------- */
+  var TOOLS = [
+    { icon: "M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z", title: "toolChat", desc: "toolChatDesc", status: "available", action: "focus" },
+    { icon: "M4 5h16v14H4zM4 15l5-5 4 4 3-3 4 4M9 9h.01", title: "toolImage", desc: "toolImageDesc", status: "available", action: "image" },
+    { icon: "M7 3h7l4 4v14H7zM14 3v4h4", title: "toolFile", desc: "toolFileDesc", status: "available", action: "file" },
+    { icon: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z", title: "toolWriting", desc: "toolWritingDesc", status: "via", action: "writing" },
+    { icon: "M8 6l-6 6 6 6M16 6l6 6-6 6", title: "toolCode", desc: "toolCodeDesc", status: "via", action: "code" },
+    { icon: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z", title: "toolImageGen", desc: "toolImageGenDesc", status: "soon" },
+    { icon: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3", title: "toolVoice", desc: "toolVoiceDesc", status: "soon" },
+    { icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z", title: "toolSearch", desc: "toolSearchDesc", status: "soon" },
+    { icon: "M12 3v3M5 21v-3a7 7 0 0 1 14 0v3M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", title: "toolAgents", desc: "toolAgentsDesc", status: "soon" }
+  ];
+  function renderTools() {
+    els.toolGrid.textContent = "";
+    TOOLS.forEach(function (tool) {
+      var soon = tool.status === "soon";
+      var card = document.createElement(soon ? "article" : "button");
+      if (!soon) card.type = "button";
+      card.className = "tool-card" + (soon ? " is-soon" : "");
+      if (soon) card.setAttribute("aria-disabled", "true");
+      var icon = document.createElement("span"); icon.className = "tool-icon"; icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + tool.icon + '"/></svg>';
+      var meta = document.createElement("span"); meta.className = "tool-meta";
+      var strong = document.createElement("strong"); strong.textContent = t(tool.title);
+      var p = document.createElement("p"); p.textContent = t(tool.desc);
+      meta.append(strong, p);
+      var badge = document.createElement("span");
+      badge.className = "badge " + (soon ? "badge-soon" : tool.status === "via" ? "badge-via" : "badge-available");
+      badge.textContent = soon ? t("soon") : tool.status === "via" ? t("viaChat") : t("available");
+      card.append(icon, meta, badge);
+      if (!soon) card.addEventListener("click", function () { useTool(tool.action); });
+      els.toolGrid.appendChild(card);
+    });
+  }
+  function useTool(action) {
+    closePanels();
+    if (action === "image" || action === "file") {
+      if (!els.composerInput.value.trim()) {
+        els.composerInput.value = t(action === "image" ? "promptImage" : "promptFile");
+        autoResize();
+      }
+      els.fileInput.click();
+    } else if (action === "writing" || action === "code") {
+      els.composerInput.value = t(action === "writing" ? "promptWriting" : "promptCode");
+      autoResize(); els.composerInput.focus();
+    } else {
+      els.composerInput.focus();
+    }
+    updateSendState();
+  }
+
+  /* ---------------- attachments ---------------- */
+  var EXT_MIME = { pdf: "application/pdf", txt: "text/plain", md: "text/markdown", markdown: "text/markdown",
+    json: "application/json", csv: "text/csv", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+    gif: "image/gif", webp: "image/webp" };
+  function fileMime(file) {
+    if (file.type) return file.type;
+    var ext = (file.name.split(".").pop() || "").toLowerCase();
+    return EXT_MIME[ext] || "";
+  }
+  var SUPPORTED_IMAGES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+  function isSupported(mime) {
+    return SUPPORTED_IMAGES.indexOf(mime) !== -1 || mime.indexOf("text/") === 0 ||
+      mime === "application/pdf" || mime === "application/json";
+  }
+  /* Backend accepts text/plain only for text: normalise .md/.csv/.json etc. */
+  function sendMime(mime) {
+    return (mime.indexOf("text/") === 0 || mime === "application/json") ? "text/plain" : mime;
+  }
+  function formatSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  function showNotice(text) {
+    if (!text) { els.notice.hidden = true; els.notice.textContent = ""; return; }
+    els.notice.textContent = text; els.notice.hidden = false;
+  }
+  function readFileAsBase64(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () {
+        var result = String(reader.result || "");
+        resolve(result.indexOf(",") >= 0 ? result.split(",")[1] : result);
+      };
+      reader.onerror = function () { reject(new Error("read")); };
+      reader.readAsDataURL(file);
+    });
+  }
+  function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    var errors = [];
+    var queue = Promise.resolve();
+    files.forEach(function (file) {
+      queue = queue.then(function () {
+        if (pendingAttachments.length >= MAX_ATTACHMENTS) { errors.push(t("attachTooMany")); return; }
+        var mime = fileMime(file);
+        if (!isSupported(mime)) { errors.push(t("attachBadType") + " " + file.name); return; }
+        if (file.size > MAX_ATTACHMENT_BYTES) { errors.push(t("attachTooLarge") + " " + file.name); return; }
+        return readFileAsBase64(file).then(function (data) {
+          pendingAttachments.push({ name: file.name, mimeType: mime, data: data, size: file.size });
+        }, function () { errors.push(t("attachReadError") + " " + file.name); });
+      });
+    });
+    queue.then(function () {
+      showNotice(errors.length ? Array.from(new Set(errors)).join(" ") : "");
+      renderAttachPreview(); updateSendState();
+    });
+  }
+  function renderAttachPreview() {
+    els.attachPreview.textContent = "";
+    els.attachPreview.hidden = pendingAttachments.length === 0;
+    pendingAttachments.forEach(function (att, i) {
+      var chip = document.createElement("div"); chip.className = "attach-chip";
+      if (att.mimeType.indexOf("image/") === 0) {
+        var img = document.createElement("img");
+        img.src = "data:" + att.mimeType + ";base64," + att.data;
+        img.alt = att.name; chip.appendChild(img);
+      }
+      var meta = document.createElement("span");
+      var name = document.createElement("span"); name.className = "attach-name"; name.textContent = att.name; name.title = att.name;
+      var size = document.createElement("span"); size.className = "attach-size"; size.textContent = " " + formatSize(att.size);
+      meta.append(name, size); chip.appendChild(meta);
+      var rm = document.createElement("button");
+      rm.type = "button"; rm.className = "attach-remove";
+      rm.setAttribute("aria-label", t("removeAttachment") + ": " + att.name);
+      rm.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      rm.addEventListener("click", function () {
+        pendingAttachments.splice(i, 1); renderAttachPreview(); updateSendState();
+      });
+      chip.appendChild(rm);
+      els.attachPreview.appendChild(chip);
+    });
+  }
+
+  /* ---------------- chat request ---------------- */
+  function memoryHint() {
+    var parts = [];
+    if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.trim() + ".");
+    var styles = {
+      concise: "Reply concisely and directly.",
+      detailed: "Reply in detail with examples.",
+      friendly: "Reply in a friendly, simple tone.",
+      formal: "Reply in a formal, professional tone."
+    };
+    if (styles[prefs.memoryStyle]) parts.push(styles[prefs.memoryStyle]);
+    parts.push(prefs.lang === "ar" ? "Prefer replying in Arabic unless the user writes in another language."
+                                  : "Prefer replying in English unless the user writes in another language.");
+    return parts.join(" ");
+  }
+
+  function setGenerating(on) {
+    generating = on;
+    els.stopBtn.hidden = !on;
+    els.sendBtn.hidden = on;
+    updateSendState();
+  }
+  function updateSendState() {
+    var has = els.composerInput.value.trim().length > 0 || pendingAttachments.length > 0;
+    els.sendBtn.disabled = generating || !has;
+  }
+  function autoResize() {
+    els.composerInput.style.height = "auto";
+    els.composerInput.style.height = Math.min(els.composerInput.scrollHeight, 180) + "px";
+  }
+
+  function ensureChat(firstText) {
+    var chat = activeChat();
+    if (!chat) {
+      chat = { id: uid(), title: firstText.slice(0, 60), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+      chats.unshift(chat); activeChatId = chat.id;
+    }
+    if (!chat.title) chat.title = firstText.slice(0, 60);
+    return chat;
+  }
+
+  function sendMessage(text, attachments) {
+    if (generating) return;
+    text = String(text || "").trim();
+    attachments = attachments || [];
+    if (!text && attachments.length) {
+      text = t(attachments.some(function (a) { return a.mimeType.indexOf("image/") === 0; }) ? "promptImage" : "promptFile");
+    }
+    if (!text) return;
+    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    showNotice("");
+    var chat = ensureChat(text);
+    chat.messages.push({
+      role: "user", content: text,
+      attachments: attachments.map(function (a) { return { name: a.name, mimeType: a.mimeType }; })
+    });
+    chat.updatedAt = Date.now();
+    lastRequest = { chatId: chat.id, userContent: text, attachments: attachments.slice() };
+    saveChats(); savePrefs(); renderHistory(); renderMessages(); scrollToBottom();
+    performRequest(chat, attachments);
+  }
+
+  function regenerate() {
+    if (generating) return;
+    var chat = activeChat(); if (!chat) return;
+    var last = chat.messages[chat.messages.length - 1];
+    if (!last || last.role !== "assistant") return;
+    var userMsg = chat.messages[chat.messages.length - 2];
+    if (!userMsg || userMsg.role !== "user") return;
+    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    showNotice("");
+    chat.messages.pop();
+    var attachments = [];
+    if (lastRequest && lastRequest.chatId === chat.id && lastRequest.userContent === userMsg.content) {
+      attachments = lastRequest.attachments;
+    } else if (userMsg.attachments && userMsg.attachments.length) {
+      showNotice(t("attachmentsNotStored"));
+    }
+    saveChats(); renderMessages();
+    performRequest(chat, attachments);
+  }
+
+  function performRequest(chat, attachments) {
+    incrementUsage();
+    var assistant = { role: "assistant", content: "", status: "streaming" };
+    chat.messages.push(assistant);
+    chat.updatedAt = Date.now();
+    saveChats(); renderMessages(); scrollToBottom();
+    setGenerating(true);
+    els.liveStatus.textContent = t("thinking");
+    abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+
+    var history = chat.messages
+      .filter(function (m) { return m !== assistant && m.content && m.status !== "error"; })
+      .map(function (m) { return { role: m.role, content: m.content }; })
+      .slice(-50); // backend accepts at most 50 messages
+    while (history.length && history[0].role !== "user") history.shift();
+    var payload = {
+      messages: history,
+      model: prefs.model,
+      attachments: (attachments || []).map(function (a) {
+        return { mimeType: sendMime(a.mimeType), data: a.data, name: String(a.name).slice(0, 200) };
+      }),
+      memory: memoryHint()
+    };
+
+    var renderQueued = false;
+    function queueStreamRender() {
+      if (renderQueued) return; renderQueued = true;
+      requestAnimationFrame(function () {
+        renderQueued = false;
+        var node = els.messages.querySelector('[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
+        if (node && assistant.content) {
+          node.className = "msg-body md stream-cursor"; node.dir = "auto";
+          node.innerHTML = renderMarkdown(assistant.content);
+        }
+        var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight < 240;
+        if (nearBottom) els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      });
+    }
+
+    fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
+      body: JSON.stringify(payload),
+      signal: abortController ? abortController.signal : undefined
+    }).then(function (res) {
+      return readResponse(res, function (delta) { assistant.content += delta; queueStreamRender(); });
+    }).then(function (fullText) {
+      if (fullText != null) assistant.content = fullText;
+      if (!assistant.content.trim()) {
+        assistant.status = "error"; assistant.errorMessage = t("emptyResponse");
+      } else {
+        assistant.status = "done";
+      }
+    }).catch(function (err) {
+      if (err && err.name === "AbortError") {
+        assistant.status = assistant.content ? "stopped" : "error";
+        if (!assistant.content) assistant.errorMessage = t("stopped");
+      } else {
+        assistant.status = "error";
+        assistant.errorMessage = (err && err.userMessage) || t("errorGeneric");
+      }
+    }).then(function () {
+      abortController = null;
+      setGenerating(false);
+      chat.updatedAt = Date.now();
+      saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
+      els.liveStatus.textContent = assistant.status === "error" ? t("errorTitle") : "";
+      scrollToBottom();
+      els.composerInput.focus();
+    });
+  }
+
+  function serverError(status, data) {
+    var msg = data && (data.error || data.message);
+    if (typeof msg === "object" && msg) msg = msg.message;
+    var err = new Error("request failed");
+    err.userMessage = (typeof msg === "string" && msg.trim())
+      ? msg.trim().slice(0, 300)
+      : (status >= 500 ? t("errorServer") : t("errorGeneric"));
+    return err;
+  }
+
+  function readResponse(res, onDelta) {
+    var type = (res.headers.get("content-type") || "").toLowerCase();
+    if (type.indexOf("text/event-stream") !== -1 && res.body && res.body.getReader) {
+      if (!res.ok) return res.text().then(function () { throw serverError(res.status, null); });
+      return readStream(res.body.getReader(), onDelta).then(function () { return null; });
+    }
+    return res.text().then(function (raw) {
+      var data = null;
+      try { data = JSON.parse(raw); } catch (e) { /* non-JSON body */ }
+      if (!res.ok || (data && data.error)) throw serverError(res.status, data);
+      if (data && typeof data.text === "string") return data.text;
+      if (data && typeof data.content === "string") return data.content;
+      if (raw && raw.trim() && !data) return raw;
+      return "";
+    });
+  }
+
+  function readStream(reader, onDelta) {
+    var decoder = new TextDecoder();
+    var buffer = "";
+    function handleEvent(block) {
+      var dataLines = [];
+      block.split(/\r?\n/).forEach(function (line) {
+        if (line.indexOf("data:") === 0) dataLines.push(line.slice(5).replace(/^ /, ""));
+      });
+      if (!dataLines.length) return;
+      var data = dataLines.join("\n").trim();
+      if (!data || data === "[DONE]") return;
+      var parsed;
+      try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
+      if (parsed && parsed.error) throw serverError(500, parsed);
+      var delta = parsed && (typeof parsed.text === "string" ? parsed.text
+        : typeof parsed.delta === "string" ? parsed.delta
+        : typeof parsed.content === "string" ? parsed.content : "");
+      if (delta) onDelta(delta);
+    }
+    function pump() {
+      return reader.read().then(function (result) {
+        if (result.done) { if (buffer.trim()) handleEvent(buffer); return; }
+        buffer += decoder.decode(result.value, { stream: true });
+        var parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop();
+        parts.forEach(handleEvent);
+        return pump();
+      });
+    }
+    return pump();
+  }
+
+  /* ---------------- sidebar & panels ---------------- */
+  function openSidebar() {
+    els.sidebar.classList.add("open"); els.scrim.hidden = false;
+    els.menuBtn.setAttribute("aria-expanded", "true");
+  }
+  function closeSidebar() {
+    els.sidebar.classList.remove("open"); els.scrim.hidden = true;
+    els.menuBtn.setAttribute("aria-expanded", "false");
+  }
+  function openPanel(id) {
+    closePanels(true);
+    lastFocused = document.activeElement;
+    var backdrop = $(id); backdrop.hidden = false;
+    var focusable = backdrop.querySelector("[data-close-panel]") || backdrop.querySelector("button,select,input");
+    if (focusable) focusable.focus();
+    closeSidebar();
+  }
+  function closePanels(keepFocus) {
+    document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
+    if (!keepFocus && lastFocused && lastFocused.focus) lastFocused.focus();
+  }
+  document.querySelectorAll("[data-open-panel]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openPanel(btn.getAttribute("data-open-panel")); });
+  });
+  document.querySelectorAll(".panel-backdrop").forEach(function (backdrop) {
+    backdrop.addEventListener("click", function (e) { if (e.target === backdrop) closePanels(); });
+    backdrop.querySelectorAll("[data-close-panel]").forEach(function (btn) {
+      btn.addEventListener("click", function () { closePanels(); });
+    });
+    backdrop.addEventListener("keydown", function (e) {
+      if (e.key !== "Tab") return;
+      var items = Array.prototype.filter.call(
+        backdrop.querySelectorAll("button:not(:disabled),select,input,textarea,a[href]"),
+        function (el) { return el.offsetParent !== null; });
+      if (!items.length) return;
+      var first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") { closePanels(); closeSidebar(); }
+  });
+
+  /* ---------------- events ---------------- */
+  els.menuBtn.addEventListener("click", openSidebar);
+  els.sidebarClose.addEventListener("click", closeSidebar);
+  els.scrim.addEventListener("click", closeSidebar);
+  function newChat() {
+    if (generating) return;
+    activeChatId = null; pendingAttachments = [];
+    els.composerInput.value = ""; autoResize(); showNotice("");
+    savePrefs(); renderHistory(); renderMessages(); renderAttachPreview(); updateSendState();
+    closeSidebar(); els.composerInput.focus();
+  }
+  els.newChatBtn.addEventListener("click", newChat);
+  els.brandHome.addEventListener("click", function (e) { e.preventDefault(); newChat(); });
+
+  els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
+  els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
+  els.themeSelect.addEventListener("change", function () { setTheme(els.themeSelect.value); });
+  els.langSelect.addEventListener("change", function () { setLang(els.langSelect.value); });
+  els.modelSelect.addEventListener("change", function () { setModel(els.modelSelect.value); });
+  els.settingsModelSelect.addEventListener("change", function () { setModel(els.settingsModelSelect.value); });
+
+  var savedTimer = null;
+  function memoryChanged() {
+    prefs.memoryName = els.memoryName.value.slice(0, 60);
+    prefs.memoryStyle = els.memoryStyle.value;
+    savePrefs();
+    els.savedNote.textContent = t("saved");
+    clearTimeout(savedTimer);
+    savedTimer = setTimeout(function () { els.savedNote.textContent = ""; }, 2000);
+  }
+  els.memoryName.addEventListener("input", memoryChanged);
+  els.memoryStyle.addEventListener("change", memoryChanged);
+  els.clearMemoryBtn.addEventListener("click", function () {
+    prefs.memoryName = ""; prefs.memoryStyle = "";
+    els.memoryName.value = ""; els.memoryStyle.value = "";
+    savePrefs(); els.savedNote.textContent = t("saved");
+  });
+  els.clearChatsBtn.addEventListener("click", function () {
+    if (!window.confirm(t("confirmClearChats"))) return;
+    chats = []; activeChatId = null;
+    saveChats(); savePrefs(); renderHistory(); renderMessages();
+  });
+
+  els.attachBtn.addEventListener("click", function () { els.fileInput.click(); });
+  els.fileInput.addEventListener("change", function () {
+    handleFiles(els.fileInput.files);
+    els.fileInput.value = "";
+  });
+  els.composerInput.addEventListener("input", function () { autoResize(); updateSendState(); });
+  els.composerInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      els.composerForm.requestSubmit ? els.composerForm.requestSubmit() : submitComposer();
+    }
+  });
+  function submitComposer() {
+    if (generating) return;
+    var text = els.composerInput.value;
+    var attachments = pendingAttachments;
+    if (!text.trim() && !attachments.length) return;
+    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    els.composerInput.value = ""; pendingAttachments = [];
+    autoResize(); renderAttachPreview(); updateSendState();
+    sendMessage(text, attachments);
+  }
+  els.composerForm.addEventListener("submit", function (e) { e.preventDefault(); submitComposer(); });
+  els.stopBtn.addEventListener("click", function () {
+    if (abortController) abortController.abort();
+  });
+
+  /* drag & drop attachments onto the composer */
+  ["dragover", "drop"].forEach(function (evt) {
+    els.composerForm.addEventListener(evt, function (e) { e.preventDefault(); });
+  });
+  els.composerForm.addEventListener("drop", function (e) {
+    if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
+  });
+
+  /* ---------------- init ---------------- */
+  els.memoryName.value = prefs.memoryName;
+  els.memoryStyle.value = prefs.memoryStyle;
+  applyTheme();
+  setModel(prefs.model);
+  applyI18n();
+  autoResize();
+})();
