@@ -740,25 +740,61 @@
     els.sidebar.classList.remove("open"); els.scrim.hidden = true;
     els.menuBtn.setAttribute("aria-expanded", "false");
   }
+  /* Panel state + Android/browser Back integration: opening a panel pushes
+     one history entry so Back closes the panel instead of leaving the app.
+     Closing via ✕/backdrop/Escape consumes that entry with history.back()
+     (its popstate is suppressed so it can't double-close/reopen). */
+  var openPanelId = null;
+  var panelHistoryPushed = false;
+  var suppressNextPop = false;
   function openPanel(id) {
-    closePanels(true);
-    lastFocused = document.activeElement;
-    var backdrop = $(id); backdrop.hidden = false;
+    var backdrop = $(id);
+    if (!backdrop) return;
+    var wasOpen = !!openPanelId;
+    if (!wasOpen) lastFocused = document.activeElement;
+    document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });
+    backdrop.hidden = false;
+    openPanelId = id;
+    try {
+      if (!wasOpen) { history.pushState({ alwakilPanel: id }, ""); panelHistoryPushed = true; }
+      else if (panelHistoryPushed) history.replaceState({ alwakilPanel: id }, "");
+    } catch (e) { /* history unavailable (e.g. sandboxed iframe): panel still works */ }
     var focusable = backdrop.querySelector("[data-close-panel]") || backdrop.querySelector("button,select,input");
     if (focusable) focusable.focus();
     closeSidebar();
   }
-  function closePanels(keepFocus) {
+  function closePanels(keepFocus, viaPopstate) {
+    var wasOpen = !!openPanelId;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
-    if (!keepFocus && lastFocused && lastFocused.focus) lastFocused.focus();
+    openPanelId = null;
+    if (wasOpen && panelHistoryPushed) {
+      panelHistoryPushed = false;
+      if (!viaPopstate) {
+        suppressNextPop = true;
+        try { history.back(); } catch (e) { suppressNextPop = false; }
+      }
+    }
+    if (wasOpen && !keepFocus) {
+      /* On mobile the opener lives in the now-closed sidebar; focusing it
+         would jump the page, so return focus to the menu button instead. */
+      var target = lastFocused;
+      if (target && els.sidebar.contains(target) && window.innerWidth < 900) target = els.menuBtn;
+      if (target && target.focus && document.contains(target)) target.focus();
+    }
   }
+  window.addEventListener("popstate", function () {
+    if (suppressNextPop) { suppressNextPop = false; return; }
+    if (openPanelId) closePanels(false, true);
+  });
   document.querySelectorAll("[data-open-panel]").forEach(function (btn) {
     btn.addEventListener("click", function () { openPanel(btn.getAttribute("data-open-panel")); });
   });
   document.querySelectorAll(".panel-backdrop").forEach(function (backdrop) {
     backdrop.addEventListener("click", function (e) { if (e.target === backdrop) closePanels(); });
     backdrop.querySelectorAll("[data-close-panel]").forEach(function (btn) {
-      btn.addEventListener("click", function () { closePanels(); });
+      btn.addEventListener("click", function (e) {
+        e.preventDefault(); e.stopPropagation(); closePanels();
+      });
     });
     backdrop.addEventListener("keydown", function (e) {
       if (e.key !== "Tab") return;
@@ -772,7 +808,7 @@
     });
   });
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { closePanels(); closeSidebar(); }
+    if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
   });
 
   /* ---------------- events ---------------- */
