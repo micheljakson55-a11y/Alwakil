@@ -149,7 +149,11 @@ test("redesign: stop is icon-only, fonts + CSP aligned", () => {
   assert.match(h, /font-src 'self' https:\/\/fonts\.gstatic\.com/);
   assert.ok(!/script-src[^;]*https:/.test(h));
   // Modern message/composer hooks
-  for (const cls of [".msg-avatar", ".suggestion-icon", ".typing-dots", ".composer:focus-within"]) {
+  for (const cls of [".suggestion-icon", ".typing-dots", ".composer:focus-within"]) {
     assert.ok(css.includes(cls), `missing ${cls}`);
+  }
+  // Assistant messages are plain text: no avatar, name label, or streaming cursor
+  for (const gone of [".msg-avatar", ".msg-head", ".msg-role", ".stream-cursor", ".typing-label"]) {
+    assert.ok(!css.includes(gone), `obsolete ${gone} still in css`);
   }
 });

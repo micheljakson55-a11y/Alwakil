@@ -337,19 +337,9 @@
     wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
     wrap.dataset.msgIndex = String(idx);
 
-    if (msg.role === "assistant") {
-      var head = document.createElement("div"); head.className = "msg-head";
-      var mark = document.createElement("span"); mark.className = "msg-avatar";
-      mark.setAttribute("aria-hidden", "true"); mark.textContent = "و";
-      var role = document.createElement("span"); role.className = "msg-role";
-      role.textContent = t("assistant");
-      head.append(mark, role);
-      wrap.appendChild(head);
-    } else {
-      var srRole = document.createElement("span"); srRole.className = "visually-hidden";
-      srRole.textContent = t("you");
-      wrap.appendChild(srRole);
-    }
+    var srRole = document.createElement("span"); srRole.className = "visually-hidden";
+    srRole.textContent = t(msg.role === "assistant" ? "assistant" : "you");
+    wrap.appendChild(srRole);
 
     if (msg.attachments && msg.attachments.length) {
       var atts = document.createElement("div"); atts.className = "msg-attachments";
@@ -368,11 +358,9 @@
       body.textContent = msg.content;
     } else if (msg.status === "streaming" && !msg.content) {
       body.innerHTML = '<span class="typing" role="status" aria-label="' + escapeHtml(t("thinking")) + '">' +
-        '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
-        '<span class="typing-label">' + escapeHtml(t("thinking")) + '</span></span>';
+        '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>';
     } else if (msg.content) {
       body.classList.add("md");
-      if (msg.status === "streaming") body.classList.add("stream-cursor");
       body.innerHTML = renderMarkdown(msg.content);
     }
     wrap.appendChild(body);
@@ -718,7 +706,7 @@
         renderQueued = false;
         var node = els.messages.querySelector('[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
         if (node && assistant.content) {
-          node.className = "msg-body md stream-cursor"; node.dir = "auto";
+          node.className = "msg-body md"; node.dir = "auto";
           node.innerHTML = renderMarkdown(assistant.content);
         }
         var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight < 240;
