@@ -23,14 +23,22 @@
 //     with a matching HTTP status. Error messages never contain the API
 //     key or raw upstream response bodies.
 //
-// The GEMINI_API_KEY secret is read from env on the server only. It is
-// never sent to the client, never put in a URL, and never logged.
+// Provider routing: Gemini primary; on a retryable failure (quota,
+// 5xx, timeout, unreachable) before any text is produced, Groq then
+// OpenRouter are tried when their keys are configured. Attachments
+// are Gemini-only and are never dropped to a text-only fallback.
+// All API keys (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY) are
+// read from env on the server only, never sent to the client, never
+// put in a URL, and never logged.
 
 import {
   DEFAULT_MODEL,
-  getProviderForModel,
+  buildProviderChain,
+  generateWithFallback,
   isAllowedModel,
+  isRetryableProviderError,
   MODEL_ALLOWLIST,
+  streamWithFallback,
 } from "../_providers/index.js";
 
 // ---------------------------------------------------------------- limits
@@ -416,13 +424,19 @@ export async function onRequest(context) {
     return errorResponse(400, "invalid_request", "Request body must be valid JSON.");
   }
 
-  const provider = getProviderForModel(parsed.model);
-  if (!provider) {
-    // Unreachable while the allowlist is derived from the registry,
-    // but fail honestly rather than crashing if that ever changes.
-    return errorResponse(503, "provider_not_configured", "No AI provider is configured for this model.");
-  }
-  if (!provider.isConfigured(env)) {
+  const hasAttachments = parsed.attachments.length > 0;
+  const chain = buildProviderChain(env, {
+    primaryModel: parsed.model,
+    hasAttachments,
+  });
+  if (chain.length === 0) {
+    if (hasAttachments) {
+      return errorResponse(
+        503,
+        "attachments_unavailable",
+        "File analysis is temporarily unavailable. Please try again later, or send your message without attachments."
+      );
+    }
     return errorResponse(
       503,
       "provider_not_configured",
@@ -432,51 +446,80 @@ export async function onRequest(context) {
 
   const adapterOpts = {
     env,
-    model: parsed.model,
     systemPrompt: buildSystemPrompt(parsed.memory),
     messages: parsed.messages,
     attachments: parsed.attachments,
     signal: request.signal,
   };
 
+  // With attachments there is no fallback provider, so a retryable
+  // Gemini failure is reported honestly as file analysis being down
+  // rather than as a generic quota error the user cannot act on.
+  const mapFailure = (err) => {
+    if (hasAttachments && isRetryableProviderError(err)) {
+      return errorResponse(
+        503,
+        "attachments_unavailable",
+        "File analysis is temporarily unavailable. Please try again later, or send your message without attachments."
+      );
+    }
+    return toErrorResponse(err);
+  };
+
   if (!parsed.stream) {
     try {
-      const { text } = await provider.generate(adapterOpts);
-      return jsonResponse({ text, model: parsed.model });
+      const result = await generateWithFallback(chain, adapterOpts);
+      return jsonResponse({
+        text: result.text,
+        model: result.model,
+        provider: result.providerId,
+      });
     } catch (err) {
       if (request.signal?.aborted) {
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
-      return toErrorResponse(err);
+      return mapFailure(err);
     }
   }
 
-  // Streaming path: pull the first chunk before committing to an SSE
-  // response, so an early failure can still fall back to plain JSON.
-  const iterator = provider.stream(adapterOpts)[Symbol.asyncIterator]();
-  let first;
+  // Streaming path: the router pulls the first chunk from Gemini,
+  // falling back to Groq/OpenRouter on retryable pre-stream failures,
+  // before we commit to an SSE response. Once a chunk exists there is
+  // no provider switching (see _providers/router.js).
   try {
-    first = await iterator.next();
+    const started = await streamWithFallback(chain, adapterOpts);
+    return sseResponse(started.firstChunk, started.iterator);
   } catch (err) {
     if (request.signal?.aborted) {
       return errorResponse(499, "client_disconnected", "The client disconnected.");
     }
-    first = { done: true, value: undefined, streamError: err };
-  }
-
-  if (!first.done && first.value) {
-    return sseResponse(first.value, iterator);
-  }
-
-  // Stream produced nothing (failed early or empty): one non-streaming
-  // attempt, answered as JSON { text }.
-  try {
-    const { text } = await provider.generate(adapterOpts);
-    return jsonResponse({ text, model: parsed.model });
-  } catch (err) {
-    if (request.signal?.aborted) {
-      return errorResponse(499, "client_disconnected", "The client disconnected.");
+    const legacyRetryCodes = new Set([
+      "provider_unavailable",
+      "provider_unreachable",
+      "provider_timeout",
+      "provider_bad_response",
+      "provider_empty_response",
+      "provider_stream_failed",
+    ]);
+    if (chain.length === 1 && legacyRetryCodes.has(err?.code)) {
+      // Legacy single-provider behavior: streaming failed before the
+      // first chunk, so one non-streaming attempt answered as JSON.
+      // Quota/config/model errors are excluded: a generate call would
+      // fail identically and only burn more quota.
+      try {
+        const result = await generateWithFallback(chain, adapterOpts);
+        return jsonResponse({
+          text: result.text,
+          model: result.model,
+          provider: result.providerId,
+        });
+      } catch (genErr) {
+        if (request.signal?.aborted) {
+          return errorResponse(499, "client_disconnected", "The client disconnected.");
+        }
+        return mapFailure(genErr);
+      }
     }
-    return toErrorResponse(err);
+    return mapFailure(err);
   }
 }

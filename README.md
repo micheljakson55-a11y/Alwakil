@@ -22,19 +22,35 @@ functions/api/chat.js          Cloudflare Pages Function
    │    non-streaming call and replies JSON { "text": "..." }
    ▼
 functions/_providers/index.js  Adapter registry + model allowlist
+functions/_providers/router.js Gemini → Groq → OpenRouter fallback
    │
-   ├── gemini.js   ✅ wired up (streamGenerateContent?alt=sse + generateContent)
-   ├── claude.js   ⛔ stub — throws "not configured", not registered
-   └── openai.js   ⛔ stub — throws "not configured", not registered
+   ├── gemini.js        ✅ primary (streamGenerateContent?alt=sse)
+   ├── groq.js          ✅ fallback (OpenAI-compatible, optional key)
+   ├── openrouter.js    ✅ fallback (OpenAI-compatible, optional key)
+   ├── openai-compat.js shared Groq/OpenRouter adapter factory
+   ├── shared.js        ProviderError, error mapping, SSE parsing
+   ├── claude.js        ⛔ stub — throws "not configured", not registered
+   └── openai.js        ⛔ stub — throws "not configured", not registered
    ▼
-Google Gemini API (key from server env only)
+Provider APIs (keys from server env only)
 ```
 
 Key properties:
 
-- **The API key never reaches the client.** `GEMINI_API_KEY` is read
-  from the server environment, sent to Google in the `x-goog-api-key`
-  header (never in a URL), and never logged or echoed in errors.
+- **API keys never reach the client.** `GEMINI_API_KEY`,
+  `GROQ_API_KEY` and `OPENROUTER_API_KEY` are read from the server
+  environment, sent in auth headers (never in a URL), and never
+  logged or echoed in errors. The two fallback keys are optional:
+  absent keys are skipped, so any subset of providers works.
+- **Fallback routing.** Gemini is primary. On a retryable failure
+  before any text is produced (quota/429, 5xx, timeout including a
+  30s first-chunk timeout, unreachable, model unavailable), the
+  router tries Groq (`openai/gpt-oss-120b`), then OpenRouter
+  (`openrouter/free`). Content-blocked (422) and rejected (400)
+  requests never fall back, and there is no provider switch
+  mid-stream. **Attachments are Gemini-only** — files are never
+  silently dropped to a text-only fallback; if Gemini is down, the
+  API returns `503 attachments_unavailable`.
 - **The model allowlist is derived from the registry.** A model is
   selectable exactly when a wired-up adapter serves it. Today:
   `gemini-flash-lite-latest` (default) and `gemini-2.5-flash`.
@@ -87,9 +103,13 @@ data: {"text":" بك!"}
 data: [DONE]
 ```
 
-If the stream fails **before** the first chunk, the server retries
-once with a non-streaming call and replies `200` JSON
-`{ "text": "...", "model": "..." }`. If it fails **mid-stream**, an
+If the stream fails **before** the first chunk, the router falls
+back to the next configured provider (Groq, then OpenRouter) and
+keeps streaming; with a single provider configured it retries once
+with a non-streaming call and replies `200` JSON
+`{ "text": "...", "model": "...", "provider": "..." }` (model and
+provider name the adapter that actually answered). If it fails
+**mid-stream**, an
 in-band `data: {"error": {"code", "message"}}` event is sent before
 `data: [DONE]`. Clients must handle both shapes.
 
@@ -108,12 +128,23 @@ knowledge beyond the conversation + provided memory).
 
 | Variable         | Where | Purpose |
 |------------------|-------|---------|
-| `GEMINI_API_KEY` | Cloudflare Pages secret (production + preview), or `.dev.vars` locally | Google AI Studio API key. **Server-side only.** Never prefix with anything that exposes it to the frontend, never commit it. |
+| `GEMINI_API_KEY` | Cloudflare Pages secret (production + preview), or `.dev.vars` locally | Google AI Studio API key, primary provider. **Server-side only.** Never prefix with anything that exposes it to the frontend, never commit it. |
+| `GROQ_API_KEY` | Cloudflare Pages secret, or `.dev.vars` locally | **Optional** first fallback (console.groq.com → API Keys). Absent = skipped. |
+| `OPENROUTER_API_KEY` | Cloudflare Pages secret, or `.dev.vars` locally | **Optional** second fallback (openrouter.ai → Keys). Absent = skipped. |
+| `GROQ_MODEL` | Plain env var (not secret) | Optional override, default `openai/gpt-oss-120b`. Server-side only; never client-selectable. |
+| `OPENROUTER_MODEL` | Plain env var (not secret) | Optional override, default `openrouter/free` (or a specific `:free` model). |
+| `ALWAKIL_FIRST_CHUNK_TIMEOUT_MS` | Plain env var | Optional first-chunk timeout per provider before fallback, default `30000`. |
 | `CLAUDE_API_KEY` | — | Reserved for the future Claude adapter. Not used today. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
-If `GEMINI_API_KEY` is missing, `/api/chat` returns an honest
-`503 provider_not_configured` instead of pretending to work.
+If no provider key is configured, `/api/chat` returns an honest
+`503 provider_not_configured` instead of pretending to work. To
+enable fallbacks in production: Cloudflare dashboard → Pages →
+**alwakil → Settings → Variables and Secrets** → add `GROQ_API_KEY`
+and/or `OPENROUTER_API_KEY` as **secrets** (Production), then
+redeploy. Free-tier quotas and model rosters change often — check
+each provider's current limits, and use `GROQ_MODEL` /
+`OPENROUTER_MODEL` to swap models without a code change.
 
 Get a Gemini key from Google AI Studio (aistudio.google.com → API keys).
 Restrict the key where possible, and rotate it immediately if it ever
@@ -135,10 +166,12 @@ curl -N http://localhost:8788/api/chat \
   -d '{"messages":[{"role":"user","content":"قل مرحباً بجملة واحدة"}]}'
 ```
 
-Syntax-check all backend files (no build step; plain ES modules):
+Syntax-check all backend files and run the mock router tests
+(no build step; plain ES modules, no network in tests):
 
 ```bash
 npm run check
+npm test
 ```
 
 ## Deploying to Cloudflare Pages
@@ -162,6 +195,8 @@ Option B — Direct upload with Wrangler:
 ```bash
 npx wrangler pages project create alwakil
 npx wrangler pages secret put GEMINI_API_KEY --project-name alwakil
+npx wrangler pages secret put GROQ_API_KEY --project-name alwakil        # optional fallback
+npx wrangler pages secret put OPENROUTER_API_KEY --project-name alwakil  # optional fallback
 npx wrangler pages deploy . --project-name alwakil
 ```
 

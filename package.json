@@ -1,1 +1,12 @@
-{"description":"Alwakil (الوكيل) — Arabic-first AI assistant. Backend: Cloudflare Pages Functions.","name":"alwakil","private":true,"scripts":{"check":"node --check functions/api/chat.js && node --check functions/_providers/index.js && node --check functions/_providers/gemini.js && node --check functions/_providers/claude.js && node --check functions/_providers/openai.js","deploy":"npx wrangler pages deploy .","dev":"npx wrangler pages dev ."},"type":"module"}
+{
+  "description": "Alwakil (الوكيل) — Arabic-first AI assistant. Backend: Cloudflare Pages Functions.",
+  "name": "alwakil",
+  "private": true,
+  "scripts": {
+    "check": "node --check functions/api/chat.js && node --check functions/_providers/index.js && node --check functions/_providers/router.js && node --check functions/_providers/shared.js && node --check functions/_providers/gemini.js && node --check functions/_providers/openai-compat.js && node --check functions/_providers/groq.js && node --check functions/_providers/openrouter.js && node --check functions/_providers/claude.js && node --check functions/_providers/openai.js && node --check tests/router.test.mjs",
+    "deploy": "npx wrangler pages deploy .",
+    "dev": "npx wrangler pages dev .",
+    "test": "node --test tests/router.test.mjs"
+  },
+  "type": "module"
+}

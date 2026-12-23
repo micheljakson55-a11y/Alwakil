@@ -1,0 +1,248 @@
+// OpenAI-compatible chat-completions adapter factory.
+//
+// Groq and OpenRouter both expose the OpenAI Chat Completions shape:
+//   POST {baseUrl}/chat/completions
+//   Authorization: Bearer <key>
+//   { model, messages: [{role, content}], stream, temperature, ... }
+// Streaming replies are SSE: data: {"choices":[{"delta":{"content":…}}]}
+// terminated by data: [DONE]. Keep-alive comment lines (": ...") may
+// appear and are ignored.
+//
+// These providers are FALLBACKS only (see router.js): their model ids
+// are fixed server-side and are never client-selectable, and they do
+// not receive attachments — file analysis stays on Gemini, which is
+// the only adapter here that accepts inline files. If attachments are
+// passed anyway, the adapter refuses rather than silently dropping
+// the user's files.
+
+import {
+  ProviderError,
+  combinedSignal,
+  isAbortError,
+  mapHttpError,
+  sseData,
+  sseEvents,
+} from "./shared.js";
+
+export function buildCompatPayload({ model, systemPrompt, messages, stream, maxTokensField }) {
+  const payload = {
+    model,
+    messages: [
+      ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
+      ...messages.map((m) => ({ role: m.role, content: m.content })),
+    ],
+    stream: Boolean(stream),
+    temperature: 0.7,
+  };
+  payload[maxTokensField || "max_tokens"] = 4096;
+  return payload;
+}
+
+// Text from a non-streaming chat-completions response. Throws on a
+// content-filter finish; returns "" when there is no usable text.
+export function extractCompatText(json) {
+  const choice = json?.choices?.[0];
+  if (!choice) return "";
+  if (choice.finish_reason === "content_filter") {
+    throw new ProviderError(
+      422,
+      "content_blocked",
+      "The response was blocked by the AI provider's safety filters. Try rephrasing your message."
+    );
+  }
+  const content = choice.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === "string" ? part.text : ""))
+      .join("");
+  }
+  return "";
+}
+
+// Text delta from one streaming chunk; "" for role-only/reasoning/
+// finish chunks. Throws on in-band error events and content filters.
+export function extractCompatDelta(json) {
+  if (json?.error) {
+    const status =
+      typeof json.error.code === "number"
+        ? json.error.code
+        : typeof json.error.status === "number"
+          ? json.error.status
+          : 502;
+    throw mapHttpError(status);
+  }
+  const choice = json?.choices?.[0];
+  if (!choice) return "";
+  if (choice.finish_reason === "content_filter") {
+    throw new ProviderError(
+      422,
+      "content_blocked",
+      "The response was blocked by the AI provider's safety filters. Try rephrasing your message."
+    );
+  }
+  const content = choice.delta?.content;
+  return typeof content === "string" ? content : "";
+}
+
+export function createOpenAiCompatProvider({
+  id,
+  baseUrl,
+  apiKeyEnv,
+  defaultModel,
+  modelEnv,
+  maxTokensField,
+  extraHeaders,
+}) {
+  function resolveModel(env, requestedModel) {
+    // The router passes the resolved model; env override lets the
+    // operator swap free-tier models without a code change. Client
+    // input never reaches this: fallback models are not selectable.
+    if (typeof requestedModel === "string" && requestedModel) return requestedModel;
+    const override = typeof env?.[modelEnv] === "string" ? env[modelEnv].trim() : "";
+    if (override && override.length <= 200 && !/\s/.test(override)) return override;
+    return defaultModel;
+  }
+
+  async function call({ env, model, systemPrompt, messages, attachments, stream, signal, fetchImpl }) {
+    if (attachments && attachments.length > 0) {
+      throw new ProviderError(
+        422,
+        "attachments_unsupported",
+        "This AI provider cannot analyze attached files."
+      );
+    }
+    const apiKey = env?.[apiKeyEnv];
+    if (!apiKey) {
+      throw new ProviderError(
+        503,
+        "provider_not_configured",
+        `The AI provider is not configured on the server (missing ${apiKeyEnv}).`
+      );
+    }
+    const payload = buildCompatPayload({
+      model: resolveModel(env, model),
+      systemPrompt,
+      messages,
+      stream,
+      maxTokensField,
+    });
+    const doFetch = fetchImpl || fetch;
+    let response;
+    try {
+      response = await doFetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          ...(extraHeaders || {}),
+        },
+        body: JSON.stringify(payload),
+        signal: combinedSignal(signal, stream ? 120_000 : 60_000),
+      });
+    } catch (err) {
+      if (isAbortError(err)) {
+        if (signal?.aborted) throw err;
+        throw new ProviderError(
+          504,
+          "provider_timeout",
+          "The AI provider took too long to respond. Please try again."
+        );
+      }
+      throw new ProviderError(
+        502,
+        "provider_unreachable",
+        "Could not reach the AI provider. Please try again."
+      );
+    }
+    if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        /* ignore */
+      }
+      throw mapHttpError(response.status);
+    }
+    return response;
+  }
+
+  return {
+    id,
+    // Fallback-only: no client-selectable models (see index.js).
+    models: [],
+    defaultModel,
+    resolveModel,
+
+    isConfigured(env) {
+      return Boolean(env?.[apiKeyEnv]);
+    },
+
+    async generate(opts) {
+      const response = await call({ ...opts, stream: false });
+      let json;
+      try {
+        json = await response.json();
+      } catch {
+        throw new ProviderError(
+          502,
+          "provider_bad_response",
+          "The AI provider returned an unreadable response. Please try again."
+        );
+      }
+      if (json?.error) throw extractCompatDelta(json); // throws mapped error
+      const text = extractCompatText(json);
+      if (!text) {
+        throw new ProviderError(
+          502,
+          "provider_empty_response",
+          "The AI provider returned an empty response. Please try again."
+        );
+      }
+      return { text };
+    },
+
+    async *stream(opts) {
+      const response = await call({ ...opts, stream: true });
+      if (!response.body) {
+        throw new ProviderError(
+          502,
+          "provider_bad_response",
+          "The AI provider returned an unreadable response. Please try again."
+        );
+      }
+      try {
+        for await (const eventText of sseEvents(response.body)) {
+          const data = sseData(eventText);
+          if (data === null || data === "[DONE]") continue;
+          let json;
+          try {
+            json = JSON.parse(data);
+          } catch {
+            throw new ProviderError(
+              502,
+              "provider_bad_response",
+              "The AI provider sent an unreadable streaming response."
+            );
+          }
+          const text = extractCompatDelta(json);
+          if (text) yield text;
+        }
+      } catch (err) {
+        if (err instanceof ProviderError) throw err;
+        if (isAbortError(err)) {
+          if (opts.signal?.aborted) throw err;
+          throw new ProviderError(
+            504,
+            "provider_timeout",
+            "The AI provider took too long to respond. Please try again."
+          );
+        }
+        throw new ProviderError(
+          502,
+          "provider_stream_failed",
+          "The connection to the AI provider was interrupted. Please try again."
+        );
+      }
+    },
+  };
+}

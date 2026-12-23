@@ -12,33 +12,45 @@
 //   }
 //   opts = { env, model, systemPrompt, messages, attachments, signal }
 //
-// Only Gemini is wired up today. claude.js and openai.js are stubs that
-// throw "not configured"; they are deliberately NOT registered here and
-// expose no model ids, so no client request can reach them. To enable
-// one later: implement the adapter, give it real model ids, add its API
-// key as a server-side secret, and add it to PROVIDERS below.
+// Gemini is the primary provider and the only client-selectable one.
+// Groq and OpenRouter are server-side fallbacks (see router.js): they
+// expose no selectable models, their keys are optional, and they are
+// tried only when Gemini fails retryably before producing text.
+// claude.js and openai.js remain stubs, deliberately not registered.
 
-import { geminiProvider, ProviderError } from "./gemini.js";
+import { geminiProvider } from "./gemini.js";
+import { FALLBACK_PROVIDERS, PRIMARY_PROVIDER } from "./router.js";
 
-export { ProviderError };
+export { ProviderError } from "./shared.js";
+export {
+  buildProviderChain,
+  generateWithFallback,
+  isRetryableProviderError,
+  streamWithFallback,
+} from "./router.js";
 
-const PROVIDERS = [geminiProvider];
+const PROVIDERS = [PRIMARY_PROVIDER, ...FALLBACK_PROVIDERS];
 
 export const DEFAULT_MODEL = "gemini-flash-lite-latest";
 
-// The model allowlist is derived from the registered providers, so a
-// model is selectable exactly when a wired-up adapter serves it.
-export const MODEL_ALLOWLIST = PROVIDERS.flatMap((p) => p.models);
+// Only Gemini models are client-selectable. Fallback models are fixed
+// server-side (GROQ_MODEL / OPENROUTER_MODEL env overrides) and must
+// never become selectable just because a fallback key exists.
+export const MODEL_ALLOWLIST = [...geminiProvider.models];
 
 export function isAllowedModel(model) {
   return MODEL_ALLOWLIST.includes(model);
 }
 
-// Returns the adapter serving `model`, or null if none does.
+// Returns the adapter serving a client-selectable `model`, or null.
 export function getProviderForModel(model) {
-  return PROVIDERS.find((p) => p.models.includes(model)) || null;
+  return geminiProvider.models.includes(model) ? geminiProvider : null;
 }
 
 export function listProviders() {
-  return PROVIDERS.map((p) => ({ id: p.id, models: [...p.models] }));
+  return PROVIDERS.map((p) => ({
+    id: p.id,
+    models: [...p.models],
+    role: p === PRIMARY_PROVIDER ? "primary" : "fallback",
+  }));
 }

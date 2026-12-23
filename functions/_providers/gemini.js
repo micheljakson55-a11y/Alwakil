@@ -20,36 +20,20 @@
 // Raw upstream bodies are never forwarded: they can contain project ids,
 // quota details, or other internals, and must never leak the API key.
 
+import {
+  ProviderError,
+  combinedSignal,
+  isAbortError,
+  mapHttpError,
+  sseData,
+  sseEvents,
+} from "./shared.js";
+
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 export const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
 
-export class ProviderError extends Error {
-  constructor(status, code, message) {
-    super(message);
-    this.name = "ProviderError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function isAbortError(err) {
-  return err?.name === "AbortError" || err?.name === "TimeoutError";
-}
-
-// Combine the caller's signal (client disconnect) with an overall timeout,
-// when the runtime supports it. Falls back to whichever signal exists.
-function combinedSignal(signal, timeoutMs) {
-  const signals = [];
-  if (signal) signals.push(signal);
-  if (timeoutMs && typeof AbortSignal !== "undefined" && AbortSignal.timeout) {
-    signals.push(AbortSignal.timeout(timeoutMs));
-  }
-  if (signals.length === 0) return undefined;
-  if (signals.length === 1) return signals[0];
-  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
-  return signals[0];
-}
+export { ProviderError };
 
 // Build the Gemini request payload from the provider-neutral inputs.
 // Exported for tests.
@@ -126,53 +110,9 @@ export function extractGeminiText(json) {
     .join("");
 }
 
-// Map an upstream HTTP failure to a safe ProviderError. We deliberately
-// do not forward the upstream error body or message verbatim.
-// Exported for tests.
-export function mapGeminiHttpError(status) {
-  if (status === 429) {
-    return new ProviderError(
-      429,
-      "provider_quota_exceeded",
-      "The AI provider's quota or rate limit has been reached. Please try again later."
-    );
-  }
-  if (status === 400) {
-    return new ProviderError(
-      400,
-      "provider_rejected_request",
-      "The AI provider rejected this request. Check the message and any attachments, then try again."
-    );
-  }
-  if (status === 401 || status === 403) {
-    // Almost always a missing/invalid/restricted server API key.
-    // Report it as a server configuration problem, without details.
-    return new ProviderError(
-      503,
-      "provider_not_configured",
-      "The AI provider is not configured correctly on the server."
-    );
-  }
-  if (status === 404) {
-    return new ProviderError(
-      503,
-      "provider_model_unavailable",
-      "The requested AI model is not available from the provider."
-    );
-  }
-  if (status >= 500) {
-    return new ProviderError(
-      502,
-      "provider_unavailable",
-      "The AI provider is temporarily unavailable. Please try again."
-    );
-  }
-  return new ProviderError(
-    502,
-    "provider_error",
-    "The AI provider returned an unexpected error. Please try again."
-  );
-}
+// Map an upstream HTTP failure to a safe ProviderError (shared
+// mapping; kept under this name for existing imports/tests).
+export const mapGeminiHttpError = mapHttpError;
 
 async function callGemini({ env, model, payload, stream, signal, fetchImpl }) {
   const apiKey = env?.GEMINI_API_KEY;
@@ -282,51 +222,21 @@ export const geminiProvider = {
       );
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    // Parse one SSE event block ("data: {...}" lines) into text.
-    const textFromEvent = (eventText) => {
-      const dataLines = eventText
-        .split(/\r?\n/)
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trim());
-      if (dataLines.length === 0) return "";
-      const data = dataLines.join("\n");
-      if (data === "[DONE]") return "";
-      let json;
-      try {
-        json = JSON.parse(data);
-      } catch {
-        throw new ProviderError(
-          502,
-          "provider_bad_response",
-          "The AI provider sent an unreadable streaming response."
-        );
-      }
-      return extractGeminiText(json);
-    };
-
     try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        // SSE events are separated by a blank line.
-        let sep;
-        while ((sep = buffer.search(/\r?\n\r?\n/)) !== -1) {
-          const eventText = buffer.slice(0, sep);
-          const sepLen = buffer.slice(sep).match(/^\r?\n\r?\n/)[0].length;
-          buffer = buffer.slice(sep + sepLen);
-          const text = textFromEvent(eventText);
-          if (text) yield text;
+      for await (const eventText of sseEvents(response.body)) {
+        const data = sseData(eventText);
+        if (data === null || data === "[DONE]") continue;
+        let json;
+        try {
+          json = JSON.parse(data);
+        } catch {
+          throw new ProviderError(
+            502,
+            "provider_bad_response",
+            "The AI provider sent an unreadable streaming response."
+          );
         }
-      }
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        const text = textFromEvent(buffer);
+        const text = extractGeminiText(json);
         if (text) yield text;
       }
     } catch (err) {
@@ -344,12 +254,6 @@ export const geminiProvider = {
         "provider_stream_failed",
         "The connection to the AI provider was interrupted. Please try again."
       );
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        /* ignore */
-      }
     }
   },
 };
