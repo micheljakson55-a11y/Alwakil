@@ -131,3 +131,25 @@ test("accessibility hooks", () => {
   assert.match(css, /\[hidden\]\{display:none!important\}/);
   assert.match(css, /forced-colors/);
 });
+
+test("redesign: stop is icon-only, fonts + CSP aligned", () => {
+  const html = read("index.html");
+  const css = read("styles.css");
+  const h = read("_headers");
+  // Stop generating: small square glyph, no visible text label
+  const stop = html.match(/<button[^>]*id="stopBtn"[\s\S]*?<\/button>/)[0];
+  assert.match(stop, /stop-glyph/);
+  assert.match(stop, /data-i18n-aria="stop"/);
+  assert.ok(!/data-i18n="stop"/.test(stop), "stop must not render text");
+  assert.match(css, /\.stop-glyph\{[^}]*width:13px/);
+  // Google Fonts loaded + allowed by CSP, scripts still self-only
+  assert.match(html, /fonts\.googleapis\.com\/css2\?family=IBM\+Plex\+Sans\+Arabic/);
+  assert.match(html, /family=Inter/);
+  assert.match(h, /style-src[^;]*https:\/\/fonts\.googleapis\.com/);
+  assert.match(h, /font-src 'self' https:\/\/fonts\.gstatic\.com/);
+  assert.ok(!/script-src[^;]*https:/.test(h));
+  // Modern message/composer hooks
+  for (const cls of [".msg-avatar", ".suggestion-icon", ".typing-dots", ".composer:focus-within"]) {
+    assert.ok(css.includes(cls), `missing ${cls}`);
+  }
+});

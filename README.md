@@ -6,6 +6,18 @@ Functions backend proxying chat to Gemini with Groq/OpenRouter
 fallbacks, behind a provider-adapter abstraction so Claude / OpenAI
 can be added later without touching the API route.
 
+## Design
+
+Premium minimal agent UI, Arabic-first RTL: Inter (Latin/digits) +
+IBM Plex Sans Arabic via Google Fonts with a system fallback stack
+(CSP allows only `fonts.googleapis.com`/`fonts.gstatic.com` externally;
+offline visits fall back gracefully). Floating rounded composer with
+icon-only send/stop (stop is a small square glyph, labelled for
+assistive tech), assistant replies plain with a و avatar mark, user
+messages in soft bubbles, suggestion cards on the empty state,
+bottom-sheet panels on mobile, `Ctrl/⌘+K` for a new chat, and
+`prefers-reduced-motion` respected throughout.
+
 ## Foundation (PWA + local-first data)
 
 - **Installable PWA**: `manifest.webmanifest` (Arabic, RTL, standalone),
@@ -29,8 +41,9 @@ can be added later without touching the API route.
   chats/prefs/usage/guest identity. Files never leave the device.
 - **Resilience**: offline banner + send guard, global error boundary
   banner with reload, retry/regenerate on failed replies.
-- **Headers**: `_headers` sets CSP (same-origin only, no inline scripts —
-  `theme-init.js` is external), frame denial,
+- **Headers**: `_headers` sets CSP (same-origin scripts, no inline scripts —
+  `theme-init.js` is external; Google Fonts is the only external origin),
+  frame denial,
   `nosniff`, referrer/permissions policy, no-cache HTML/SW, immutable
   icons, `no-store` API. SEO/social meta + `og-image.png`, `robots.txt`,
   `sitemap.xml` included.

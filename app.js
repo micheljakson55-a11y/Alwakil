@@ -184,7 +184,7 @@
     els.themeSelect.value = prefs.theme;
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
       m.removeAttribute("media");
-      m.setAttribute("content", prefs.theme === "dark" ? "#0d100f" : "#f7f6f2");
+      m.setAttribute("content", prefs.theme === "dark" ? "#0b0d0c" : "#f7f6f2");
     });
   }
   function setLang(lang) { prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
@@ -337,10 +337,19 @@
     wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
     wrap.dataset.msgIndex = String(idx);
 
-    var role = document.createElement("div");
-    role.className = "msg-role";
-    role.textContent = msg.role === "user" ? t("you") : t("assistant");
-    wrap.appendChild(role);
+    if (msg.role === "assistant") {
+      var head = document.createElement("div"); head.className = "msg-head";
+      var mark = document.createElement("span"); mark.className = "msg-avatar";
+      mark.setAttribute("aria-hidden", "true"); mark.textContent = "و";
+      var role = document.createElement("span"); role.className = "msg-role";
+      role.textContent = t("assistant");
+      head.append(mark, role);
+      wrap.appendChild(head);
+    } else {
+      var srRole = document.createElement("span"); srRole.className = "visually-hidden";
+      srRole.textContent = t("you");
+      wrap.appendChild(srRole);
+    }
 
     if (msg.attachments && msg.attachments.length) {
       var atts = document.createElement("div"); atts.className = "msg-attachments";
@@ -358,7 +367,9 @@
     if (msg.role === "user") {
       body.textContent = msg.content;
     } else if (msg.status === "streaming" && !msg.content) {
-      body.innerHTML = '<span class="typing" role="status" aria-label="' + escapeHtml(t("thinking")) + '"><i></i><i></i><i></i></span>';
+      body.innerHTML = '<span class="typing" role="status" aria-label="' + escapeHtml(t("thinking")) + '">' +
+        '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>' +
+        '<span class="typing-label">' + escapeHtml(t("thinking")) + '</span></span>';
     } else if (msg.content) {
       body.classList.add("md");
       if (msg.status === "streaming") body.classList.add("stream-cursor");
@@ -395,8 +406,10 @@
   function actionBtn(label, icon, onClick) {
     var b = document.createElement("button");
     b.type = "button"; b.className = "msg-action";
+    b.setAttribute("aria-label", label); b.title = label;
     b.innerHTML = icon;
-    var s = document.createElement("span"); s.textContent = label; b.appendChild(s);
+    var s = document.createElement("span"); s.className = "visually-hidden";
+    s.textContent = label; b.appendChild(s);
     b.addEventListener("click", function () { onClick(b); });
     return b;
   }
@@ -405,7 +418,12 @@
       if (!btn) return;
       var span = btn.querySelector("span"); if (!span) return;
       var old = span.textContent; span.textContent = t("copied");
-      setTimeout(function () { span.textContent = old; }, 1600);
+      var oldTitle = btn.title; btn.title = t("copied");
+      btn.classList.add("is-copied");
+      setTimeout(function () {
+        span.textContent = old; btn.title = oldTitle;
+        btn.classList.remove("is-copied");
+      }, 1600);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
@@ -425,11 +443,26 @@
     }
   });
 
+  var SUGGESTION_ICONS = [
+    "M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1.2 2.1h-4.6c-.2-.9-.5-1.6-1.2-2.1A6 6 0 0 1 12 3z",
+    "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z",
+    "M8 6l-6 6 6 6M16 6l6 6-6 6",
+    "M4 6h16M4 12h10M4 18h13"
+  ];
   function renderSuggestions() {
     els.suggestions.textContent = "";
-    ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].forEach(function (key) {
+    ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].forEach(function (key, i) {
       var b = document.createElement("button");
-      b.type = "button"; b.className = "suggestion"; b.textContent = t(key);
+      b.type = "button"; b.className = "suggestion";
+      var icon = document.createElement("span"); icon.className = "suggestion-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + SUGGESTION_ICONS[i] + '"/></svg>';
+      var label = document.createElement("span"); label.className = "suggestion-label";
+      label.textContent = t(key);
+      var arrow = document.createElement("span"); arrow.className = "suggestion-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+      b.append(icon, label, arrow);
       b.addEventListener("click", function () { sendMessage(t(key), []); });
       els.suggestions.appendChild(b);
     });
@@ -866,7 +899,7 @@
     backdrop.addEventListener("keydown", function (e) {
       if (e.key !== "Tab") return;
       var items = Array.prototype.filter.call(
-        backdrop.querySelectorAll("button:not(:disabled),select,input,textarea,a[href]"),
+        backdrop.querySelectorAll("button:not(:disabled),select,input,textarea,a[href],summary"),
         function (el) { return el.offsetParent !== null; });
       if (!items.length) return;
       var first = items[0], last = items[items.length - 1];
@@ -876,6 +909,10 @@
   });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
+    /* Ctrl/⌘+K: new chat (hint shown in the sidebar on desktop). */
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault(); newChat();
+    }
   });
 
   /* ---------------- events ---------------- */

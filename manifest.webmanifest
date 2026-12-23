@@ -1,5 +1,5 @@
 {
-  "background_color": "#0d100f",
+  "background_color": "#0b0d0c",
   "categories": [
     "productivity",
     "utilities"
@@ -48,5 +48,5 @@
     }
   ],
   "start_url": "/",
-  "theme_color": "#0d100f"
+  "theme_color": "#0b0d0c"
 }

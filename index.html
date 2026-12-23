@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="الوكيل — مساعدك الذكي بالعربية أولاً: محادثة، كتابة، برمجة، وتحليل صور وملفات. ALWAKIL, an Arabic-first AI assistant for chat, writing, coding and file analysis.">
 <meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0d100f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#0b0d0c" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -38,6 +38,9 @@
 </script>
 <title>الوكيل | ALWAKIL — مساعدك الذكي بالعربية أولاً</title>
 <script src="/theme-init.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -77,6 +80,7 @@
     <button type="button" class="btn btn-primary btn-block" id="newChatBtn">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span data-i18n="newChat">محادثة جديدة</span>
+      <kbd class="shortcut-hint" aria-hidden="true">Ctrl K</kbd>
     </button>
 
     <nav class="sidebar-nav" aria-label="ALWAKIL">
@@ -147,16 +151,16 @@
         <div class="attach-preview" id="attachPreview" hidden></div>
         <form class="composer" id="composerForm">
           <button type="button" class="icon-btn attach-btn" id="attachBtn" data-i18n-aria="attach" data-i18n-title="attachHint" aria-label="إرفاق صورة أو ملف">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.8 1.8 0 0 1-2.6-2.6L15 8.2"/></svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           </button>
           <input type="file" id="fileInput" hidden multiple
                  accept="image/*,text/*,.pdf,.md,.markdown,.json,.csv,.txt,application/pdf">
           <label class="visually-hidden" for="composerInput" data-i18n="composerPlaceholder">اكتب رسالتك للوكيل…</label>
           <textarea id="composerInput" rows="1" dir="auto" autocomplete="off"
                     data-i18n-placeholder="composerPlaceholder" placeholder="اكتب رسالتك للوكيل…"></textarea>
-          <button type="button" class="btn btn-danger stop-btn" id="stopBtn" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-            <span data-i18n="stop">إيقاف التوليد</span>
+          <button type="button" class="stop-btn" id="stopBtn" hidden
+                  data-i18n-aria="stop" data-i18n-title="stop" aria-label="إيقاف التوليد" title="إيقاف التوليد">
+            <span class="stop-glyph" aria-hidden="true"></span>
           </button>
           <button type="submit" class="send-btn" id="sendBtn" data-i18n-aria="send" aria-label="إرسال" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>

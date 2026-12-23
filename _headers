@@ -1,5 +1,6 @@
 # Cloudflare Pages headers — security + caching.
-# CSP: no inline scripts (theme-init.js is external), no external origins.
+# CSP: no inline scripts (theme-init.js is external). Only external origins:
+# Google Fonts CSS (fonts.googleapis.com) + font files (fonts.gstatic.com).
 # style-src keeps 'unsafe-inline' for style attributes set by app.js;
 # data: images for attachment previews; connect-src 'self' (same-origin API).
 # NOTE: _headers applies to static assets only — /api/* Functions set their
@@ -12,7 +13,7 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=(), autoplay=(), encrypted-media=(), gyroscope=(), magnetometer=(), midi=(), picture-in-picture=(), screen-wake-lock=(), xr-spatial-tracking=()
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; font-src 'self'; media-src 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; font-src 'self' https://fonts.gstatic.com; media-src 'none'; object-src 'none'
 
 # HTML + service worker: always revalidate so updates land immediately.
 /index.html
