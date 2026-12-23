@@ -1,0 +1,52 @@
+{
+  "background_color": "#0d100f",
+  "categories": [
+    "productivity",
+    "utilities"
+  ],
+  "description": "مساعدك الذكي بالعربية أولاً. ALWAKIL, an Arabic-first AI assistant.",
+  "dir": "rtl",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icons/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "id": "/",
+  "lang": "ar",
+  "name": "الوكيل — ALWAKIL",
+  "scope": "/",
+  "short_name": "الوكيل",
+  "shortcuts": [
+    {
+      "description": "ابدأ محادثة جديدة مع الوكيل",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "/icons/icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "محادثة جديدة",
+      "short_name": "جديدة",
+      "url": "/?new=1"
+    }
+  ],
+  "start_url": "/",
+  "theme_color": "#0d100f"
+}

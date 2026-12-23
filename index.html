@@ -3,22 +3,60 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="الوكيل — مساعد ذكي بالعربية أولاً. ALWAKIL, an Arabic-first AI assistant.">
+<meta name="description" content="الوكيل — مساعدك الذكي بالعربية أولاً: محادثة، كتابة، برمجة، وتحليل صور وملفات. ALWAKIL, an Arabic-first AI assistant for chat, writing, coding and file analysis.">
 <meta name="color-scheme" content="dark light">
-<title>الوكيل | ALWAKIL</title>
-<script>
-/* Apply saved language/theme before first paint (no flash). */
-(function(){try{var p=JSON.parse(localStorage.getItem("alwakil_prefs_v1")||"{}");
-var lang=p.lang==="en"?"en":"ar";
-var theme=(p.theme==="light"||p.theme==="dark")?p.theme:
- (window.matchMedia&&matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");
-document.documentElement.lang=lang;document.documentElement.dir=lang==="ar"?"rtl":"ltr";
-document.documentElement.dataset.theme=theme;}catch(e){}})();
+<meta name="theme-color" content="#0d100f" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="الوكيل">
+<meta name="application-name" content="الوكيل">
+<meta name="robots" content="index,follow">
+<link rel="canonical" href="https://alwakil.pages.dev/">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+<!-- Open Graph / social -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="الوكيل | ALWAKIL">
+<meta property="og:title" content="الوكيل — مساعدك الذكي بالعربية أولاً">
+<meta property="og:description" content="محادثة وكتابة وبرمجة وتحليل صور وملفات، بالعربية أولاً. Arabic-first AI assistant.">
+<meta property="og:url" content="https://alwakil.pages.dev/">
+<meta property="og:image" content="https://alwakil.pages.dev/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="ar_SA">
+<meta property="og:locale:alternate" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="الوكيل — مساعدك الذكي بالعربية أولاً">
+<meta name="twitter:description" content="Arabic-first AI assistant: chat, writing, coding, image &amp; file analysis.">
+<meta name="twitter:image" content="https://alwakil.pages.dev/og-image.png">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebApplication","name":"الوكيل","alternateName":"ALWAKIL","url":"https://alwakil.pages.dev/","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":["ar","en"],"offers":{"@type":"Offer","price":"0","priceCurrency":"SAR"}}
 </script>
+<title>الوكيل | ALWAKIL — مساعدك الذكي بالعربية أولاً</title>
+<script src="/theme-init.js"></script>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <a class="skip-link" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
+
+<div class="app-banner banner-offline" id="offlineBanner" role="status" hidden>
+  <span data-i18n="offline">أنت غير متصل بالإنترنت. المحادثات محفوظة على جهازك، والإرسال يعود عند رجوع الاتصال.</span>
+</div>
+<div class="app-banner" id="updateBanner" role="status" hidden>
+  <span data-i18n="updateAvailable">يتوفر تحديث جديد للوكيل.</span>
+  <button type="button" class="btn btn-primary btn-small" id="updateBtn" data-i18n="updateNow">حدّث الآن</button>
+  <button type="button" class="btn btn-ghost btn-small" id="updateDismiss" data-i18n="dismiss">لاحقاً</button>
+</div>
+<div class="app-banner banner-error" id="errorBanner" role="alert" hidden>
+  <span data-i18n="appError">حدث خطأ غير متوقع في التطبيق. بياناتك محفوظة على الجهاز.</span>
+  <button type="button" class="btn btn-ghost btn-small" id="errorReload" data-i18n="reloadApp">إعادة تحميل</button>
+  <button type="button" class="btn btn-ghost btn-small" id="errorDismiss" data-i18n="dismiss">لاحقاً</button>
+</div>
+<noscript><div class="app-banner banner-error" role="alert">الوكيل يحتاج تفعيل JavaScript ليعمل. ALWAKIL needs JavaScript enabled.</div></noscript>
 
 <div class="app" id="app">
   <!-- Sidebar -->
@@ -64,9 +102,9 @@ document.documentElement.dataset.theme=theme;}catch(e){}})();
     <div class="sidebar-foot">
       <div class="usage-mini" id="usageMini" aria-live="polite"></div>
       <button type="button" class="profile-row" data-open-panel="profilePanel">
-        <span class="avatar" aria-hidden="true">ض</span>
+        <span class="avatar" id="sidebarAvatar" aria-hidden="true">ض</span>
         <span class="profile-meta">
-          <strong data-i18n="guest">ضيف</strong>
+          <strong id="sidebarProfileName" data-i18n="guest">ضيف</strong>
           <small data-i18n="accountSoon">الحسابات قادمة قريباً</small>
         </span>
       </button>
@@ -206,10 +244,22 @@ document.documentElement.dataset.theme=theme;}catch(e){}})();
 
     <h3 class="panel-sub" data-i18n="dataTitle">بيانات هذا الجهاز</h3>
     <p class="panel-desc" data-i18n="dataDesc">المحادثات والتفضيلات وعدّاد الاستخدام محفوظة محلياً في متصفحك.</p>
+    <p class="panel-desc" data-i18n="dataPortabilityDesc">صدّر نسخة احتياطية من محادثاتك وتفضيلاتك، أو استورد نسخة سابقة. الملف يبقى عندك ولا يُرفع لأي خادم.</p>
     <div class="btn-row">
+      <button type="button" class="btn btn-ghost" id="exportBtn" data-i18n="exportData">تصدير المحادثات</button>
+      <button type="button" class="btn btn-ghost" id="importBtn" data-i18n="importData">استيراد المحادثات</button>
+      <input type="file" id="importInput" hidden accept="application/json,.json">
+    </div>
+    <div class="btn-row btn-row-spaced">
       <button type="button" class="btn btn-ghost" id="clearMemoryBtn" data-i18n="clearMemory">مسح الذاكرة</button>
       <button type="button" class="btn btn-ghost btn-danger-text" id="clearChatsBtn" data-i18n="clearChats">مسح كل المحادثات</button>
+      <button type="button" class="btn btn-ghost btn-danger-text" id="clearAllBtn" data-i18n="clearAllData">مسح كل بيانات الجهاز</button>
     </div>
+    <p class="saved-note" id="dataNote" role="status" aria-live="polite"></p>
+
+    <h3 class="panel-sub" data-i18n="installApp">تثبيت الوكيل</h3>
+    <p class="panel-desc" id="installDesc" data-i18n="installDesc">ثبّت الوكيل على شاشتك الرئيسية لوصول أسرع وتجربة تطبيق كاملة.</p>
+    <button type="button" class="btn btn-primary" id="installBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
     <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
   </section>
 </div>
@@ -224,10 +274,12 @@ document.documentElement.dataset.theme=theme;}catch(e){}})();
       </button>
     </header>
     <div class="profile-card">
-      <span class="avatar avatar-lg" aria-hidden="true">ض</span>
+      <span class="avatar avatar-lg" id="profileAvatar" aria-hidden="true">ض</span>
       <div>
-        <strong data-i18n="guest">ضيف</strong>
+        <strong id="profileName" data-i18n="guest">ضيف</strong>
         <p data-i18n="guestDesc">تستخدم الوكيل كضيف. تُحفظ محادثاتك وتفضيلاتك على هذا الجهاز فقط.</p>
+        <p class="guest-meta"><span data-i18n="guestId">معرّف الضيف</span>: <code id="guestId" dir="ltr">—</code><br>
+        <span data-i18n="guestSince">ضيف منذ</span>: <span id="guestSince">—</span></p>
       </div>
     </div>
     <div class="honest-box">
@@ -268,7 +320,7 @@ document.documentElement.dataset.theme=theme;}catch(e){}})();
   </section>
 </div>
 
-<script src="i18n.js"></script>
-<script src="app.js"></script>
+<script src="i18n.js" defer></script>
+<script src="app.js" defer></script>
 </body>
 </html>

@@ -105,13 +105,21 @@ function checkRateLimit(ip, now = Date.now()) {
 }
 
 // ---------------------------------------------------------------- helpers
+/* _headers only applies to static assets, NOT Pages Functions — every API
+   response must carry its own security headers. */
+const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Robots-Tag": "noindex",
+  "Cache-Control": "no-store",
+};
 function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
       ...extraHeaders,
     },
   });
@@ -367,8 +375,8 @@ function sseResponse(firstChunk, iterator) {
     status: 200,
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Content-Type-Options": "nosniff",
+      ...SECURITY_HEADERS,
+      "Cache-Control": "no-store, no-transform",
     },
   });
 }
@@ -383,7 +391,7 @@ export async function onRequest(context) {
 
   if (request.method === "OPTIONS") {
     // Same-origin preflight (unusual, but harmless to answer).
-    return new Response(null, { status: 204, headers: { Allow: "POST, OPTIONS" } });
+    return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS, Allow: "POST, OPTIONS" } });
   }
   if (request.method !== "POST") {
     return errorResponse(405, "method_not_allowed", "Only POST is supported.", {

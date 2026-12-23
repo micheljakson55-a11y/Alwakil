@@ -1,10 +1,42 @@
-# Alwakil (الوكيل) — Backend
+# Alwakil (الوكيل)
 
-Arabic-first AI assistant platform. This repository currently contains
-**backend only**: a single Cloudflare Pages Function that proxies chat
-requests to Google Gemini, behind a provider-adapter abstraction so
-Claude / OpenAI can be added later without touching the API route.
-There are no frontend files yet.
+Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
+vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
+Functions backend proxying chat to Gemini with Groq/OpenRouter
+fallbacks, behind a provider-adapter abstraction so Claude / OpenAI
+can be added later without touching the API route.
+
+## Foundation (PWA + local-first data)
+
+- **Installable PWA**: `manifest.webmanifest` (Arabic, RTL, standalone),
+  generated icons in `icons/` (regenerate with `python3 generate-icons.py`,
+  requires Pillow), install prompt in Settings (`beforeinstallprompt`;
+  iOS gets honest manual steps), `/?new=1` shortcut for a fresh chat.
+- **Offline shell**: `sw.js` caches only the app shell
+  (HTML/CSS/JS/manifest/icons). Navigations are network-first with cache
+  fallback; shell assets are stale-while-revalidate. **`/api/*` and all
+  non-GET requests are never cached.** Bump `VERSION` in `sw.js` when the
+  shell changes; users get an in-app update banner.
+- **Guest identity (honest, no fake accounts)**: a stable anonymous
+  `guest-…` id + creation date in `localStorage["alwakil_guest_v1"]`,
+  shown in Profile. It never leaves the device. When Supabase Auth lands
+  (schema below), this id is the key for claiming local chats into the
+  account. Settings/profile persistence is local-only until then.
+- **Data portability**: Settings → export conversations+prefs as JSON
+  (`kind: "alwakil-export"`, versioned), import merges (never overwrites;
+  colliding ids are regenerated; imported data is sanitised — roles,
+  types and sizes capped, `system` messages dropped), clear-all wipes
+  chats/prefs/usage/guest identity. Files never leave the device.
+- **Resilience**: offline banner + send guard, global error boundary
+  banner with reload, retry/regenerate on failed replies.
+- **Headers**: `_headers` sets CSP (same-origin only, no inline scripts —
+  `theme-init.js` is external), frame denial,
+  `nosniff`, referrer/permissions policy, no-cache HTML/SW, immutable
+  icons, `no-store` API. SEO/social meta + `og-image.png`, `robots.txt`,
+  `sitemap.xml` included.
+- **Tests**: `npm test` — provider router mocks + foundation static
+  checks (manifest/icons, SW API exclusion, headers, i18n parity,
+  no secrets in frontend, a11y hooks).
 
 ## Architecture
 

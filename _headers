@@ -1,0 +1,48 @@
+# Cloudflare Pages headers — security + caching.
+# CSP: no inline scripts (theme-init.js is external), no external origins.
+# style-src keeps 'unsafe-inline' for style attributes set by app.js;
+# data: images for attachment previews; connect-src 'self' (same-origin API).
+# NOTE: _headers applies to static assets only — /api/* Functions set their
+# own security headers in functions/api/chat.js.
+
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=(), autoplay=(), encrypted-media=(), gyroscope=(), magnetometer=(), midi=(), picture-in-picture=(), screen-wake-lock=(), xr-spatial-tracking=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; font-src 'self'; media-src 'none'; object-src 'none'
+
+# HTML + service worker: always revalidate so updates land immediately.
+/index.html
+  Cache-Control: no-cache
+/
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /
+
+# App shell code: no-cache — SW owns freshness; avoids new-HTML/old-JS skew.
+/app.js
+  Cache-Control: no-cache
+/theme-init.js
+  Cache-Control: no-cache
+/i18n.js
+  Cache-Control: no-cache
+/styles.css
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: public, max-age=3600
+  Content-Type: application/manifest+json
+
+# Icons / social image: long cache (filenames are stable; bump by renaming).
+/icons/*
+  Cache-Control: public, max-age=31536000, immutable
+/og-image.png
+  Cache-Control: public, max-age=604800
+
+# API: never cache, never index.
+/api/*
+  Cache-Control: no-store
+  X-Robots-Tag: noindex

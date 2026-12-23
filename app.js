@@ -11,6 +11,7 @@
   var CHATS_KEY = "alwakil_chats_v1";
   var USAGE_KEY = "alwakil_usage_v1";
   var PREFS_KEY = "alwakil_prefs_v1";
+  var GUEST_KEY = "alwakil_guest_v1";
   var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
   var I18N = window.ALWAKIL_I18N || { ar: {}, en: {} };
 
@@ -21,7 +22,10 @@
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
-   "clearMemoryBtn","clearChatsBtn"].forEach(function (id) { els[id] = $(id); });
+   "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
+   "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
+   "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- state ---------------- */
   function loadJSON(key, fallback) {
@@ -34,6 +38,7 @@
   }
 
   var prefs = loadJSON(PREFS_KEY, {});
+  if (!prefs || typeof prefs !== "object" || Array.isArray(prefs)) prefs = {};
   if (prefs.lang !== "en" && prefs.lang !== "ar") prefs.lang = "ar";
   if (prefs.theme !== "light" && prefs.theme !== "dark") {
     prefs.theme = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -42,9 +47,36 @@
   prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
 
+  /* Guest identity: stable anonymous id on this device only. It is NOT an
+     account and never leaves the device; when Supabase Auth lands, this id
+     is the migration key for claiming local chats into the account. */
+  var guest = loadJSON(GUEST_KEY, null);
+  if (!guest || typeof guest.id !== "string" || !guest.id || typeof guest.createdAt !== "number") {
+    var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
+      : (window.crypto && crypto.getRandomValues)
+        ? Array.from(crypto.getRandomValues(new Uint8Array(16)),
+            function (b) { return b.toString(16).padStart(2, "0"); }).join("")
+        : uid() + uid();
+    guest = { id: "guest-" + rand, createdAt: Date.now() };
+    saveJSON(GUEST_KEY, guest);
+  }
+
   var chats = loadJSON(CHATS_KEY, []);
   if (!Array.isArray(chats)) chats = [];
-  chats = chats.filter(function (c) { return c && c.id && Array.isArray(c.messages); });
+  chats = chats.filter(function (c) {
+    return c && typeof c.id === "string" && c.id && Array.isArray(c.messages);
+  }).map(function (c) {
+    c.title = typeof c.title === "string" ? c.title : "";
+    c.messages = c.messages.filter(function (m) {
+      return m && (m.role === "user" || m.role === "assistant")
+        && typeof m.content === "string";
+    }).map(function (m) {
+      if (m.status === "streaming") m.status = m.content ? "stopped" : "error";
+      if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
+      return m;
+    });
+    return c;
+  }).filter(function (c) { return c.messages.length; });
   var activeChatId = prefs.activeChatId || null;
   if (!chats.some(function (c) { return c.id === activeChatId; })) activeChatId = null;
 
@@ -120,9 +152,7 @@
     document.querySelectorAll("[data-i18n-title]").forEach(function (el) {
       el.title = t(el.getAttribute("data-i18n-title"));
     });
-    document.querySelectorAll(".avatar").forEach(function (el) {
-      el.textContent = prefs.lang === "ar" ? "ض" : "G";
-    });
+    renderProfile();
     els.langSelect.value = prefs.lang;
     renderSuggestions();
     renderTools();
@@ -132,9 +162,30 @@
     renderAttachPreview();
     updateSendState();
   }
+  function renderProfile() {
+    var name = prefs.memoryName.trim();
+    var display = name || t("guest");
+    var initial = name ? name.charAt(0) : (prefs.lang === "ar" ? "ض" : "G");
+    if (els.profileName) els.profileName.textContent = display;
+    if (els.sidebarProfileName) els.sidebarProfileName.textContent = display;
+    if (els.profileAvatar) els.profileAvatar.textContent = initial;
+    if (els.sidebarAvatar) els.sidebarAvatar.textContent = initial;
+    if (els.guestId) els.guestId.textContent = guest.id;
+    if (els.guestSince) {
+      try {
+        els.guestSince.textContent = new Intl.DateTimeFormat(
+          prefs.lang === "ar" ? "ar" : "en", { dateStyle: "medium" }
+        ).format(new Date(guest.createdAt));
+      } catch (e) { els.guestSince.textContent = new Date(guest.createdAt).toLocaleDateString(); }
+    }
+  }
   function applyTheme() {
     document.documentElement.dataset.theme = prefs.theme;
     els.themeSelect.value = prefs.theme;
+    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
+      m.removeAttribute("media");
+      m.setAttribute("content", prefs.theme === "dark" ? "#0d100f" : "#f7f6f2");
+    });
   }
   function setLang(lang) { prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
   function setTheme(theme) { prefs.theme = theme === "light" ? "light" : "dark"; savePrefs(); applyTheme(); }
@@ -169,7 +220,9 @@
 
   function renderMarkdown(src) {
     var blocks = [];
-    var text = String(src == null ? "" : src).replace(
+    var text = String(src == null ? "" : src)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
+      .replace(
       /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g,
       function (_, lang, code) {
         var id = "c" + (++codeSeq);
@@ -198,7 +251,7 @@
       var heading = line.match(/^(#{1,4})\s+(.*)$/);
       if (heading) {
         flushPara(); flushList();
-        var lvl = heading[1].length;
+        var lvl = Math.min(heading[1].length + 2, 6); /* demote: page h1 stays unique */
         html.push("<h" + lvl + ">" + renderInline(escapeHtml(heading[2])) + "</h" + lvl + ">"); return;
       }
       if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); flushList(); html.push("<hr>"); return; }
@@ -520,7 +573,7 @@
   /* ---------------- chat request ---------------- */
   function memoryHint() {
     var parts = [];
-    if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.trim() + ".");
+    if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) + ".");
     var styles = {
       concise: "Reply concisely and directly.",
       detailed: "Reply in detail with examples.",
@@ -567,6 +620,7 @@
     }
     if (!text) return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (navigator.onLine === false) { showNotice(t("offline")); return; }
     showNotice("");
     var chat = ensureChat(text);
     chat.messages.push({
@@ -587,6 +641,7 @@
     var userMsg = chat.messages[chat.messages.length - 2];
     if (!userMsg || userMsg.role !== "user") return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (navigator.onLine === false) { showNotice(t("offline")); return; }
     showNotice("");
     chat.messages.pop();
     var attachments = [];
@@ -665,9 +720,10 @@
       setGenerating(false);
       chat.updatedAt = Date.now();
       saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
-      els.liveStatus.textContent = assistant.status === "error" ? t("errorTitle") : "";
-      scrollToBottom();
-      els.composerInput.focus();
+      els.liveStatus.textContent = assistant.status === "error" ? t("errorTitle") : t("assistant");
+      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
+        - els.chatScroll.clientHeight < 320;
+      if (nearBottom) { scrollToBottom(); els.composerInput.focus(); }
     });
   }
 
@@ -731,14 +787,26 @@
   }
 
   /* ---------------- sidebar & panels ---------------- */
+  function syncSidebarInert() {
+    /* Closed off-canvas sidebar must not be tabbable/announced on mobile;
+       on desktop it is always visible, so never inert there. */
+    var mobile = window.innerWidth < 900;
+    var closed = !els.sidebar.classList.contains("open");
+    if ("inert" in els.sidebar) els.sidebar.inert = mobile && closed;
+    if (mobile && closed) els.sidebar.setAttribute("aria-hidden", "true");
+    else els.sidebar.removeAttribute("aria-hidden");
+  }
   function openSidebar() {
     els.sidebar.classList.add("open"); els.scrim.hidden = false;
     els.menuBtn.setAttribute("aria-expanded", "true");
+    syncSidebarInert();
   }
   function closeSidebar() {
     els.sidebar.classList.remove("open"); els.scrim.hidden = true;
     els.menuBtn.setAttribute("aria-expanded", "false");
+    syncSidebarInert();
   }
+  window.addEventListener("resize", syncSidebarInert);
   /* Panel state + Android/browser Back integration: opening a panel pushes
      one history entry so Back closes the panel instead of leaving the app.
      Closing via ✕/backdrop/Escape consumes that entry with history.back()
@@ -834,7 +902,7 @@
   function memoryChanged() {
     prefs.memoryName = els.memoryName.value.slice(0, 60);
     prefs.memoryStyle = els.memoryStyle.value;
-    savePrefs();
+    savePrefs(); renderProfile();
     els.savedNote.textContent = t("saved");
     clearTimeout(savedTimer);
     savedTimer = setTimeout(function () { els.savedNote.textContent = ""; }, 2000);
@@ -844,7 +912,7 @@
   els.clearMemoryBtn.addEventListener("click", function () {
     prefs.memoryName = ""; prefs.memoryStyle = "";
     els.memoryName.value = ""; els.memoryStyle.value = "";
-    savePrefs(); els.savedNote.textContent = t("saved");
+    savePrefs(); renderProfile(); els.savedNote.textContent = t("saved");
   });
   els.clearChatsBtn.addEventListener("click", function () {
     if (!window.confirm(t("confirmClearChats"))) return;
@@ -870,6 +938,7 @@
     var attachments = pendingAttachments;
     if (!text.trim() && !attachments.length) return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (navigator.onLine === false) { showNotice(t("offline")); return; }
     els.composerInput.value = ""; pendingAttachments = [];
     autoResize(); renderAttachPreview(); updateSendState();
     sendMessage(text, attachments);
@@ -887,6 +956,246 @@
     if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
   });
 
+
+  /* ---------------- data portability: export / import / clear ---------------- */
+  function dataNote(msg) {
+    if (!els.dataNote) return;
+    els.dataNote.textContent = msg;
+    clearTimeout(dataNote._t);
+    dataNote._t = setTimeout(function () { els.dataNote.textContent = ""; }, 4000);
+  }
+  function exportData() {
+    if (!chats.length) { dataNote(t("noChatsToExport")); return; }
+    var payload = {
+      app: "alwakil", kind: "alwakil-export", version: 1,
+      exportedAt: new Date().toISOString(),
+      /* guest id deliberately NOT exported: it is the future account-claim
+         key and must never leave this device. */
+      prefs: { lang: prefs.lang, theme: prefs.theme, model: prefs.model,
+               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle },
+      chats: chats.map(function (c) {
+        return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
+          messages: c.messages.filter(function (m) { return m.content; }).map(function (m) {
+            var out = { role: m.role, content: m.content };
+            if (m.attachments) out.attachments = m.attachments;
+            return out;
+          }) };
+      })
+    };
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "alwakil-export-" + todayKey() + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    dataNote(t("exportDone"));
+  }
+  /* Sanitise imported data: never trust the file. Caps + type checks, only
+     user/assistant text messages survive; statuses/attachments metadata kept
+     minimal; ids regenerated on collision. */
+  function clampDate(v) {
+    var now = Date.now();
+    return (typeof v === "number" && isFinite(v) && v > 946684800000 && v < now + 86400000)
+      ? v : now;
+  }
+  function sanitiseImportedChats(raw) {
+    if (!Array.isArray(raw)) return null;
+    var out = [];
+    raw.slice(0, 200).forEach(function (c) {
+      if (!c || !Array.isArray(c.messages)) return;
+      var msgs = [];
+      c.messages.slice(0, 500).forEach(function (m) {
+        if (!m || (m.role !== "user" && m.role !== "assistant")) return;
+        if (typeof m.content !== "string" || !m.content) return;
+        var msg = { role: m.role, content: m.content.slice(0, 20000) };
+        if (m.role === "assistant") msg.status = "done";
+        if (Array.isArray(m.attachments)) {
+          msg.attachments = m.attachments.slice(0, 3).filter(function (a) {
+            return a && typeof a.name === "string";
+          }).map(function (a) {
+            return { name: a.name.slice(0, 200),
+                     mimeType: typeof a.mimeType === "string" ? a.mimeType.slice(0, 100) : "" };
+          });
+          if (!msg.attachments.length) delete msg.attachments;
+        }
+        msgs.push(msg);
+      });
+      if (!msgs.length) return;
+      out.push({
+        id: typeof c.id === "string" && c.id ? c.id.slice(0, 64) : uid(),
+        title: typeof c.title === "string" ? c.title.slice(0, 120) : "",
+        createdAt: clampDate(c.createdAt),
+        updatedAt: clampDate(c.updatedAt),
+        messages: msgs
+      });
+    });
+    return out;
+  }
+  function importData(file) {
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) { dataNote(t("importFailed")); return; }
+    file.text().then(function (raw) {
+      var data;
+      try { data = JSON.parse(raw); } catch (e) { dataNote(t("importFailed")); return; }
+      if (!data || data.kind !== "alwakil-export" || data.version !== 1) {
+        dataNote(t("importFailed")); return;
+      }
+      var incoming = sanitiseImportedChats(data.chats);
+      if (!incoming || !incoming.length) { dataNote(t("importFailed")); return; }
+      if (!window.confirm(t("confirmImport"))) return;
+      var existingIds = new Set(chats.map(function (c) { return c.id; }));
+      var before = chats;
+      var merged = chats.slice();
+      incoming.forEach(function (c) {
+        if (existingIds.has(c.id)) c.id = uid();   // merge, never overwrite
+        existingIds.add(c.id);
+        merged.push(c);
+      });
+      /* Atomic: only commit if the whole merged set fits in storage. */
+      if (!saveJSON(CHATS_KEY, merged)) {
+        saveJSON(CHATS_KEY, before);
+        dataNote(t("importFailed"));
+        return;
+      }
+      chats = merged;
+      /* Restore non-sensitive prefs only if present + valid; never identity. */
+      if (data.prefs && typeof data.prefs === "object") {
+        if (typeof data.prefs.memoryName === "string" && !prefs.memoryName)
+          prefs.memoryName = data.prefs.memoryName.slice(0, 60);
+        if (["concise","detailed","friendly","formal"].indexOf(data.prefs.memoryStyle) !== -1
+            && !prefs.memoryStyle)
+          prefs.memoryStyle = data.prefs.memoryStyle;
+        els.memoryName.value = prefs.memoryName;
+        els.memoryStyle.value = prefs.memoryStyle;
+      }
+      saveChats(); savePrefs(); renderHistory(); renderMessages(); renderProfile();
+      dataNote(t("importDone"));
+    }, function () { dataNote(t("importFailed")); });
+  }
+  if (els.exportBtn) els.exportBtn.addEventListener("click", exportData);
+  if (els.importBtn) els.importBtn.addEventListener("click", function () { els.importInput.click(); });
+  if (els.importInput) els.importInput.addEventListener("change", function () {
+    importData(els.importInput.files && els.importInput.files[0]);
+    els.importInput.value = "";
+  });
+  if (els.clearAllBtn) els.clearAllBtn.addEventListener("click", function () {
+    if (!window.confirm(t("confirmClearAll"))) return;
+    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY].forEach(function (k) {
+      try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
+    });
+    window.location.reload();
+  });
+
+  /* ---------------- offline indicator ---------------- */
+  function renderOnline() {
+    if (els.offlineBanner) els.offlineBanner.hidden = navigator.onLine !== false;
+  }
+  window.addEventListener("offline", renderOnline);
+  window.addEventListener("online", function () {
+    renderOnline();
+    els.liveStatus.textContent = t("onlineBack");
+  });
+
+  /* ---------------- PWA install prompt ---------------- */
+  var deferredInstall = null;
+  function isStandalone() {
+    return window.matchMedia("(display-mode: standalone)").matches ||
+      window.navigator.standalone === true;
+  }
+  function renderInstall() {
+    if (!els.installBtn) return;
+    if (isStandalone()) {
+      els.installBtn.hidden = true;
+      if (els.installDesc) els.installDesc.textContent = t("installed");
+      return;
+    }
+    if (deferredInstall) { els.installBtn.hidden = false; return; }
+    /* iOS Safari has no beforeinstallprompt: show honest manual steps. */
+    var ua = navigator.userAgent || "";
+    var isIos = /iphone|ipad|ipod/i.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (isIos && els.installDesc) els.installDesc.textContent = t("installIos");
+    els.installBtn.hidden = true;
+  }
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferredInstall = e;
+    renderInstall();
+  });
+  window.addEventListener("appinstalled", function () {
+    deferredInstall = null;
+    renderInstall();
+  });
+  if (els.installBtn) els.installBtn.addEventListener("click", function () {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    deferredInstall.userChoice.then(function () {
+      deferredInstall = null;
+      renderInstall();
+    });
+  });
+
+  /* ---------------- service worker + update banner ---------------- */
+  function registerServiceWorker() {
+    if (!("serviceWorker" in navigator)) return;
+    if (location.protocol !== "https:" && location.hostname !== "localhost") return;
+    navigator.serviceWorker.register("/sw.js").then(function (reg) {
+      function watch(worker) {
+        if (!worker) return;
+        worker.addEventListener("statechange", function () {
+          if (worker.state === "installed" && navigator.serviceWorker.controller) {
+            if (els.updateBanner) els.updateBanner.hidden = false;
+          }
+        });
+      }
+      watch(reg.installing);
+      reg.addEventListener("updatefound", function () { watch(reg.installing); });
+      if (els.updateBtn) els.updateBtn.addEventListener("click", function () {
+        var waiting = reg.waiting || reg.installing;
+        if (waiting) waiting.postMessage({ type: "SKIP_WAITING" });
+        /* controllerchange reloads once the new worker takes over. */
+      });
+    }).catch(function () { /* SW is progressive enhancement; app works without it */ });
+    var hadController = !!navigator.serviceWorker.controller;
+    var reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", function () {
+      if (!hadController || reloaded) return;  /* first install: no reload */
+      reloaded = true;
+      window.location.reload();
+    });
+  }
+  if (els.updateDismiss) els.updateDismiss.addEventListener("click", function () {
+    els.updateBanner.hidden = true;
+  });
+
+  /* ---------------- error boundary ---------------- */
+  var errorShown = false;
+  function showAppError() {
+    if (errorShown || !els.errorBanner) return;
+    errorShown = true;
+    els.errorBanner.hidden = false;
+  }
+  window.addEventListener("error", function (e) {
+    /* Ignore resource load errors (img/script) — only real JS errors. */
+    if (e && e.message) showAppError();
+  });
+  window.addEventListener("unhandledrejection", function () { showAppError(); });
+  if (els.errorReload) els.errorReload.addEventListener("click", function () {
+    window.location.reload();
+  });
+  if (els.errorDismiss) els.errorDismiss.addEventListener("click", function () {
+    els.errorBanner.hidden = true;
+  });
+
+  /* Manifest shortcut /?new=1 opens a fresh chat. */
+  try {
+    if (new URLSearchParams(location.search).get("new") === "1") {
+      activeChatId = null;
+      history.replaceState(null, "", location.pathname);
+    }
+  } catch (e) { /* URL parsing unavailable */ }
+
   /* ---------------- init ---------------- */
   els.memoryName.value = prefs.memoryName;
   els.memoryStyle.value = prefs.memoryStyle;
@@ -894,4 +1203,7 @@
   setModel(prefs.model);
   applyI18n();
   autoResize();
+  renderOnline();
+  renderInstall();
+  registerServiceWorker();
 })();
