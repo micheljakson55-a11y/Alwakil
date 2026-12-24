@@ -1,4 +1,4 @@
-// Write-ahead agent manifest (Fateen pillars: invocation identity,
+// Write-ahead agent manifest (Fteen pillars: invocation identity,
 // prepare/execute separation, write-ahead manifest, unknown outcomes,
 // final-answer seal).
 //

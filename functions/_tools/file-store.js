@@ -144,7 +144,7 @@ export async function decodeFileToken(env, token) {
     fail("invalid_file_payload", "This download link is invalid.");
   }
   if (typeof payload.exp !== "number" || Date.now() > payload.exp) {
-    throw new ToolError(410, "file_link_expired", "This download link has expired. Ask Fateen to create the file again.");
+    throw new ToolError(410, "file_link_expired", "This download link has expired. Ask Fteen to create the file again.");
   }
   return payload;
 }

@@ -1,4 +1,4 @@
-/* FATEEN (فطين) — premium modern agent UI. Arabic-first RTL, dark/light, mobile-first.
+/* Fteen (فطين) — premium modern agent UI. Arabic-first RTL, dark/light, mobile-first.
    Logical properties throughout so RTL/LTR mirror automatically.
    Type: Inter (Latin/digits) + IBM Plex Sans Arabic (Arabic glyphs),
    loaded from Google Fonts with a refined system fallback stack. */
@@ -597,7 +597,7 @@ html[dir="rtl"] #navChatBtn svg{transform:scaleX(-1)} /* mirror chat tail in Ara
 
 html[lang="en"] .empty-state h2,html[lang="en"] .placeholder-inner h2{font-family:var(--font);font-weight:500;letter-spacing:-.02em}
 
-/* ---- FATEEN first-time experience ---- */
+/* ---- Fteen first-time experience ---- */
 .ftue{position:fixed;inset:0;z-index:120;background:var(--bg);color:var(--text);overflow-y:auto}
 .ftue[hidden]{display:none!important}
 body.ftue-open .app{visibility:hidden}
@@ -623,7 +623,7 @@ html[lang="en"] .ftue-title{font-family:var(--font);letter-spacing:-.02em;line-h
 .ftue-link{background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:10px;min-height:44px;text-decoration:underline;text-underline-offset:4px}
 .ftue .field{margin-bottom:16px}
 
-/* ---- FATEEN landing: alive greys, sign-in in first screen ---- */
+/* ---- Fteen landing: alive greys, sign-in in first screen ---- */
 .ftue{scroll-behavior:smooth}
 @media (prefers-reduced-motion:reduce){.ftue{scroll-behavior:auto}}
 .ftue-inner{max-width:1120px;padding:0 22px calc(30px + env(safe-area-inset-bottom))}

@@ -1,4 +1,4 @@
-// Fateen browser runtime on Cloudflare Browser Run (@cloudflare/playwright).
+// Fteen browser runtime on Cloudflare Browser Run (@cloudflare/playwright).
 // Same HTTP API as browser-service/server.mjs:
 //   GET  /health
 //   GET  /usage                         (auth, isolate-scoped counters)

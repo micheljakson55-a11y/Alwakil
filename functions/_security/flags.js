@@ -79,7 +79,7 @@ export function originCheck(request, env) {
   const origin = request.headers.get("origin");
   if (!origin) {
     if (flagOn(env, "STRICT_ORIGIN") && request.method !== "GET" && request.method !== "HEAD") {
-      return errorResponse(403, "origin_required", "Requests must come from the Fateen app.");
+      return errorResponse(403, "origin_required", "Requests must come from the Fteen app.");
     }
     return null;
   }

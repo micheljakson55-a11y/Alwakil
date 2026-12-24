@@ -1,4 +1,4 @@
-# Fateen accounts — owner setup (one time, free)
+# Fteen accounts — owner setup (one time, free)
 
 Code is deployed and dormant until these exist. Guest use is unaffected.
 

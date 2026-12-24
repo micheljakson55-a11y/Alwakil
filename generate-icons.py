@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write FATEEN icons + character image from embedded data (no dependencies)."""
+"""Write Fteen icons + character image from embedded data (no dependencies)."""
 import base64, os
 FILES={
 'icons/apple-touch-icon.png':

@@ -123,7 +123,7 @@ test("gemini 500 + groq 429 -> openrouter fallback", async () => {
   assert.deepEqual(hosts(), [GEMINI, GROQ, OPENROUTER]);
   assert.equal(calls[2].body.model, "openrouter/free");
   assert.equal(calls[2].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
-  assert.equal(calls[2].headers["X-Title"], "Fateen");
+  assert.equal(calls[2].headers["X-Title"], "Fteen");
 });
 
 test("absent groq key is skipped gracefully", async () => {

@@ -1,4 +1,4 @@
--- Fateen account sync — run once in Supabase SQL editor.
+-- Fteen account sync — run once in Supabase SQL editor.
 -- One JSON state document per user; RLS: a user sees only own row.
 create table if not exists public.fateen_sync (
   user_id uuid primary key references auth.users(id) on delete cascade,

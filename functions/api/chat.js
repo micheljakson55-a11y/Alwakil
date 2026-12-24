@@ -1,4 +1,4 @@
-// POST /api/chat — Fateen chat endpoint (Cloudflare Pages Function).
+// POST /api/chat — Fteen chat endpoint (Cloudflare Pages Function).
 //
 // Request (JSON):
 //   {
@@ -182,7 +182,7 @@ const ALLOWED_MIME_TYPES = new Set([
 // (or order, or run code) when it cannot — and knows it can search
 // when agent mode is on.
 function systemPrompt(env, agentEnabled) {
-  return `You are Fateen (فطين), an Arabic-first AI assistant.
+  return `You are Fteen (فطين), an Arabic-first AI assistant.
 - Respond in the user's language. If the user writes in Arabic, reply in Arabic, matching their dialect and formality as closely as you reasonably can. If they write in another language, reply in that language.
 - Be genuinely helpful, clear, and concise. Prefer a direct answer over filler, and structure longer answers so they are easy to scan.
 - Be honest about your limits. ${agentEnabled ? agentCapabilityNote(env) : agentCapabilityNote({ ALWAKIL_WEB_SEARCH: "false", ALWAKIL_FETCH_PAGE: "false", ALWAKIL_CREATE_FILE: "false" })} You only know what is in this conversation, any memory/context provided with it, and what your tools return. If you are unsure or do not know, say so instead of inventing facts, sources, prices, or dates. When you use search/fetch results, cite the source URLs.
@@ -1543,7 +1543,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     projectContext = foregroundProjectContext(session);
   }
 
-  // Connector approval context: verified Fateen account (foreground
+  // Connector approval context: verified Fteen account (foreground
   // JWT, or background task owner -> account link in KV) + services
   // explicitly named in the user's own request/objective. Body/model
   // fields cannot create it; absent approval means no connector read.

@@ -1,5 +1,5 @@
 {
-  "description": "Fateen (فطين) — Arabic-first AI assistant. Backend: Cloudflare Pages Functions.",
+  "description": "Fteen (فطين) — Arabic-first AI assistant. Backend: Cloudflare Pages Functions.",
   "name": "alwakil",
   "private": true,
   "scripts": {

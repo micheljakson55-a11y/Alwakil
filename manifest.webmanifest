@@ -4,7 +4,7 @@
     "productivity",
     "utilities"
   ],
-  "description": "مساعدك الذكي بالعربية أولاً. FATEEN, an Arabic-first AI assistant.",
+  "description": "مساعدك الذكي بالعربية أولاً. Fteen, an Arabic-first AI assistant.",
   "dir": "rtl",
   "display": "standalone",
   "icons": [
@@ -29,7 +29,7 @@
   ],
   "id": "/",
   "lang": "ar",
-  "name": "فطين — FATEEN",
+  "name": "فطين — Fteen",
   "scope": "/",
   "short_name": "فطين",
   "shortcuts": [

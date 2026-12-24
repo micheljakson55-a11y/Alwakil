@@ -1,4 +1,4 @@
-# Fateen browser runtime (Playwright)
+# Fteen browser runtime (Playwright)
 
 Separate Node service. NOT operational until deployed and connected —
 the main app only declares `browser_*` tools to Gemini when
@@ -30,7 +30,7 @@ curl localhost:8787/health
 Recommendation: test with Steel/Kernel credit or a free Docker host;
 move to Cloudflare Browser Run when usage justifies $5/mo.
 
-## Connect Fateen (Cloudflare Pages secrets)
+## Connect Fteen (Cloudflare Pages secrets)
 ```
 BROWSER_RUNTIME_URL=https://your-browser-service.example.com
 BROWSER_RUNTIME_TOKEN=<same token as the service>

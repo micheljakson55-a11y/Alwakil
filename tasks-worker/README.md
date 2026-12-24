@@ -1,6 +1,6 @@
-# Fateen background tasks worker — Cloudflare Worker (cron)
+# Fteen background tasks worker — Cloudflare Worker (cron)
 
-Runs long Fateen tasks in the background, **one plan step per cron tick**
+Runs long Fteen tasks in the background, **one plan step per cron tick**
 (every minute), checkpointing after each step so progress is durable and
 inspectable in KV. It never runs a whole plan in one invocation.
 

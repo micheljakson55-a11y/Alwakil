@@ -91,7 +91,7 @@ export async function safeFetchText(rawUrl, opts = {}) {
         headers: {
           Accept: accept,
           "Accept-Language": "ar,en;q=0.8",
-          "User-Agent": "FateenBot/1.0 (+https://alwakil.pages.dev)",
+          "User-Agent": "FteenBot/1.0 (+https://alwakil.pages.dev)",
           ...headers,
         },
         signal: deadlineSignal,

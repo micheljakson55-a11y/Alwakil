@@ -1,4 +1,4 @@
-# Fateen Agent Pillars Plan
+# Fteen Agent Pillars Plan
 
 Status: implementation plan approved by owner direction on 2026-12-24. Build the
 agent foundations as one coherent batch before menus, subscriptions, or cosmetic

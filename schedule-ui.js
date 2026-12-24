@@ -1,4 +1,4 @@
-/* Fateen schedules, reminders, in-app notifications, owner health.
+/* Fteen schedules, reminders, in-app notifications, owner health.
    Honest limits: no Web Push subscription exists. Due work runs via
    the tasks worker cron when deployed, and via run_due when the app
    opens/polls. Browser notifications only appear when permission was
@@ -37,10 +37,10 @@
     },
     en: {
       title: "Schedules & reminders",
-      desc: "Remind yourself, or have Fateen run a task at its time and repeat it your way.",
-      honest: "Notifications live inside Fateen and appear when you open or return to the app. Guaranteed push while the app is closed does not exist yet.",
+      desc: "Remind yourself, or have Fteen run a task at its time and repeat it your way.",
+      honest: "Notifications live inside Fteen and appear when you open or return to the app. Guaranteed push while the app is closed does not exist yet.",
       inbox: "Notifications", markAll: "Mark all read", noNotifications: "No notifications yet.",
-      create: "New schedule", kind: "Type", reminder: "Reminder", task: "Task Fateen runs",
+      create: "New schedule", kind: "Type", reminder: "Reminder", task: "Task Fteen runs",
       titleLabel: "Title", titlePlaceholder: "e.g. Review today's plan",
       prompt: "Details / task instructions", promptPlaceholder: "What should it remind you of or do?",
       when: "Time", recurrence: "Repeat", once: "Once", daily: "Daily",
@@ -52,13 +52,13 @@
       next: "Next", last: "Last run", runs: "Runs",
       loading: "Loading…", error: "Schedules could not load right now. Please retry.",
       created: "Schedule added.", actionError: "That action could not be applied. Please retry.",
-      notifyBtn: "Enable browser notifications", notifyOn: "Browser notifications are on when Fateen is open or reopened.",
+      notifyBtn: "Enable browser notifications", notifyOn: "Browser notifications are on when Fteen is open or reopened.",
       notifyDenied: "Browser notifications are blocked in browser settings; in-app notifications still work.",
       notifyUnsupported: "This browser does not support web notifications; in-app notifications still work.",
       weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
       every: "Every", days: "day(s)", weeks: "week(s)", months: "month(s)",
       ownerDormant: "Owner dashboard is not enabled on the server yet: add OWNER_DASHBOARD_TOKEN in Cloudflare Pages and redeploy.",
-      ownerError: "Fateen health could not open. Check the owner secret and retry.",
+      ownerError: "Fteen health could not open. Check the owner secret and retry.",
       providers: "Providers today", tasks: "Tasks", schedules: "Schedules",
       feedback: "Latest feedback", config: "Configuration", lastChat: "Last chat",
       configured: "configured", notConfigured: "not configured", ok: "ok", failed: "failed",
@@ -128,7 +128,7 @@
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     var show = function () {
       try {
-        new Notification(notification.title || "FATEEN", {
+        new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
           icon: "/icons/icon-192.png?v=23"
         });
@@ -137,7 +137,7 @@
     if (navigator.serviceWorker && navigator.serviceWorker.ready) {
       navigator.serviceWorker.ready.then(function (reg) {
         if (reg && reg.showNotification) {
-          reg.showNotification(notification.title || "FATEEN", {
+          reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
             icon: "/icons/icon-192.png?v=23"
           }).catch(show);
@@ -284,7 +284,7 @@
       var row = el("button", "notification-row" + (n.readAt ? "" : " is-unread"));
       row.type = "button";
       var meta = el("span", "notification-meta");
-      var title = el("strong", "", n.title || "FATEEN"); title.dir = "auto";
+      var title = el("strong", "", n.title || "Fteen"); title.dir = "auto";
       var body = el("small", "", n.body || ""); body.dir = "auto";
       meta.append(title, body);
       row.append(meta, el("time", "notification-time", formatWhen(n.createdAt)));

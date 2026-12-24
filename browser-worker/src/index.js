@@ -1,4 +1,4 @@
-// Fateen browser runtime — Worker entry point (wrangler.toml: main).
+// Fteen browser runtime — Worker entry point (wrangler.toml: main).
 //
 // Thin wrapper: all behaviour lives in core.js (tested with mocks in
 // tests/browser-worker.test.mjs). Here we only inject the real Browser

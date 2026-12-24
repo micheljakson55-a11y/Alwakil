@@ -1,4 +1,4 @@
-/* FATEEN frontend — vanilla JS, no build step, no API keys in the browser.
+/* Fteen frontend — vanilla JS, no build step, no API keys in the browser.
    Backend contract: POST /api/chat {messages, model, attachments, memory,
    guestId, conversationId:"main", clientRequestId} — the ONE main
    conversation is central; a reply may carry {backgroundTask:{...}} (or
@@ -323,7 +323,7 @@
   function applyI18n() {
     document.documentElement.lang = prefs.lang;
     document.documentElement.dir = prefs.lang === "ar" ? "rtl" : "ltr";
-    document.title = prefs.lang === "ar" ? "فطين | FATEEN" : "FATEEN | فطين";
+    document.title = prefs.lang === "ar" ? "فطين | Fteen" : "Fteen | فطين";
     document.querySelectorAll("[data-i18n]").forEach(function (el) {
       if (el.id === "chatTitle") return; // dynamic
       el.textContent = t(el.getAttribute("data-i18n"));
@@ -2759,8 +2759,8 @@
 
   /* ---------------- chat request ---------------- */
   function memoryHint() {
-    var parts = ["You are Fateen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done."];
-    if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; use it naturally when introducing yourself, while Fateen remains the product/agent.");
+    var parts = ["You are Fteen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done."];
+    if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; use it naturally when introducing yourself, while Fteen remains the product/agent.");
     if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
       prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
     if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) + ".");
@@ -4556,7 +4556,7 @@
   } catch (e) { /* URL parsing unavailable */ }
 
 
-  /* ---------------- FATEEN first-time experience ----------------
+  /* ---------------- Fteen first-time experience ----------------
      Welcome (guest CTA goes straight to chat; Google/email are
      demoted, honestly coming-soon until Supabase Auth exists;
      personalization stays available in Settings) -> workspace. Only a completed onboarding (guest

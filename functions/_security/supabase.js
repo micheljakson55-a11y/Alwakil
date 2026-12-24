@@ -1,4 +1,4 @@
-// Supabase Auth verification for Fateen accounts (email OTP first).
+// Supabase Auth verification for Fteen accounts (email OTP first).
 // Identity is ALWAYS derived server-side from a verified JWT:
 //  - RS256/ES256: signature verified locally against the project JWKS
 //    (/.well-known/jwks.json), iss/aud/exp/sub checked.

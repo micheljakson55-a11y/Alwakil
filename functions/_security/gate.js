@@ -45,7 +45,7 @@ export function strictOriginError(request, env, { worker = false } = {}) {
   if (!flagOn(env, "STRICT_ORIGIN")) return null;
   if (request.headers.get("origin")) return null;
   if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return null;
-  return errorResponse(403, "origin_required", "Requests must come from the Fateen app.");
+  return errorResponse(403, "origin_required", "Requests must come from the Fteen app.");
 }
 
 // REQUIRE_SESSION rule, same responses as /api/chat. Returns

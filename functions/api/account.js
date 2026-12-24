@@ -241,7 +241,7 @@ async function handleAccount(context, meta = {}) {
       { Allow: "POST, OPTIONS" });
   }
   if (!request.headers.get("origin")) {
-    return errorResponse(403, "origin_required", "Requests must come from the Fateen app.");
+    return errorResponse(403, "origin_required", "Requests must come from the Fteen app.");
   }
   const rate = checkRateLimit(request, "account", { max: 30, windowMs: 60_000 });
   if (!rate.allowed) {

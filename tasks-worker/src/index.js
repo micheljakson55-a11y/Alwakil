@@ -1,4 +1,4 @@
-// Fateen background tasks worker — Cloudflare Worker, cron every minute.
+// Fteen background tasks worker — Cloudflare Worker, cron every minute.
 //
 // Contract with the Pages backend (same KV namespace, binding FATEEN_KV):
 //   task:{user}:{id}     -> one task record (JSON, schema in README.md)
@@ -579,7 +579,7 @@ export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
     await emitNotification(kv, user, {
       id: `notif-${occurrenceId}`.slice(0, 128),
       kind: schedule.kind === "task" ? "schedule" : "reminder",
-      title: String(schedule.title || "FATEEN").slice(0, 160),
+      title: String(schedule.title || "Fteen").slice(0, 160),
       body: schedule.kind === "task"
         ? "بدأت المهمة المجدولة في الخلفية."
         : String(schedule.prompt || schedule.title || "").slice(0, 1000),
@@ -598,7 +598,7 @@ async function emitTaskNotification(kv, key, task, kind, now) {
   await emitNotification(kv, user, {
     id: `notif-task-${task.id}-${kind}`.slice(0, 128),
     kind,
-    title: String(task.title || taskObjective(task) || "FATEEN").slice(0, 160),
+    title: String(task.title || taskObjective(task) || "Fteen").slice(0, 160),
     body: kind === "task_completed"
       ? "اكتملت المهمة. افتح فطين لعرض النتيجة."
       : kind === "task_failed"

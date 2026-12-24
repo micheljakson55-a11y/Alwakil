@@ -17,7 +17,7 @@ export const openRouterProvider = createOpenAiCompatProvider({
   // Optional attribution headers OpenRouter uses for app rankings.
   extraHeaders: {
     "HTTP-Referer": "https://alwakil.pages.dev",
-    "X-Title": "Fateen",
+    "X-Title": "Fteen",
   },
 });
 

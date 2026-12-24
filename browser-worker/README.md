@@ -1,4 +1,4 @@
-# Fateen browser runtime — Cloudflare Worker (Browser Run)
+# Fteen browser runtime — Cloudflare Worker (Browser Run)
 
 Same HTTP API as `browser-service/` (Node/Docker), but hosted as a
 Cloudflare Worker using `@cloudflare/playwright` + the Browser Run
@@ -23,7 +23,7 @@ npm run deploy
 ```
 Note the deployed URL, e.g. `https://fateen-browser.<account>.workers.dev`.
 
-## Connect Fateen (Cloudflare Pages → alwakil → Settings → Variables)
+## Connect Fteen (Cloudflare Pages → alwakil → Settings → Variables)
 ```
 BROWSER_RUNTIME_URL=https://fateen-browser.<account>.workers.dev
 BROWSER_RUNTIME_TOKEN=<same secret as above>

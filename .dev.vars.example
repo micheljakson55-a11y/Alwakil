@@ -1,4 +1,4 @@
-# Fateen — every environment variable the code reads. NO VALUES HERE.
+# Fteen — every environment variable the code reads. NO VALUES HERE.
 # Copy to .dev.vars for `npm run dev` (wrangler pages dev) and delete the
 # lines you do not use. In production
 # set these in Cloudflare Pages -> alwakil -> Settings -> Variables and

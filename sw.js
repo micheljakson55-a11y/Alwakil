@@ -1,10 +1,10 @@
-/* FATEEN service worker — offline app shell only.
+/* Fteen service worker — offline app shell only.
    NEVER caches /api/* (chat responses are private + live) or non-GET.
    Strategy: navigations network-first (fresh HTML, cache fallback offline);
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v42";
+var VERSION = "alwakil-shell-v43";
 var SHELL = [
   "/",
   "/index.html",
@@ -106,7 +106,7 @@ self.addEventListener("fetch", function (event) {
   );
 });
 
-/* Local notifications shown by the page while Fateen runs: tapping
+/* Local notifications shown by the page while Fteen runs: tapping
    one focuses the app. There is no push subscription, so no "push"
    handler is registered or claimed. */
 self.addEventListener("notificationclick", function (event) {

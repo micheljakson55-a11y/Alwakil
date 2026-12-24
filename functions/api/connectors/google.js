@@ -24,7 +24,7 @@ export async function handleGoogleConnectors(context, fetchImpl = fetch) {
   const user = await verifySupabaseUser(env, bearerToken(request), fetchImpl);
   if (!user) {
     return errorResponse(401, "account_required",
-      "Sign in to your Fateen account first, then connect Google.");
+      "Sign in to your Fteen account first, then connect Google.");
   }
   try {
     if (request.method === "GET") {

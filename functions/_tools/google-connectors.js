@@ -1,6 +1,6 @@
 // Read-only Google connector tools (Gmail / Calendar / Drive).
 // Handler gate (all server-side, model cannot supply any of it):
-// configured env + trusted connectorContext (verified Fateen account
+// configured env + trusted connectorContext (verified Fteen account
 // + explicit per-request approval for that service) + a live
 // encrypted connection row. Output is untrusted third-party content.
 import { ToolError } from "./errors.js";
@@ -14,7 +14,7 @@ function gate(service, ctx) {
   const context = normalizeConnectorContext(ctx?.connectorContext);
   if (!context) {
     throw new ToolError(403, "connector_approval_required",
-      `Reading ${service} needs a signed-in Fateen account and the user's explicit request to read it in this conversation. Ask the user to sign in, connect ${service} in Ideas/Profile, and explicitly ask for it. Do not claim any ${service} data was read.`);
+      `Reading ${service} needs a signed-in Fteen account and the user's explicit request to read it in this conversation. Ask the user to sign in, connect ${service} in Ideas/Profile, and explicitly ask for it. Do not claim any ${service} data was read.`);
   }
   if (!context.approvedServices.includes(service)) {
     throw new ToolError(403, "connector_approval_required",

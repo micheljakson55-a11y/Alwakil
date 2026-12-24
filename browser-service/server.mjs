@@ -1,4 +1,4 @@
-// Fateen browser runtime — separate Playwright service.
+// Fteen browser runtime — separate Playwright service.
 // Deploy anywhere Node+Chromium run (see README.md). The Cloudflare
 // backend calls it with Authorization: Bearer $BROWSER_RUNTIME_TOKEN.
 // Sessions are isolated contexts, never the user's logged-in browser.
@@ -204,7 +204,7 @@ export function createServer() {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   if (!TOKEN) { console.error("BROWSER_RUNTIME_TOKEN is required."); process.exit(1); }
-  createServer().listen(PORT, () => console.log(`Fateen browser runtime on :${PORT}`));
+  createServer().listen(PORT, () => console.log(`Fteen browser runtime on :${PORT}`));
   const shutdown = async () => {
     for (const id of [...sessions.keys()]) await closeSession(id).catch(() => {});
     process.exit(0);

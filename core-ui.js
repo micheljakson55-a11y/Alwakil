@@ -1,4 +1,4 @@
-/* FATEEN core UI logic — pure, DOM-free helpers shared by app.js and
+/* Fteen core UI logic — pure, DOM-free helpers shared by app.js and
    tests (tests/core-ui.test.mjs). No network, no storage, no secrets.
    Everything here is deterministic given its inputs: smart start
    suggestions (time of day + tasks/memories the app has actually

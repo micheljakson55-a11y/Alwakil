@@ -1,4 +1,4 @@
-/* Fateen accounts + sync (Supabase Auth email OTP). Dormant and honest
+/* Fteen accounts + sync (Supabase Auth email OTP). Dormant and honest
    until /api/config reports accounts.enabled; guest use never depends
    on this file. Sync state = chats/prefs/ideas/goals/tasks/memories
    from localStorage; server tasks/memories/projects migrate by
@@ -186,7 +186,7 @@
   /* ---------- Google connectors (Muse-style connected apps) ----------
      Dormant/honest until /api/config enables them AND the user is
      signed in. Tokens never reach this file: start/disconnect/status
-     are server calls with the Fateen account JWT only. */
+     are server calls with the Fteen account JWT only. */
   var CONNECTOR_SERVICES = [
     ["gmail", "ideaGmailTitle", "ideaGmailDesc"],
     ["calendar", "ideaCalendarTitle", "ideaCalendarDesc"],

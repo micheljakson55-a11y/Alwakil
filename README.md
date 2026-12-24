@@ -1,6 +1,6 @@
-# Fateen (فطين)
+# Fteen (فطين)
 
-> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit (no completed onboarding — existing local chats alone never skip it) shows a premium welcome (line-F logo + فطين wordmark and a top Muse-style smart install banner / وكيلك الذكي / أهلاً بك. / ماذا ننجز اليوم؟, character in the introduction only, black/white with light-brown earthy accent → what an AI agent is/how it works → simple difference vs ChatGPT/Claude → final CTA; the smart banner (dismissible, remembered, hidden once installed) shows a device-aware subtitle and its تنزيل pill installs the PWA via beforeinstallprompt when offered, with honest Android/iOS/desktop steps otherwise — no store claim — and the app icon is the black line-F on white). The primary «ابدأ مع فطين» guest CTA goes straight to chat with no account and no extra steps; email sign-in is available in Profile when Supabase accounts are configured (dormant and honest until then); personalization stays in Settings; completed users go straight to the workspace. Preview anytime with `?welcome=1` or Settings → View introduction page; clearing all device data resets to the landing; email accounts and Google connectors are built but dormant until their server setup exists — no fake auth or access is claimed.
+> English name: **Fteen** (فطين). Internal storage keys (`alwakil_*`), env/secret names (`FATEEN_*`), worker names, the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data, sessions, secrets and deployment; `fteen.pages.dev` migration needs the Cloudflare account owner to create/attach that Pages project first. First visit (no completed onboarding — existing local chats alone never skip it) shows a premium welcome (line-F logo + فطين wordmark and a top Muse-style smart install banner / وكيلك الذكي / أهلاً بك. / ماذا ننجز اليوم؟, character in the introduction only, black/white with light-brown earthy accent → what an AI agent is/how it works → simple difference vs ChatGPT/Claude → final CTA; the smart banner (dismissible, remembered, hidden once installed) shows a device-aware subtitle and its تنزيل pill installs the PWA via beforeinstallprompt when offered, with honest Android/iOS/desktop steps otherwise — no store claim — and the app icon is the black line-F on white). The primary «ابدأ مع فطين» guest CTA goes straight to chat with no account and no extra steps; email sign-in is available in Profile when Supabase accounts are configured (dormant and honest until then); personalization stays in Settings; completed users go straight to the workspace. Preview anytime with `?welcome=1` or Settings → View introduction page; clearing all device data resets to the landing; email accounts and Google connectors are built but dormant until their server setup exists — no fake auth or access is claimed.
 
 Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
@@ -237,7 +237,7 @@ Other statuses: `400` invalid request, `403` cross-origin,
 (ours, with `Retry-After`) or provider quota, `502`/`503`/`504`
 provider unreachable / not configured / timeout.
 
-The system prompt makes Fateen Arabic-first: it replies in the user's
+The system prompt makes Fteen Arabic-first: it replies in the user's
 language (matching Arabic dialect where reasonable), is helpful and
 concise, and is honest about limits — the capability note is built
 per request from the tools actually enabled, so it claims search /
@@ -329,7 +329,7 @@ Nothing changes for users when this PR is merged: every feature below stays off 
 Where variables live: **Cloudflare dashboard → Workers & Pages → alwakil → Settings → Variables and Secrets → Production → Add**. Choose **Secret** for anything marked (secret), **Text** for the rest.
 
 - [ ] **1. Signing secrets (do this first).** Make two different random values (at least 32 characters each, e.g. from a password manager, or `openssl rand -hex 32`). Add `SESSION_SECRET` (secret) and `FILE_SIGNING_SECRET` (secret). Retry the deployment. Note: once `FILE_SIGNING_SECRET` is set, file-download links created in the last 7 days with the old Gemini-derived key stop working (new files work normally).
-- [ ] **2. Turnstile (bot check).** Cloudflare dashboard → **Turnstile → Add widget**. Name it "Fateen", add hostname `alwakil.pages.dev` (and your custom domain if you have one), widget mode **Managed**, then **Create**. Copy the **Site Key** and **Secret Key**. In Pages variables add `TURNSTILE_SITE_KEY` (text) and `TURNSTILE_SECRET_KEY` (secret). Retry the deployment.
+- [ ] **2. Turnstile (bot check).** Cloudflare dashboard → **Turnstile → Add widget**. Name it "Fteen", add hostname `alwakil.pages.dev` (and your custom domain if you have one), widget mode **Managed**, then **Create**. Copy the **Site Key** and **Secret Key**. In Pages variables add `TURNSTILE_SITE_KEY` (text) and `TURNSTILE_SECRET_KEY` (secret). Retry the deployment.
 - [ ] **2b. Background-task token (do this before steps 3 and 4).** The V4 `fateen-tasks` worker calls `/api/chat` server-to-server with no `Origin` and no cookie, so steps 3 and 4 would block it. Make a random value (`openssl rand -hex 32`), add it in Pages as `FATEEN_BACKGROUND_TOKEN` (secret), and on the worker run `cd tasks-worker && npx wrangler secret put FATEEN_BACKGROUND_TOKEN` with the same value. Retry the deployment. Calls carrying that bearer token skip the missing-Origin rule, the session requirement and the daily quota (a task already counted once when it was created).
 - [ ] **3. Require a guest session.** Add `REQUIRE_SESSION` = `1` (text). Retry the deployment. Open the app in a private window and send a message: it should work (you may briefly see the Cloudflare check). From now on `curl` without a cookie gets `401 session_required`. Only do this after steps 1 and 2; if `SESSION_SECRET` is missing, chat answers `503` (fails closed).
 - [ ] **4. Strict origin.** Add `STRICT_ORIGIN` = `1` (text). Retry the deployment. Requests with no `Origin` header (scripts, curl) are refused; browsers are unaffected.
@@ -737,7 +737,7 @@ The registry described here in earlier drafts now exists —
 `functions/_tools/index.js` with `{name, description, risk,
 permission, inputSchema, isConfigured, validate, handler}` definitions,
 schema validation and the approval gate before any handler runs, and
-the capability note generated from the real registry so Fateen never
+the capability note generated from the real registry so Fteen never
 claims abilities it does not have (or denies ones it does). Still
 outstanding from the original plan: per-user plan/permission checks,
 the audit log (who, what tool, arguments hash, result status) and
@@ -846,7 +846,7 @@ Background steps persist sources/verification on the task record.
   in production: creating a widget via the API returned 403 (the
   Workers API token lacks Turnstile Edit) and no widget exists.
   `/api/config` honestly reports `turnstileSiteKey: null`. Owner path:
-  dashboard Turnstile -> Add widget (Fateen, alwakil.pages.dev,
+  dashboard Turnstile -> Add widget (Fteen, alwakil.pages.dev,
   Managed), then set both keys as single secrets and redeploy.
 - KV concurrency, remaining races: KV is eventually consistent with no
   compare-and-swap. Two isolates can both read a task as claimable
@@ -983,7 +983,7 @@ Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
   scans tasks/schedules/feedback (capped 1000 each) plus config
   flags. Served only behind `OWNER_DASHBOARD_TOKEN` (secret, min 24
   chars); dormant `503 owner_dashboard_not_configured` until set.
-  Settings → "Fateen health (owner)" renders it; the token is kept
+  Settings → "Fteen health (owner)" renders it; the token is kept
   only in `sessionStorage`. `/api/config` reports
   `schedules:{enabled,defaultTimezone,push:false}` and
   `ownerDashboard` booleans, never secrets.

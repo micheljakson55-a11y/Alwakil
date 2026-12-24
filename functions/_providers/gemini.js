@@ -1,4 +1,4 @@
-// Gemini provider adapter for Fateen.
+// Gemini provider adapter for Fteen.
 //
 // Adapter interface (shared by every provider in this folder):
 //   {

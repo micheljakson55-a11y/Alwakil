@@ -1,4 +1,4 @@
-// V5 specialists: one unified Fateen agent, routed internally to a
+// V5 specialists: one unified Fteen agent, routed internally to a
 // specialist mode. This is prompt/plan routing only — it never grants
 // tools or permissions the runtime does not already have, and every
 // specialist keeps the same honesty + approval rules.

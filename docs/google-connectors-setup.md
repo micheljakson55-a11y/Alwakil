@@ -1,9 +1,9 @@
-# Fateen Google connectors — owner setup (free, read-only first)
+# Fteen Google connectors — owner setup (free, read-only first)
 
 Code is deployed and **dormant** until every item below exists. Guest use
 and email accounts are unaffected. Each service (Gmail, Calendar, Drive)
 is a separate Google consent and can be disconnected separately.
-Fateen reads a service **only** when the signed-in user explicitly asks
+Fteen reads a service **only** when the signed-in user explicitly asks
 for that service in chat; there are no write/send/delete scopes.
 
 ## Scopes (least privilege, read-only)
@@ -32,10 +32,10 @@ refresh tokens stored only as AES-256-GCM ciphertext).
 
 ## 2. Google Cloud project (free)
 
-1. console.cloud.google.com → create/select a project for Fateen.
+1. console.cloud.google.com → create/select a project for Fteen.
 2. APIs & Services → Library: enable **Gmail API**, **Google Calendar
    API**, and **Google Drive API**.
-3. Google Auth Platform → Branding: app name `Fateen`, support email,
+3. Google Auth Platform → Branding: app name `Fteen`, support email,
    homepage `https://alwakil.pages.dev`, privacy
    `https://alwakil.pages.dev/privacy.html`, terms
    `https://alwakil.pages.dev/terms.html`.
@@ -73,13 +73,13 @@ Redeploy, then verify: `/api/config` shows
 
 ## 4. Test as a test user
 
-1. Sign in to Fateen with email.
+1. Sign in to Fteen with email.
 2. Ideas → Connect your world → Connect Gmail → Google consent
    (Testing warning is expected) → back to Ideas, "Connected ·
    read-only".
 3. Ask explicitly: "لخّص آخر رسائل بريدي في Gmail" /
    "What is on my calendar this week?" / "Search my Drive files for …".
-   Without explicitly naming the service, Fateen must not read it.
+   Without explicitly naming the service, Fteen must not read it.
 4. Profile → Connected apps → Disconnect; confirm Google Account →
    Third-party access no longer lists that grant.
 5. Repeat per service. Calendar/Drive/Gmail disconnect independently.
@@ -87,7 +87,7 @@ Redeploy, then verify: `/api/config` shows
 ## Security notes
 
 - Authorization-code flow with PKCE S256 + encrypted single-use state.
-- Refresh tokens: AES-256-GCM, AAD-bound to Fateen user + service,
+- Refresh tokens: AES-256-GCM, AAD-bound to Fteen user + service,
   service-role-only table. Access tokens are minted on demand, never
   stored, never sent to the browser/model/logs.
 - Tool output (mail/events/files) is untrusted data for the model,
