@@ -36,18 +36,36 @@ BROWSER_RETRY_BASE_MS=           # optional
 FILE_SIGNING_SECRET=             # [secret] signs download links; once set, the GEMINI_API_KEY-derived key is no longer accepted
 # Bindings (Settings -> Bindings, not variables): FATEEN_FILES (R2), FATEEN_FILES_KV (KV)
 
+# --- V4 memory + background tasks -------------------------------------
+# Bindings (Settings -> Bindings, not variables):
+#   FATEEN_KV  (KV)    guest memories, tasks, checkpoints, artifact metadata;
+#                      without it /api/memories and /api/tasks answer 503
+#                      storage_not_configured and chat reports memory saved:false
+#   TASK_QUEUE (Queue producer, queue "fateen-tasks-q", optional) wakes the
+#                      fateen-tasks worker immediately instead of on the next cron tick
+FATEEN_BACKGROUND_TOKEN=         # [secret] optional; same value as the tasks-worker secret. Lets the worker's
+                                 # /api/chat calls pass STRICT_ORIGIN / REQUIRE_SESSION / daily quota.
+                                 # REQUIRED before turning on STRICT_ORIGIN or REQUIRE_SESSION, or
+                                 # background tasks fail with 403/401.
+
 # --- Phase 1 hardening (all OFF by default) ---------------------------
 TURNSTILE_SITE_KEY=              # public Turnstile site key; the app shows the widget only when set
 TURNSTILE_SECRET_KEY=            # [secret] Turnstile secret; /api/session verifies tokens when set
 SESSION_SECRET=                  # [secret] signs guest session cookies (32+ random chars)
-REQUIRE_SESSION=                 # 1 = /api/chat requires a guest session cookie
-STRICT_ORIGIN=                   # 1 = /api/chat refuses requests with no Origin header
-DAILY_LIMIT=                     # per-session requests/day (default 50) — needs KV binding RATE_LIMIT
+REQUIRE_SESSION=                 # 1 = /api/chat, /api/tasks, /api/memories require a guest session cookie
+STRICT_ORIGIN=                   # 1 = /api/chat, /api/tasks, /api/memories refuse writes with no Origin header
+DAILY_LIMIT=                     # per-session requests/day (default 50) — needs KV binding RATE_LIMIT;
+                                 # creating/resuming/approving a background task counts as one
 DAILY_IP_LIMIT=                  # per-IP requests/day (default 4 x DAILY_LIMIT) — needs KV binding RATE_LIMIT
-DEBUG_TASKS=                     # 1 = include internal task metadata in responses (debug only)
-LOG_CHAT=                        # 0 = turn off the one-line JSON request log (on by default)
+DEBUG_TASKS=                     # 1 = include internal task metadata in responses, incl. /api/tasks worker leases/keys (debug only)
+LOG_CHAT=                        # 0 = turn off the one-line JSON request logs for /api/chat, /api/tasks, /api/memories
 # Binding: RATE_LIMIT (KV namespace) enables the daily quota.
 # Reserved for future storage (detected, not used yet): DB (D1), TASKS_KV (KV), ARTIFACTS_R2 (R2)
+
+# --- tasks-worker/ (separate Worker "fateen-tasks"; wrangler.toml [vars] + secrets) --
+# CHAT_API_URL, MAX_TASKS_PER_TICK, MAX_SCAN_KEYS, LEASE_MS, FETCH_TIMEOUT_MS,
+# MAX_ATTEMPTS, RETRY_BASE_MS; secrets FATEEN_BACKGROUND_TOKEN, TICK_TOKEN (optional,
+# guards its manual HTTP tick); bindings FATEEN_KV (same namespace as Pages), TASK_QUEUE
 
 # --- browser-worker/ (separate Worker; set with wrangler, not in Pages) --
 # BROWSER_RUNTIME_TOKEN [secret], MAX_SESSIONS, MAX_ACTIONS_PER_SESSION,

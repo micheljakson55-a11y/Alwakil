@@ -1,0 +1,552 @@
+// Fateen background tasks worker — Cloudflare Worker, cron every minute.
+//
+// Contract with the Pages backend (same KV namespace, binding FATEEN_KV):
+//   task:{user}:{id}     -> one task record (JSON, schema in README.md)
+//   tasks:index:{user}   -> JSON array of that user's task ids (backend-owned)
+// The worker deliberately does NOT maintain a global `tasks:all` index:
+// a single read-modify-write value would race between backend and worker
+// and grow unbounded. Instead each tick scans KV with list({prefix:"task:"})
+// (paginated, capped), which needs no extra writes from the backend.
+//
+// Per tick the worker claims at most MAX_TASKS_PER_TICK tasks (default 1)
+// and executes exactly ONE plan step per claimed task by calling
+//   POST https://alwakil.pages.dev/api/chat
+//   { stream:false, guestId, background:true, messages:[...] }
+// then checkpoints the step result/artifacts back into the task record.
+// The next cron tick picks up the next step, so a long plan progresses one
+// durable, inspectable step per minute and survives isolate recycling.
+//
+// Claiming uses a lease ({owner, expiresAt}) plus a deterministic
+// idempotency key per step (sent as the Idempotency-Key header and stored
+// on the step before execution, so a crash/retry reuses the same key).
+// KV has no compare-and-swap and is eventually consistent, so the lease is
+// best-effort: the worker re-reads after claiming and after executing, and
+// yields if another owner took over or the user paused/cancelled meanwhile.
+// The idempotency key is the real guard against double execution effects;
+// the chat backend should dedupe on it for background calls.
+//
+// Pure logic is exported (runTick, isClaimable, buildStepMessages, ...)
+// so tests/tasks-worker.test.mjs can drive it with mock KV + mock fetch.
+
+export const DEFAULT_CHAT_API_URL = "https://alwakil.pages.dev/api/chat";
+export const TASK_KEY_PREFIX = "task:";
+
+export const DEFAULT_CONFIG = Object.freeze({
+  chatApiUrl: DEFAULT_CHAT_API_URL,
+  // Literal "one plan step per tick" by default; raise via env if the
+  // operator accepts the extra provider spend per minute. Each claimed
+  // task still advances by only one step.
+  maxTasksPerTick: 1,
+  maxScanKeys: 1000, // bound one tick's KV list scan
+  leaseMs: 180_000, // > fetch timeout, so a live step is never stolen
+  fetchTimeoutMs: 110_000,
+  maxAttempts: 3, // hard cap per step (spec); env may only lower it
+  retryBaseMs: 60_000, // backoff: base, 2*base, ... capped below
+  retryCapMs: 15 * 60_000,
+  maxResultChars: 20_000,
+  maxArtifactContentChars: 100_000,
+  maxCheckpointChars: 12_000, // prior results fed back into the prompt
+  backgroundToken: "", // optional shared secret -> Authorization: Bearer
+});
+
+// Statuses the worker may claim. "running" is claimable only once its
+// lease has expired (a previous tick died mid-step -> resume same step).
+const CLAIMABLE = new Set(["pending", "queued", "resume", "retry", "running"]);
+// Statuses that must never be executed by the worker.
+const HELD = new Set([
+  "paused",
+  "cancelled",
+  "canceled",
+  "awaiting_approval",
+  "approval_required",
+  "needs_approval",
+  "completed",
+  "done",
+  "failed",
+  "error",
+]);
+const DONE_STEP = new Set(["completed", "done", "skipped"]);
+
+const iso = (ms) => new Date(ms).toISOString();
+const toMs = (v) => {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v) {
+    const n = Date.parse(v);
+    return Number.isNaN(n) ? null : n;
+  }
+  return null;
+};
+const truncate = (s, max) =>
+  typeof s === "string" && s.length > max ? s.slice(0, max) + "…" : s;
+
+// ------------------------------------------------------------------ keys
+export function parseTaskKey(key) {
+  if (typeof key !== "string" || !key.startsWith(TASK_KEY_PREFIX)) return null;
+  const rest = key.slice(TASK_KEY_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { user: rest.slice(0, sep), id: rest.slice(sep + 1) };
+}
+
+// ------------------------------------------------------------- task shape
+// The backend may spell fields a few ways; read tolerantly, write back
+// the canonical names (id, guestId, objective, plan, currentStep, ...)
+// while preserving any extra fields the backend put on the record.
+export function taskObjective(task) {
+  return task?.objective || task?.goal || task?.prompt || task?.title || "";
+}
+export function taskGuestId(task, keyParts) {
+  return task?.guestId || task?.userId || task?.user || keyParts?.user || "";
+}
+export function normalizePlan(task) {
+  const raw = Array.isArray(task?.plan)
+    ? task.plan
+    : Array.isArray(task?.steps)
+      ? task.steps
+      : [];
+  const plan = raw.map((step, i) =>
+    typeof step === "string"
+      ? { id: `step-${i + 1}`, label: step, status: "pending" }
+      : {
+          id: step?.id || `step-${i + 1}`,
+          label:
+            step?.label || step?.title || step?.text || step?.description || `Step ${i + 1}`,
+          status: step?.status || "pending",
+          ...step,
+        }
+  );
+  // No plan yet: the objective itself is the single step, so a task the
+  // backend created without a plan still runs and completes honestly.
+  if (plan.length === 0 && taskObjective(task)) {
+    plan.push({ id: "step-1", label: taskObjective(task), status: "pending" });
+  }
+  return plan;
+}
+export function nextStepIndex(plan) {
+  const i = plan.findIndex((s) => !DONE_STEP.has(String(s.status || "").toLowerCase()));
+  return i === -1 ? plan.length : i;
+}
+export function stepNeedsApproval(task, step) {
+  if (!step?.requiresApproval && !step?.approvalRequired) return false;
+  if (step.approved === true || step.approval?.status === "approved") return false;
+  if (task?.approval?.status === "approved" && task.approval.stepId === step.id) return false;
+  return true;
+}
+
+// Deterministic per (task, step): retries and lease-resume of the same
+// step reuse it, so the backend can dedupe an ambiguous timeout.
+export function idempotencyKeyFor(task, step, stepIndex) {
+  return `fateen-task:${task.id}:step:${step?.id || stepIndex + 1}`;
+}
+
+export function backoffMs(attempt, config = DEFAULT_CONFIG) {
+  // attempt = failures so far (>=1): base, 2*base, 4*base, ... capped.
+  return Math.min(config.retryCapMs, config.retryBaseMs * 2 ** Math.max(0, attempt - 1));
+}
+
+// Why a task may/may not run now. Returns {claimable, reason}.
+export function claimability(task, now) {
+  if (!task || typeof task !== "object") return { claimable: false, reason: "invalid" };
+  const status = String(task.status || "pending").toLowerCase();
+  if (task.cancelRequested) return { claimable: false, reason: "cancel_requested" };
+  if (task.pauseRequested) return { claimable: false, reason: "pause_requested" };
+  if (HELD.has(status)) return { claimable: false, reason: status };
+  if (!CLAIMABLE.has(status)) return { claimable: false, reason: `status:${status}` };
+  const retryAt = toMs(task.nextAttemptAt ?? task.retryAfter);
+  if (retryAt && retryAt > now) return { claimable: false, reason: "backoff" };
+  if (status === "running") {
+    const leaseEnd = toMs(task.lease?.expiresAt ?? task.leaseExpiresAt);
+    if (leaseEnd && leaseEnd > now) return { claimable: false, reason: "leased" };
+    // Expired (or missing) lease: previous owner died -> resume.
+  }
+  if (!taskObjective(task) && normalizePlan(task).length === 0) {
+    return { claimable: false, reason: "empty" };
+  }
+  return { claimable: true, reason: status === "running" ? "resume" : "pending" };
+}
+export const isClaimable = (task, now) => claimability(task, now).claimable;
+
+// ------------------------------------------------------------- prompting
+function checkpointText(task, plan, config) {
+  const prior = [];
+  plan.forEach((step, i) => {
+    if (DONE_STEP.has(String(step.status || "").toLowerCase()) && step.result) {
+      prior.push(`Step ${i + 1} (${step.label}): ${step.result}`);
+    }
+  });
+  const saved =
+    typeof task.checkpoint === "string"
+      ? task.checkpoint
+      : task.checkpoint?.summary || "";
+  const text = [saved, ...prior].filter(Boolean).join("\n\n");
+  return truncate(text, config.maxCheckpointChars);
+}
+
+export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG) {
+  const step = plan[stepIndex];
+  const checkpoint = checkpointText(task, plan, config);
+  const content = [
+    "You are executing one step of a background task for the user. " +
+      "Execute ONLY the current step below, completely, and report its result. " +
+      "Do not attempt later steps. If you create a file, return it as an artifact. " +
+      "Reply in the language of the objective.",
+    `Objective:\n${taskObjective(task)}`,
+    `Plan:\n${plan.map((s, i) => `${i + 1}. [${s.status}] ${s.label}`).join("\n")}`,
+    checkpoint ? `Checkpoint (results of previous steps):\n${checkpoint}` : null,
+    `Current step (${stepIndex + 1} of ${plan.length}): ${step.label}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return [{ role: "user", content }];
+}
+
+// -------------------------------------------------------------- KV helpers
+async function readTask(kv, key) {
+  const raw = await kv.get(key);
+  if (!raw) return null;
+  try {
+    const task = JSON.parse(raw);
+    return task && typeof task === "object" ? task : null;
+  } catch {
+    return null; // corrupt record: skip it, never crash the tick
+  }
+}
+const writeTask = (kv, key, task) => kv.put(key, JSON.stringify(task));
+
+async function scanTaskKeys(kv, config) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await kv.list({ prefix: TASK_KEY_PREFIX, cursor });
+    for (const entry of page.keys || []) {
+      // tasks:index:* / tasks:all never match the "task:" prefix, but a
+      // malformed key might; only task:{user}:{id} is a task record.
+      if (parseTaskKey(entry.name)) keys.push(entry.name);
+      if (keys.length >= config.maxScanKeys) return keys;
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return keys;
+}
+
+function sanitizeArtifacts(artifacts, config) {
+  if (!Array.isArray(artifacts)) return [];
+  return artifacts.slice(0, 10).map((a) => ({
+    name: String(a?.name || "artifact").slice(0, 200),
+    mime: String(a?.mime || a?.mimeType || "text/plain").slice(0, 100),
+    content: truncate(String(a?.content ?? ""), config.maxArtifactContentChars),
+  }));
+}
+
+function checkpoint(task, plan, stepIndex, now, config) {
+  const results = plan
+    .map((step, i) =>
+      step.result
+        ? {
+            stepIndex: i,
+            stepId: step.id,
+            label: step.label,
+            result: truncate(step.result, config.maxResultChars),
+            artifacts: step.artifacts || [],
+            idempotencyKey: step.idempotencyKey || null,
+            completedAt: step.completedAt || null,
+          }
+        : null
+    )
+    .filter(Boolean);
+  task.plan = plan;
+  task.steps = plan;
+  task.checkpoint = {
+    stepIndex, // next step to run (== plan.length when finished)
+    summary: truncate(results.map((r) => r.result).join("\n\n"), config.maxCheckpointChars),
+    results,
+    artifacts: results.flatMap((r) => r.artifacts),
+    updatedAt: iso(now),
+  };
+}
+
+// ------------------------------------------------------------ one step
+async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, ownerId, now, nowFn, config }) {
+  const step = plan[stepIndex];
+  const guestId = taskGuestId(task, parseTaskKey(key));
+  const idempotencyKey = step.idempotencyKey || idempotencyKeyFor(task, step, stepIndex);
+
+  // Claim: lease + running + the step's idempotency key are checkpointed
+  // BEFORE the call, so a crash mid-call resumes the same step/key.
+  step.status = "running";
+  step.idempotencyKey = idempotencyKey;
+  step.startedAt = iso(now);
+  Object.assign(task, {
+    id: task.id || parseTaskKey(key).id,
+    guestId,
+    objective: taskObjective(task),
+    plan,
+    currentStep: stepIndex,
+    status: "running",
+    lease: { owner: ownerId, claimedAt: iso(now), expiresAt: iso(now + config.leaseMs) },
+    updatedAt: iso(now),
+  });
+  delete task.nextAttemptAt;
+  await writeTask(kv, key, task);
+
+  // Best-effort claim verification (KV has no CAS): if another tick's
+  // lease won the write race, yield without calling the API.
+  const verify = await readTask(kv, key);
+  if (verify?.lease?.owner && verify.lease.owner !== ownerId) {
+    return { key, outcome: "lease_lost" };
+  }
+
+  let response;
+  let payload = null;
+  let failure = null;
+  try {
+    const headers = {
+      "content-type": "application/json",
+      "idempotency-key": idempotencyKey,
+      "x-fateen-task-id": String(task.id),
+    };
+    if (config.backgroundToken) headers.authorization = `Bearer ${config.backgroundToken}`;
+    response = await fetchImpl(config.chatApiUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        stream: false,
+        guestId,
+        background: true,
+        messages: buildStepMessages(task, plan, stepIndex, config),
+      }),
+      signal: AbortSignal.timeout(config.fetchTimeoutMs),
+    });
+    payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      failure = `chat_api_${response.status}:${payload?.error?.code || "error"}`;
+    } else if (!payload || typeof (payload.text ?? payload.reply ?? payload.result) !== "string") {
+      failure = "chat_api_invalid_response";
+    }
+  } catch (err) {
+    failure = `chat_api_unreachable:${err?.name === "TimeoutError" ? "timeout" : "fetch_failed"}`;
+  }
+
+  const finishedAt = Math.max(now, nowFn());
+  // Re-read before checkpointing: respect a pause/cancel/approval that
+  // landed while the step ran, and yield if the lease was taken over.
+  const current = (await readTask(kv, key)) || task;
+  if (current.lease?.owner && current.lease.owner !== ownerId) {
+    return { key, outcome: "lease_lost" };
+  }
+  const control = String(current.status || "").toLowerCase();
+  const heldByUser =
+    current.cancelRequested || current.pauseRequested || HELD.has(control)
+      ? current.cancelRequested
+        ? "cancelled"
+        : current.pauseRequested
+          ? "paused"
+          : control
+      : null;
+
+  // Merge our step outcome into the freshest record (keep user edits).
+  const freshPlan = normalizePlan(current);
+  const freshStep = freshPlan[stepIndex] || step;
+  freshPlan[stepIndex] = { ...freshStep, ...step };
+  const merged = { ...current, plan: freshPlan, lease: null, updatedAt: iso(finishedAt) };
+  delete merged.leaseExpiresAt;
+
+  if (failure) {
+    const attempts = (Number(step.attempts) || 0) + 1;
+    freshPlan[stepIndex].attempts = attempts;
+    freshPlan[stepIndex].lastError = failure;
+    merged.error = failure;
+    merged.attempts = attempts;
+    if (heldByUser) {
+      freshPlan[stepIndex].status = "pending"; // not done; user holds it
+      merged.status = heldByUser;
+      merged.currentStep = stepIndex;
+    } else if (attempts >= config.maxAttempts) {
+      freshPlan[stepIndex].status = "failed";
+      merged.status = "failed";
+      merged.currentStep = stepIndex;
+      merged.failedAt = iso(finishedAt);
+      delete merged.nextAttemptAt;
+    } else {
+      freshPlan[stepIndex].status = "pending";
+      merged.status = "pending"; // retry after backoff, same idempotency key
+      merged.currentStep = stepIndex;
+      merged.nextAttemptAt = iso(finishedAt + backoffMs(attempts, config));
+    }
+    checkpoint(merged, freshPlan, stepIndex, finishedAt, config);
+    await writeTask(kv, key, merged);
+    return { key, outcome: merged.status === "failed" ? "failed" : "retry_scheduled", attempts, error: failure };
+  }
+
+  const text = truncate(payload.text ?? payload.reply ?? payload.result, config.maxResultChars);
+  const artifacts = sanitizeArtifacts(payload.artifacts, config);
+  Object.assign(freshPlan[stepIndex], {
+    status: "completed",
+    result: text,
+    artifacts,
+    completedAt: iso(finishedAt),
+    attempts: (Number(step.attempts) || 0) + 1,
+  });
+  delete freshPlan[stepIndex].lastError;
+  const next = nextStepIndex(freshPlan);
+  merged.currentStep = next;
+  merged.error = null;
+  delete merged.nextAttemptAt;
+  if (heldByUser) {
+    // Step result is checkpointed, but the user's hold wins over progress.
+    merged.status = heldByUser;
+  } else if (next >= freshPlan.length) {
+    merged.status = "completed";
+    merged.result = truncate(
+      freshPlan.map((s) => s.result).filter(Boolean).join("\n\n"),
+      config.maxResultChars
+    );
+    merged.completedAt = iso(finishedAt);
+  } else {
+    merged.status = "pending"; // next tick runs the next step
+  }
+  checkpoint(merged, freshPlan, next, finishedAt, config);
+  await writeTask(kv, key, merged);
+  return { key, outcome: merged.status, stepIndex, nextStep: next };
+}
+
+// ------------------------------------------------------------------ tick
+export async function runTick({ kv, fetchImpl = fetch, now, nowFn, config = {}, ownerId } = {}) {
+  // An explicit `now` freezes the clock (tests); otherwise real time.
+  nowFn = nowFn || (now !== undefined ? () => now : Date.now);
+  now = now ?? nowFn();
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  cfg.maxAttempts = Math.min(3, Math.max(1, cfg.maxAttempts));
+  if (!kv) throw new Error("FATEEN_KV binding is required");
+  const owner = ownerId || `tick-${now}-${Math.random().toString(36).slice(2, 10)}`;
+  const summary = { scanned: 0, executed: 0, skipped: {}, outcomes: [] };
+
+  const keys = await scanTaskKeys(kv, cfg);
+  const candidates = [];
+  for (const key of keys) {
+    const task = await readTask(kv, key);
+    summary.scanned += 1;
+    if (!task) {
+      summary.skipped.invalid = (summary.skipped.invalid || 0) + 1;
+      continue;
+    }
+    // Honour control flags as durable transitions even when not running.
+    if (task.cancelRequested && String(task.status).toLowerCase() !== "cancelled") {
+      task.status = "cancelled";
+      task.lease = null;
+      task.updatedAt = iso(now);
+      await writeTask(kv, key, task);
+      summary.skipped.cancelled = (summary.skipped.cancelled || 0) + 1;
+      continue;
+    }
+    if (task.pauseRequested && String(task.status).toLowerCase() !== "paused") {
+      task.status = "paused";
+      task.lease = null;
+      task.updatedAt = iso(now);
+      await writeTask(kv, key, task);
+      summary.skipped.paused = (summary.skipped.paused || 0) + 1;
+      continue;
+    }
+    const { claimable, reason } = claimability(task, now);
+    if (!claimable) {
+      summary.skipped[reason] = (summary.skipped[reason] || 0) + 1;
+      continue;
+    }
+    const plan = normalizePlan(task);
+    const stepIndex = nextStepIndex(plan);
+    if (stepIndex >= plan.length) {
+      // All steps done but status never flipped (crash between writes).
+      task.status = "completed";
+      task.currentStep = plan.length;
+      task.lease = null;
+      task.updatedAt = iso(now);
+      checkpoint(task, plan, plan.length, now, cfg);
+      await writeTask(kv, key, task);
+      summary.outcomes.push({ key, outcome: "completed" });
+      continue;
+    }
+    if (stepNeedsApproval(task, plan[stepIndex])) {
+      task.status = "awaiting_approval";
+      task.plan = plan;
+      task.currentStep = stepIndex;
+      task.lease = null;
+      task.updatedAt = iso(now);
+      checkpoint(task, plan, stepIndex, now, cfg);
+      await writeTask(kv, key, task);
+      summary.skipped.awaiting_approval = (summary.skipped.awaiting_approval || 0) + 1;
+      continue;
+    }
+    const due = toMs(task.nextAttemptAt ?? task.retryAfter) ?? toMs(task.createdAt) ?? 0;
+    candidates.push({ key, task, plan, stepIndex, due });
+  }
+
+  // Oldest-due first (fairness); one step per claimed task this tick.
+  candidates.sort((a, b) => a.due - b.due || a.key.localeCompare(b.key));
+  for (const candidate of candidates.slice(0, Math.max(0, cfg.maxTasksPerTick))) {
+    const result = await executeClaimed({
+      kv,
+      fetchImpl,
+      ...candidate,
+      ownerId: owner,
+      now,
+      nowFn,
+      config: cfg,
+    });
+    summary.outcomes.push(result);
+    if (result.outcome !== "lease_lost") summary.executed += 1;
+  }
+  return summary;
+}
+
+// ----------------------------------------------------------------- worker
+function configFromEnv(env = {}) {
+  const num = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    chatApiUrl: env.CHAT_API_URL || DEFAULT_CHAT_API_URL,
+    maxTasksPerTick: num(env.MAX_TASKS_PER_TICK, DEFAULT_CONFIG.maxTasksPerTick),
+    maxScanKeys: num(env.MAX_SCAN_KEYS, DEFAULT_CONFIG.maxScanKeys),
+    leaseMs: num(env.LEASE_MS, DEFAULT_CONFIG.leaseMs),
+    fetchTimeoutMs: num(env.FETCH_TIMEOUT_MS, DEFAULT_CONFIG.fetchTimeoutMs),
+    maxAttempts: num(env.MAX_ATTEMPTS, DEFAULT_CONFIG.maxAttempts),
+    retryBaseMs: num(env.RETRY_BASE_MS, DEFAULT_CONFIG.retryBaseMs),
+    backgroundToken: env.FATEEN_BACKGROUND_TOKEN || "",
+  };
+}
+
+export default {
+  async queue(batch, env, ctx) {
+    for (const msg of batch.messages) {
+      try {
+        const summary = await runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) });
+        const pending = summary.outcomes.some((o) => o.outcome === "pending");
+        if (pending && env.TASK_QUEUE) await env.TASK_QUEUE.send(msg.body);
+        msg.ack();
+      } catch (err) { msg.retry(); }
+    }
+  },
+  async scheduled(event, env, ctx) {
+    const tick = runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) })
+      .then((summary) => console.log("fateen-tasks tick", JSON.stringify(summary)))
+      .catch((err) => console.error("fateen-tasks tick failed", err?.message || err));
+    ctx?.waitUntil ? ctx.waitUntil(tick) : await tick;
+  },
+  // Health only — no task data is exposed over HTTP.
+  async fetch(request, env, ctx) {
+    const { pathname } = new URL(request.url);
+    if (pathname === "/tick" && request.method === "POST") {
+      const token = env?.TICK_TOKEN || "";
+      if (!token || request.headers.get("authorization") !== `Bearer ${token}`) {
+        return Response.json({ error: { code: "unauthorized" } }, { status: 401 });
+      }
+      const summary = await runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) });
+      return Response.json({ ok: true, summary });
+    }
+    if (pathname === "/health") {
+      return Response.json({ ok: true, service: "fateen-tasks" });
+    }
+    return Response.json({ error: { code: "not_found" } }, { status: 404 });
+  },
+};

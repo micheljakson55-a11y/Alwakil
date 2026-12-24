@@ -1,0 +1,925 @@
+// V4 persistence: memories / tasks / checkpoints / artifacts in KV.
+//
+// Binding: env.FATEEN_KV (Cloudflare KV namespace) — the only backend.
+// D1 (env.DB) is deliberately NOT used: its provisioning token returned
+// 401 and no schema has been migrated, so pretending to support it
+// would be fake. If FATEEN_KV is absent every function here throws a
+// 503 `storage_not_configured` (see requireKv) and the API routes
+// surface that honestly instead of silently dropping data. Bind a KV
+// namespace as FATEEN_KV in the Pages project to enable this layer;
+// no code change needed.
+//
+// Key layout (user = guestId, see isValidGuestId):
+//   mem:{user}:{id}                 memory record (JSON)
+//   mem-index:{user}                JSON array of memory ids, newest first
+//   task:{user}:{id}                task record (JSON)
+//   task-index:{user}               JSON array of task ids, newest first
+//   ckpt:{user}:{taskId}:{id}       checkpoint record (JSON)
+//   ckpt-index:{user}:{taskId}      JSON array of checkpoint ids, newest first
+//   artifact:{user}:{id}            artifact *metadata* only (JSON)
+//   artifact-index:{user}           JSON array of artifact ids, newest first
+//
+// KV is eventually consistent: a record written in one region can take
+// up to ~60s to be visible in another, and index lists are
+// read-modify-write, so two simultaneous writes for the same user can
+// lose one index entry (the record itself still exists). That is an
+// accepted MVP trade-off for guest memories/tasks; it is NOT a source
+// of truth for approvals, billing, or audit.
+//
+// Identity: guestId is an unauthenticated, device-generated id. Anyone
+// who learns it can read/write that guest's records (same-origin checks
+// in the routes only stop other *websites* in a browser). Treat it as a
+// capability secret until real auth (Supabase) lands.
+//
+// Secrets are never stored: memory text containing a credential is
+// rejected (or redacted on the internal chat path), and free-form
+// metadata/checkpoint state is deep-redacted before writing.
+
+export const LIMITS = {
+  maxMemoriesPerUser: 200,
+  maxTasksPerUser: 100,
+  maxCheckpointsPerTask: 50,
+  maxArtifactsPerUser: 200,
+  maxMemoryChars: 1000,
+  maxTaskTitleChars: 200,
+  maxTaskPromptChars: 4000,
+  maxPlanSteps: 20,
+  maxStepLabelChars: 200,
+  maxArtifactNameChars: 200,
+};
+
+export class DbError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = "DbError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const validation = (message) => new DbError(400, "invalid_request", message);
+const notFound = (what) => new DbError(404, "not_found", `${what} was not found.`);
+
+// ------------------------------------------------------------- KV access
+export function kvBinding(env) {
+  const kv = env?.FATEEN_KV;
+  return kv && typeof kv.get === "function" && typeof kv.put === "function" &&
+    typeof kv.delete === "function"
+    ? kv
+    : null;
+}
+
+export function isStorageConfigured(env) {
+  return kvBinding(env) !== null;
+}
+
+export function requireKv(env) {
+  const kv = kvBinding(env);
+  if (!kv) {
+    throw new DbError(
+      503,
+      "storage_not_configured",
+      "Storage is not configured on the server (missing FATEEN_KV binding). Nothing was saved."
+    );
+  }
+  return kv;
+}
+
+async function kvGetJson(kv, key) {
+  const raw = await kv.get(key);
+  if (raw == null) return null;
+  if (typeof raw === "object") return raw; // tolerant of json-typed mocks
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null; // corrupt entry behaves as absent, never crashes a route
+  }
+}
+
+const kvPutJson = (kv, key, value) => kv.put(key, JSON.stringify(value));
+
+// --------------------------------------------------------------- identity
+// Frontend guest ids look like "guest-<uuid>". Keep the charset tight so
+// an id can never break out of its KV key prefix (no ":" / "/").
+const GUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/;
+export function isValidGuestId(value) {
+  return typeof value === "string" && GUEST_ID_RE.test(value);
+}
+export function requireGuestId(value) {
+  if (!isValidGuestId(value)) {
+    throw validation(
+      '"guestId" is required and must be 8-128 characters of letters, digits, "-" or "_".'
+    );
+  }
+  return value;
+}
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+function requireId(value, field = "id") {
+  if (typeof value !== "string" || !ID_RE.test(value)) {
+    throw validation(`"${field}" must be a valid id.`);
+  }
+  return value;
+}
+
+function newId() {
+  return globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+const nowIso = () => new Date().toISOString();
+
+// --------------------------------------------------------- secret filter
+// Credential shapes that must never land in KV. Deliberately specific
+// (provider key formats + labelled assignments) to avoid redacting
+// ordinary prose that merely mentions the word "password".
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/g, // Google API key
+  /\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}\b/g, // OpenAI / Anthropic style
+  /\bgsk_[A-Za-z0-9]{16,}\b/g, // Groq
+  /\bsk-or-[A-Za-z0-9_-]{16,}\b/g, // OpenRouter
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, // Slack
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi,
+  /\b(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*\S+/gi,
+  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/g, // JWT-shaped
+];
+
+export function containsSecret(text) {
+  if (typeof text !== "string") return false;
+  return SECRET_PATTERNS.some((re) => {
+    re.lastIndex = 0;
+    return re.test(text);
+  });
+}
+
+export function redactSecrets(text) {
+  if (typeof text !== "string") return text;
+  let out = text;
+  for (const re of SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    out = out.replace(re, "[redacted]");
+  }
+  return out;
+}
+
+const SECRET_KEY_RE = /(api[_-]?key|secret|password|passwd|token|authorization|private[_-]?key|credential)/i;
+
+// Deep-copy a JSON-ish value with secret-looking keys and credential
+// strings redacted. Depth/size bounded so checkpoint state stays small.
+export function redactSecretsDeep(value, depth = 0) {
+  if (typeof value === "string") return redactSecrets(value).slice(0, 4000);
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 4) return "[truncated]";
+  if (Array.isArray(value)) {
+    return value.slice(0, 50).map((v) => redactSecretsDeep(v, depth + 1));
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(value).slice(0, 50)) {
+    out[k] = SECRET_KEY_RE.test(k) ? "[redacted]" : redactSecretsDeep(v, depth + 1);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------ index lists
+async function readIndex(kv, key) {
+  const list = await kvGetJson(kv, key);
+  return Array.isArray(list) ? list.filter((id) => typeof id === "string") : [];
+}
+
+// Prepend id (newest first), dedupe, cap, and delete pruned records.
+async function indexAdd(kv, indexKey, id, cap, recordKeyFor) {
+  const ids = [id, ...(await readIndex(kv, indexKey)).filter((x) => x !== id)];
+  const kept = ids.slice(0, cap);
+  await kvPutJson(kv, indexKey, kept);
+  for (const pruned of ids.slice(cap)) {
+    await kv.delete(recordKeyFor(pruned)).catch(() => {});
+  }
+  return kept;
+}
+
+async function indexRemove(kv, indexKey, id) {
+  const ids = (await readIndex(kv, indexKey)).filter((x) => x !== id);
+  await kvPutJson(kv, indexKey, ids);
+}
+
+async function listByIndex(kv, indexKey, recordKeyFor, limit) {
+  const ids = await readIndex(kv, indexKey);
+  const records = [];
+  for (const id of ids) {
+    if (records.length >= limit) break;
+    const record = await kvGetJson(kv, recordKeyFor(id));
+    if (record) records.push(record); // stale index entries are skipped
+  }
+  return records;
+}
+
+function clampLimit(value, fallback, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(max, Math.floor(n));
+}
+
+// ---------------------------------------------------------------- memories
+const MEMORY_KINDS = new Set(["fact", "preference", "goal", "task_summary", "note"]);
+const MEMORY_SOURCES = new Set(["user", "chat", "agent", "system"]);
+
+const memKey = (user, id) => `mem:${user}:${id}`;
+const memIndexKey = (user) => `mem-index:${user}`;
+
+// Normal form for dedupe/conflict comparison: case, Arabic diacritics
+// and alef variants, punctuation and whitespace differences don't count
+// as different memories (mirrors the frontend's normMemory).
+export function normalizeMemoryText(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[ً-ٰٟـ]/g, "")
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function cleanMemoryText(text, onSecret) {
+  if (typeof text !== "string") throw validation('"text" must be a string.');
+  let cleaned = text.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length < 3) throw validation('"text" is too short to remember (min 3 characters).');
+  if (cleaned.length > LIMITS.maxMemoryChars) {
+    throw validation(`"text" is too long (max ${LIMITS.maxMemoryChars} characters).`);
+  }
+  if (containsSecret(cleaned)) {
+    if (onSecret !== "redact") {
+      throw new DbError(
+        400,
+        "secret_detected",
+        "That looks like it contains a credential (API key, password or token). Secrets are never stored in memory; remove it and try again."
+      );
+    }
+    cleaned = redactSecrets(cleaned).replace(/\s+/g, " ").trim();
+    if (cleaned.replace(/\[redacted\]/g, "").trim().length < 3) {
+      throw new DbError(400, "secret_detected", "Nothing but a credential to remember; not saved.");
+    }
+  }
+  return cleaned;
+}
+
+function cleanEnum(value, allowed, fallback, field) {
+  if (value === undefined || value === null || value === "") return fallback;
+  if (!allowed.has(value)) {
+    throw validation(`"${field}" must be one of: ${[...allowed].join(", ")}.`);
+  }
+  return value;
+}
+
+// Optional topic key ("name", "goal:fitness", …). Two memories with the
+// same key but different text conflict: the newer supersedes the older.
+function cleanMemoryKey(key) {
+  if (key === undefined || key === null || key === "") return null;
+  if (typeof key !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$/.test(key)) {
+    throw validation('"key" must be 1-64 characters of letters, digits, ":", "-" or "_".');
+  }
+  return key;
+}
+
+// Returns { memory, deduped, supersededId }.
+// - Exact (normalized) duplicate -> existing record, deduped: true.
+// - Same `key`, different text -> old record deleted, supersededId set.
+// options.onSecret: "reject" (default, user-facing) | "redact" (chat).
+export async function createMemory(env, user, input = {}, options = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  const text = cleanMemoryText(input.text, options.onSecret);
+  const kind = cleanEnum(input.kind, MEMORY_KINDS, "note", "kind");
+  const source = cleanEnum(input.source, MEMORY_SOURCES, "user", "source");
+  const key = cleanMemoryKey(input.key);
+  const normalized = normalizeMemoryText(text);
+
+  const existing = await listMemories(env, user, { limit: LIMITS.maxMemoriesPerUser });
+  const duplicate = existing.find((m) => normalizeMemoryText(m.text) === normalized);
+  if (duplicate) return { memory: duplicate, deduped: true, supersededId: null };
+
+  let supersededId = null;
+  if (key) {
+    const conflict = existing.find((m) => m.key === key);
+    if (conflict) {
+      supersededId = conflict.id;
+      await deleteMemory(env, user, conflict.id);
+    }
+  }
+
+  const ts = nowIso();
+  const memory = {
+    id: newId(),
+    userId: user,
+    text,
+    kind,
+    source,
+    ...(key ? { key } : {}),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await kvPutJson(kv, memKey(user, memory.id), memory);
+  await indexAdd(kv, memIndexKey(user), memory.id, LIMITS.maxMemoriesPerUser,
+    (id) => memKey(user, id));
+  return { memory, deduped: false, supersededId };
+}
+
+export async function listMemories(env, user, { limit } = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  return listByIndex(kv, memIndexKey(user), (id) => memKey(user, id),
+    clampLimit(limit, 50, LIMITS.maxMemoriesPerUser));
+}
+
+export async function getMemory(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  return kvGetJson(kv, memKey(user, id));
+}
+
+export async function updateMemory(env, user, id, patch = {}, options = {}) {
+  const kv = requireKv(env);
+  const current = await getMemory(env, user, id);
+  if (!current) throw notFound("Memory");
+  const next = { ...current, updatedAt: nowIso() };
+  if (patch.text !== undefined) {
+    next.text = cleanMemoryText(patch.text, options.onSecret);
+    const normalized = normalizeMemoryText(next.text);
+    const others = (await listMemories(env, user, { limit: LIMITS.maxMemoriesPerUser }))
+      .filter((m) => m.id !== id);
+    if (others.some((m) => normalizeMemoryText(m.text) === normalized)) {
+      throw new DbError(409, "duplicate_memory", "Another memory already says that.");
+    }
+  }
+  if (patch.kind !== undefined) next.kind = cleanEnum(patch.kind, MEMORY_KINDS, current.kind, "kind");
+  if (patch.key !== undefined) {
+    const key = cleanMemoryKey(patch.key);
+    if (key) next.key = key; else delete next.key;
+  }
+  await kvPutJson(kv, memKey(user, id), next);
+  return next;
+}
+
+export async function deleteMemory(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  const existing = await kvGetJson(kv, memKey(user, id));
+  if (!existing) return false;
+  await kv.delete(memKey(user, id));
+  await indexRemove(kv, memIndexKey(user), id);
+  return true;
+}
+
+function tokensOf(text) {
+  return new Set(normalizeMemoryText(text).split(" ").filter((t) => t.length >= 2));
+}
+
+// Memories relevant to a query (chat injection): token overlap first,
+// then newest fact/preference/goal memories as standing context.
+// task_summary records only surface on actual overlap, so old task
+// chatter doesn't crowd every prompt.
+export async function relevantMemories(env, user, query, { limit = 8 } = {}) {
+  const all = await listMemories(env, user, { limit: LIMITS.maxMemoriesPerUser });
+  const queryTokens = tokensOf(query || "");
+  const scored = all.map((memory, index) => {
+    let overlap = 0;
+    for (const token of tokensOf(memory.text)) if (queryTokens.has(token)) overlap += 1;
+    return { memory, overlap, index };
+  });
+  const cap = clampLimit(limit, 8, 20);
+  const hits = scored
+    .filter((s) => s.overlap > 0)
+    .sort((a, b) => b.overlap - a.overlap || a.index - b.index)
+    .slice(0, cap)
+    .map((s) => s.memory);
+  if (hits.length < Math.min(3, cap)) {
+    for (const { memory } of scored) {
+      if (hits.length >= Math.min(3, cap)) break;
+      if (["fact", "preference", "goal"].includes(memory.kind) && !hits.includes(memory)) {
+        hits.push(memory);
+      }
+    }
+  }
+  return hits;
+}
+
+// ------------------------------------------------------------------- tasks
+export const TASK_STATUSES = new Set([
+  "pending", "awaiting_approval", "approved", "running",
+  "paused", "completed", "failed", "cancelled",
+]);
+const TERMINAL = new Set(["completed", "cancelled"]);
+
+const taskKey = (user, id) => `task:${user}:${id}`;
+const taskIndexKey = (user) => `task-index:${user}`;
+
+export const DEFAULT_PLAN_STEPS = [
+  "Understand the request",
+  "Plan the work",
+  "Execute the plan",
+  "Verify the result",
+];
+
+function cleanSteps(steps) {
+  const raw = steps === undefined || steps === null || (Array.isArray(steps) && steps.length === 0)
+    ? DEFAULT_PLAN_STEPS
+    : steps;
+  if (!Array.isArray(raw)) throw validation('"steps" must be an array of strings or {label} objects.');
+  if (raw.length > LIMITS.maxPlanSteps) {
+    throw validation(`Too many plan steps (max ${LIMITS.maxPlanSteps}).`);
+  }
+  return raw.map((step, i) => {
+    const label = typeof step === "string" ? step : step?.label;
+    if (typeof label !== "string" || !label.trim()) {
+      throw validation(`steps[${i}] must be a non-empty string or {label}.`);
+    }
+    if (label.length > LIMITS.maxStepLabelChars) {
+      throw validation(`steps[${i}] is too long (max ${LIMITS.maxStepLabelChars} characters).`);
+    }
+    const status = typeof step === "object" && step !== null && step.status !== undefined
+      ? step.status
+      : "pending";
+    if (!["pending", "running", "completed", "failed", "skipped"].includes(status)) {
+      throw validation(`steps[${i}].status is not a valid step status.`);
+    }
+    return { id: `step-${i + 1}`, label: redactSecrets(label.trim()), status };
+  });
+}
+
+function cleanShortText(value, field, max, { required = false } = {}) {
+  if (value === undefined || value === null || value === "") {
+    if (required) throw validation(`"${field}" is required.`);
+    return "";
+  }
+  if (typeof value !== "string") throw validation(`"${field}" must be a string.`);
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (required && !cleaned) throw validation(`"${field}" is required.`);
+  if (cleaned.length > max) throw validation(`"${field}" is too long (max ${max} characters).`);
+  return redactSecrets(cleaned);
+}
+
+// Create a task record. This only *records* the task as pending —
+// there is no background runner wired yet, so nothing executes until
+// one picks pending tasks up (the API says so in its response).
+// input.id lets chat mirror an agent task under its existing id.
+export async function createTask(env, user, input = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  const prompt = cleanShortText(input.prompt ?? input.goal, "prompt", LIMITS.maxTaskPromptChars);
+  const title = cleanShortText(input.title, "title", LIMITS.maxTaskTitleChars) ||
+    prompt.slice(0, LIMITS.maxTaskTitleChars);
+  if (!title) throw validation('Either "title" or "prompt" is required.');
+  if (input.background !== undefined && typeof input.background !== "boolean") {
+    throw validation('"background" must be a boolean when provided.');
+  }
+  const status = input.status === undefined ? "pending" : input.status;
+  if (!TASK_STATUSES.has(status)) throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
+  // Idempotent create: a clientRequestId (or explicit id) that already
+  // exists returns the existing record instead of duplicating the task
+  // when a create is retried after a network failure / page close.
+  const clientRequestId = input.clientRequestId !== undefined
+    ? requireId(input.clientRequestId, "clientRequestId") : null;
+  const id = input.id !== undefined ? requireId(input.id)
+    : clientRequestId || newId();
+  if (input.id !== undefined || clientRequestId) {
+    const existing = await kvGetJson(kv, taskKey(user, id));
+    if (existing) return { ...existing, deduped: true };
+  }
+  const ts = nowIso();
+  const task = {
+    id,
+    userId: user,
+    title,
+    ...(prompt ? { prompt } : {}),
+    status,
+    background: input.background !== false,
+    steps: cleanSteps(input.steps ?? input.plan),
+    ...(input.result !== undefined
+      ? { result: cleanShortText(String(input.result), "result", LIMITS.maxTaskPromptChars) }
+      : {}),
+    ...(input.metadata && typeof input.metadata === "object"
+      ? { metadata: redactSecretsDeep(input.metadata) }
+      : {}),
+    ...(clientRequestId ? { clientRequestId } : {}),
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  await kvPutJson(kv, taskKey(user, id), task);
+  await indexAdd(kv, taskIndexKey(user), id, LIMITS.maxTasksPerUser,
+    (x) => taskKey(user, x));
+  return task;
+}
+
+export async function listTasks(env, user, { limit, status } = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  if (status !== undefined && status !== null && status !== "" && !TASK_STATUSES.has(status)) {
+    throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
+  }
+  const tasks = await listByIndex(kv, taskIndexKey(user), (id) => taskKey(user, id),
+    LIMITS.maxTasksPerUser);
+  return tasks
+    .filter((t) => !status || t.status === status)
+    .slice(0, clampLimit(limit, 50, LIMITS.maxTasksPerUser));
+}
+
+export async function getTask(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  return kvGetJson(kv, taskKey(user, id));
+}
+
+export async function updateTask(env, user, id, patch = {}) {
+  const kv = requireKv(env);
+  const current = await getTask(env, user, id);
+  if (!current) throw notFound("Task");
+  const next = { ...current, updatedAt: nowIso() };
+  if (patch.status !== undefined) {
+    if (!TASK_STATUSES.has(patch.status)) {
+      throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
+    }
+    next.status = patch.status;
+  }
+  if (patch.steps !== undefined || patch.plan !== undefined) {
+    next.steps = cleanSteps(patch.steps ?? patch.plan);
+  }
+  if (patch.title !== undefined) {
+    next.title = cleanShortText(patch.title, "title", LIMITS.maxTaskTitleChars, { required: true });
+  }
+  if (patch.result !== undefined) {
+    next.result = cleanShortText(String(patch.result), "result", LIMITS.maxTaskPromptChars);
+  }
+  if (patch.error !== undefined) {
+    next.error = patch.error === null
+      ? null
+      : {
+          code: cleanShortText(patch.error?.code || "task_failed", "error.code", 80),
+          message: cleanShortText(patch.error?.message || "", "error.message", 500),
+        };
+  }
+  if (patch.metadata !== undefined) next.metadata = redactSecretsDeep(patch.metadata);
+  await kvPutJson(kv, taskKey(user, id), next);
+  return next;
+}
+
+export async function deleteTask(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  if (!(await kvGetJson(kv, taskKey(user, id)))) return false;
+  await kv.delete(taskKey(user, id));
+  await indexRemove(kv, taskIndexKey(user), id);
+  return true;
+}
+
+// State machine for the user-facing actions. Invalid moves are a 409
+// carrying the current status, never a silent no-op.
+const TRANSITIONS = {
+  pause: {
+    from: ["pending", "awaiting_approval", "approved", "running"],
+    apply: (task) => ({ status: "paused", pausedFrom: task.status }),
+  },
+  resume: {
+    from: ["paused", "cancelled", "failed"],
+    apply: (task) => ({
+      status: task.status === "paused" ? task.pausedFrom || "pending" : "pending",
+      pausedFrom: null,
+      error: null,
+      steps: task.steps.map((s) =>
+        s.status === "running" ? { ...s, status: "pending" } : s),
+    }),
+  },
+  cancel: {
+    from: ["pending", "awaiting_approval", "approved", "running", "paused", "failed"],
+    apply: () => ({ status: "cancelled", cancelledAt: nowIso() }),
+  },
+  approve: {
+    from: ["pending", "awaiting_approval"],
+    apply: () => ({
+      status: "approved",
+      approval: { decision: "approved", at: nowIso() },
+    }),
+  },
+};
+export const TASK_ACTIONS = Object.keys(TRANSITIONS);
+
+export async function transitionTask(env, user, id, action) {
+  const kv = requireKv(env);
+  if (!TRANSITIONS[action]) {
+    throw validation(`"action" must be one of: ${TASK_ACTIONS.join(", ")}.`);
+  }
+  const current = await getTask(env, user, id);
+  if (!current) throw notFound("Task");
+  const rule = TRANSITIONS[action];
+  if (!rule.from.includes(current.status)) {
+    throw new DbError(
+      409,
+      "invalid_transition",
+      `Cannot ${action} a task that is "${current.status}".`
+    );
+  }
+  const next = { ...current, ...rule.apply(current), updatedAt: nowIso() };
+  if (next.pausedFrom === null) delete next.pausedFrom;
+  if (next.error === null) delete next.error;
+  await kvPutJson(kv, taskKey(user, id), next);
+  return next;
+}
+
+// -------------------------------------------------------------- checkpoints
+const ckptKey = (user, taskId, id) => `ckpt:${user}:${taskId}:${id}`;
+const ckptIndexKey = (user, taskId) => `ckpt-index:${user}:${taskId}`;
+
+// Snapshot progress on a task (step + free-form state, deep-redacted).
+// Also stamps the task with the latest checkpoint id / step status.
+export async function createCheckpoint(env, user, taskId, input = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(taskId, "taskId");
+  const task = await getTask(env, user, taskId);
+  if (!task) throw notFound("Task");
+  const label = cleanShortText(input.label, "label", LIMITS.maxStepLabelChars) || "Checkpoint";
+  let stepIndex = null;
+  if (input.stepIndex !== undefined && input.stepIndex !== null) {
+    stepIndex = Number(input.stepIndex);
+    if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= task.steps.length) {
+      throw validation('"stepIndex" must point at an existing plan step.');
+    }
+  }
+  const checkpoint = {
+    id: newId(),
+    userId: user,
+    taskId,
+    label,
+    ...(stepIndex !== null ? { stepIndex } : {}),
+    ...(input.note !== undefined
+      ? { note: cleanShortText(String(input.note), "note", 1000) }
+      : {}),
+    ...(input.state !== undefined ? { state: redactSecretsDeep(input.state) } : {}),
+    createdAt: nowIso(),
+  };
+  await kvPutJson(kv, ckptKey(user, taskId, checkpoint.id), checkpoint);
+  await indexAdd(kv, ckptIndexKey(user, taskId), checkpoint.id,
+    LIMITS.maxCheckpointsPerTask, (id) => ckptKey(user, taskId, id));
+
+  const steps = task.steps.map((step, i) => {
+    if (stepIndex === null) return step;
+    if (i < stepIndex) return { ...step, status: "completed" };
+    if (i === stepIndex) {
+      return { ...step, status: input.stepStatus === "completed" ? "completed" : "running" };
+    }
+    return step;
+  });
+  await kvPutJson(kv, taskKey(user, taskId), {
+    ...task,
+    steps,
+    lastCheckpointId: checkpoint.id,
+    updatedAt: nowIso(),
+  });
+  return checkpoint;
+}
+
+export async function listCheckpoints(env, user, taskId, { limit } = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(taskId, "taskId");
+  return listByIndex(kv, ckptIndexKey(user, taskId),
+    (id) => ckptKey(user, taskId, id),
+    clampLimit(limit, 20, LIMITS.maxCheckpointsPerTask));
+}
+
+export async function getCheckpoint(env, user, taskId, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(taskId, "taskId");
+  requireId(id);
+  return kvGetJson(kv, ckptKey(user, taskId, id));
+}
+
+export async function deleteCheckpoint(env, user, taskId, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(taskId, "taskId");
+  requireId(id);
+  if (!(await kvGetJson(kv, ckptKey(user, taskId, id)))) return false;
+  await kv.delete(ckptKey(user, taskId, id));
+  await indexRemove(kv, ckptIndexKey(user, taskId), id);
+  return true;
+}
+
+// --------------------------------------------------------------- artifacts
+// Metadata only — file bodies stay in the file store (R2/KV/signed
+// link, see _tools/file-store.js). Signed download tokens are stripped
+// from stored URLs so KV never holds a live download capability.
+const artifactKey = (user, id) => `artifact:${user}:${id}`;
+const artifactIndexKey = (user) => `artifact-index:${user}`;
+
+function cleanDownloadPath(value) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 500) {
+    throw validation('"downloadUrl" must be a string of at most 500 characters.');
+  }
+  let path = value;
+  try {
+    path = new URL(value).pathname; // drop origin + signed ?t= token
+  } catch {
+    path = value.split(/[?#]/)[0];
+  }
+  if (!path.startsWith("/")) throw validation('"downloadUrl" must be a path or absolute URL.');
+  return path;
+}
+
+export async function createArtifact(env, user, input = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  const name = cleanShortText(input.name ?? input.filename, "name",
+    LIMITS.maxArtifactNameChars, { required: true });
+  // Idempotent create: a clientRequestId (or explicit id) that already
+  // exists returns the existing record instead of duplicating the task
+  // when a create is retried after a network failure / page close.
+  const clientRequestId = input.clientRequestId !== undefined
+    ? requireId(input.clientRequestId, "clientRequestId") : null;
+  const id = input.id !== undefined ? requireId(input.id)
+    : clientRequestId || newId();
+  if (input.id !== undefined || clientRequestId) {
+    const existing = await kvGetJson(kv, taskKey(user, id));
+    if (existing) return { ...existing, deduped: true };
+  }
+  const downloadPath = cleanDownloadPath(input.downloadUrl ?? input.downloadPath);
+  const artifact = {
+    id,
+    userId: user,
+    name,
+    mime: cleanShortText(input.mime ?? input.mimeType, "mime", 120) || "application/octet-stream",
+    ...(typeof (input.sizeBytes ?? input.size) === "number"
+      ? { sizeBytes: Math.max(0, Math.floor(input.sizeBytes ?? input.size)) }
+      : {}),
+    ...(typeof input.sha256 === "string" && /^[0-9a-f]{64}$/i.test(input.sha256)
+      ? { sha256: input.sha256.toLowerCase() }
+      : {}),
+    ...(input.taskId !== undefined ? { taskId: requireId(input.taskId, "taskId") } : {}),
+    ...(downloadPath ? { downloadPath } : {}),
+    ...(input.kind !== undefined
+      ? { kind: cleanShortText(String(input.kind), "kind", 40) }
+      : {}),
+    createdAt: nowIso(),
+  };
+  await kvPutJson(kv, artifactKey(user, id), artifact);
+  await indexAdd(kv, artifactIndexKey(user), id, LIMITS.maxArtifactsPerUser,
+    (x) => artifactKey(user, x));
+  return artifact;
+}
+
+export async function listArtifacts(env, user, { limit, taskId } = {}) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  const artifacts = await listByIndex(kv, artifactIndexKey(user),
+    (id) => artifactKey(user, id), LIMITS.maxArtifactsPerUser);
+  return artifacts
+    .filter((a) => !taskId || a.taskId === taskId)
+    .slice(0, clampLimit(limit, 50, LIMITS.maxArtifactsPerUser));
+}
+
+export async function getArtifact(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  return kvGetJson(kv, artifactKey(user, id));
+}
+
+export async function deleteArtifact(env, user, id) {
+  const kv = requireKv(env);
+  requireGuestId(user);
+  requireId(id);
+  if (!(await kvGetJson(kv, artifactKey(user, id)))) return false;
+  await kv.delete(artifactKey(user, id));
+  await indexRemove(kv, artifactIndexKey(user), id);
+  return true;
+}
+
+// ------------------------------------------------------------- HTTP helpers
+// Shared by functions/api/memories.js and functions/api/tasks.js so the
+// routes stay thin. Same conventions as chat.js: same-origin only, no
+// CORS headers ever, security headers on every response.
+export const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Robots-Tag": "noindex",
+  "Cache-Control": "no-store",
+};
+
+export function jsonResponse(body, status = 200, extraHeaders = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...SECURITY_HEADERS,
+      ...extraHeaders,
+    },
+  });
+}
+
+export function errorResponse(status, code, message, extraHeaders = {}) {
+  return jsonResponse({ error: { code, message } }, status, extraHeaders);
+}
+
+export function dbErrorResponse(err) {
+  if (err instanceof DbError) return errorResponse(err.status, err.code, err.message);
+  return errorResponse(500, "internal_error", "Something went wrong. Please try again.");
+}
+
+export function isCrossOrigin(request) {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  try {
+    return new URL(origin).origin !== new URL(request.url).origin;
+  } catch {
+    return true;
+  }
+}
+
+// Best-effort per-IP fixed window (one isolate only — see chat.js for
+// the same limitation). Blunts loops, not a real quota.
+const rateBuckets = new Map();
+export function checkRateLimit(request, bucket, { max = 60, windowMs = 60_000 } = {}) {
+  const ip = request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  let entry = rateBuckets.get(key);
+  if (!entry || now - entry.windowStart >= windowMs) {
+    if (!entry && rateBuckets.size >= 10_000) {
+      rateBuckets.delete(rateBuckets.keys().next().value);
+    }
+    entry = { count: 0, windowStart: now };
+    rateBuckets.set(key, entry);
+  }
+  entry.count += 1;
+  return {
+    allowed: entry.count <= max,
+    retryAfterSeconds: Math.max(1, Math.ceil((entry.windowStart + windowMs - now) / 1000)),
+  };
+}
+
+const MAX_BODY_BYTES = 64 * 1024;
+export async function readJsonBody(request) {
+  const contentType = request.headers.get("content-type") || "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    throw new DbError(415, "unsupported_media_type", 'Content-Type must be "application/json".');
+  }
+  const raw = await request.text().catch(() => {
+    throw validation("Could not read the request body.");
+  });
+  if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) {
+    throw new DbError(413, "payload_too_large", "Request body is too large.");
+  }
+  if (!raw.trim()) return {};
+  let body;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    throw validation("Request body must be valid JSON.");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw validation("Request body must be a JSON object.");
+  }
+  return body;
+}
+
+// Common route prelude: cross-origin, OPTIONS, method allowlist, rate
+// limit, storage presence. Returns a Response to send, or null to go on.
+export function routePrelude(request, env, { methods, bucket }) {
+  if (isCrossOrigin(request)) {
+    return errorResponse(403, "cross_origin_forbidden", "Cross-origin requests are not allowed.");
+  }
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: { ...SECURITY_HEADERS, Allow: [...methods, "OPTIONS"].join(", ") },
+    });
+  }
+  if (!methods.includes(request.method)) {
+    return errorResponse(405, "method_not_allowed",
+      `Only ${methods.join(", ")} are supported.`,
+      { Allow: [...methods, "OPTIONS"].join(", ") });
+  }
+  const rate = checkRateLimit(request, bucket);
+  if (!rate.allowed) {
+    return errorResponse(429, "rate_limited",
+      "Too many requests. Please wait a moment and try again.",
+      { "Retry-After": String(rate.retryAfterSeconds) });
+  }
+  if (!isStorageConfigured(env)) {
+    return errorResponse(503, "storage_not_configured",
+      "Storage is not configured on the server (missing FATEEN_KV binding). Nothing was saved.");
+  }
+  return null;
+}

@@ -230,7 +230,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v30/);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -377,7 +377,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   assert.match(app, /replayIntroBtn[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
   assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
-  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
+  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1"\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
   assert.match(app, /on\("ftueStartBtn", finishFtue\)/); assert.match(app, /on\("landingGuestBtn", finishFtue\)/, "guest CTA straight to chat");
   const themeInit = read("theme-init.js");
   assert.match(themeInit, /ftue-pending/);
@@ -408,7 +408,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v30/);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -455,7 +455,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v30/);
+  assert.match(sw, /alwakil-shell-v33/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -531,7 +531,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v30/);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -588,7 +588,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v30/);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -618,7 +618,7 @@ test("browser usage dashboard: local history only, no worker secret", async () =
   ]) assert.ok(app.includes(needle), `missing ${needle}`);
   assert.match(app, /\/\^browser_\[a-z_\]\+\$\//);
   // Refresh on Settings open + whenever task history re-renders.
-  assert.match(app, /id === "settingsPanel"\) renderBrowserUsage\(\); \/\* fresh on open \*\//);
+  assert.match(app, /id === "settingsPanel"\) \{ renderBrowserUsage\(\); loadServerMemories\(\); \} \/\* fresh on open \*\//);
   assert.match(app, /function renderTaskHistory\(\) \{\s*renderBrowserUsage\(\);/);
   // No secret / no worker fetch from the browser; session tokens and
   // tool args/summaries are never persisted by the sanitisers.
@@ -644,5 +644,75 @@ test("browser usage dashboard: local history only, no worker secret", async () =
     assert.ok(html.includes(`data-i18n="${k}"`) || app.includes(`"${k}"`), `${k} used`);
   }
   assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
-  assert.match(read("sw.js"), /alwakil-shell-v30/);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
+});
+
+test("V4 task center + memory sync + guestId in chat", async () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js");
+  // task center lives in the existing tasksPanel: create form + server
+  // list above the local history, which stays intact
+  const panel = html.slice(html.indexOf('id="tasksPanel"'), html.indexOf('id="profilePanel"'));
+  for (const id of ["bgTaskForm", "bgTaskInput", "bgTaskBtn", "serverTaskList",
+    "serverTaskNote", "panelTaskList", "taskDetail"])
+    assert.ok(panel.includes(`id="${id}"`), `tasksPanel ${id}`);
+  assert.ok(panel.indexOf('id="bgTaskForm"') < panel.indexOf('id="serverTaskList"'));
+  assert.ok(panel.indexOf('id="serverTaskList"') < panel.indexOf('id="panelTaskList"'),
+    "server tasks above local history");
+  assert.match(panel, /data-i18n="taskCenter"/);
+  // server list fetch keyed by the existing guest identity + polling
+  // only while the panel is open
+  assert.match(app, /apiJsonRetry\("\/api\/tasks\?" \+ guestQuery\(\), \{\}, 3\)/);
+  assert.match(app, /function guestQuery\(\) \{ return "guestId=" \+ encodeURIComponent\(guest\.id\); \}/);
+  assert.match(app, /id === "tasksPanel"\) startServerTaskPolling\(\);/);
+  assert.match(app, /else stopServerTaskPolling\(\);/);
+  assert.match(app, /function closePanels\(keepFocus, viaPopstate\) \{\s*stopServerTaskPolling\(\);/);
+  assert.match(app, /openPanelId === "tasksPanel"\) fetchServerTasks\(\);/);
+  assert.match(app, /setInterval\(function \(\) \{[\s\S]*?\}, 5000\)/);
+  // create + cancel/resume/approve actions, status-driven
+  assert.match(app, /body: \{ guestId: guest\.id, prompt: prompt, lang: prefs\.lang,/);
+  assert.match(app, /action: action, taskId: task\.id/);
+  for (const a of ['"approve"', '"resume"', '"cancel"'])
+    assert.ok(app.includes(`actions.push(${a})`), `action ${a}`);
+  assert.match(app, /task\.status === "waiting"\) actions\.push\("approve"\)/);
+  assert.match(app, /"paused" \|\| task\.status === "error" \|\| task\.status === "cancelled"/);
+  // status/progress/result/artifacts rendered, server strings textContent
+  for (const needle of ["sanitizeServerTask", "taskProgressPct", "server-task-result",
+    "taskResult", "sanitizeServerArtifacts", "buildTaskCard(task, task.artifacts"])
+    assert.ok(app.includes(needle), `missing ${needle}`);
+  const srv = app.slice(app.indexOf("function buildServerTask"), app.indexOf("function renderServerTasks"));
+  assert.ok(!/innerHTML\s*=\s*[^'"]/.test(srv), "server task strings via textContent only");
+  // honest failure: last list kept + error note, no fake empty state
+  assert.match(app, /serverTasksState = "error"; \/\* keep last known list \+ results \*\//);
+  assert.match(app, /taskServerError/);
+  // memory sync: load+merge, add/delete push, tombstone anti-resurrect,
+  // honest local-only fallback, retry on reconnect
+  assert.match(app, /apiJson\("\/api\/memories\?" \+ guestQuery\(\)\)/);
+  assert.match(app, /function loadServerMemories\(\)/);
+  assert.match(app, /deleted elsewhere/);
+  assert.match(app, /body: \{ guestId: guest\.id, id: mem\.id, text: mem\.text \}/);
+  assert.match(app, /method: "DELETE"/);
+  assert.match(app, /MEMORY_TOMBSTONES_KEY = "alwakil_memory_tombstones_v1"/);
+  assert.match(app, /syncMemoryDelete\(mem\.serverId\)/);
+  assert.match(app, /setMemorySyncState\("local"\)/);
+  assert.ok(html.includes('id="memorySyncNote"'), "sync note in settings");
+  const online = app.slice(app.indexOf('addEventListener("online"'));
+  assert.match(online.slice(0, 400), /loadServerMemories\(\)/);
+  // guestId rides along in chat requests
+  assert.match(app, /memory: memoryHint\(\),\s*guestId: guest\.id/);
+  // styles: logical properties, existing identity tokens only
+  for (const cls of [".bg-task-form{", ".server-task-list{", ".server-task-result{",
+    ".server-task-actions{", ".sync-note{"])
+    assert.ok(css.includes(cls), `missing css ${cls}`);
+  assert.ok(!/\.server-task[^}]*margin-(left|right)/.test(css), "logical props only");
+  // i18n ar/en for every new string (parity test covers equality)
+  await import("../i18n.js");
+  const tr = globalThis.ALWAKIL_I18N;
+  for (const k of ["taskCenter", "taskCenterDesc", "taskCreatePlaceholder", "taskCreateBtn",
+    "taskCreating", "serverTasksTitle", "taskServerLoading", "taskServerEmpty",
+    "taskServerError", "taskCreateError", "taskActionError", "taskResult",
+    "taskProgressLabel", "taskResume", "taskApprove", "taskPaused",
+    "memorySyncing", "memorySynced", "memoryLocalOnly"])
+    assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
+  assert.match(tr.en.memoryLocalOnly, /this device only/i);
+  assert.match(read("sw.js"), /alwakil-shell-v33/);
 });

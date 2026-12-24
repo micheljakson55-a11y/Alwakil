@@ -485,3 +485,153 @@ test("models: floating alias is pinned server-side; env override wins", async ()
     assert.ok(!u.includes("latest"));
   }
 });
+
+// ------------------------------------------- V4 endpoints behind Phase 1
+// /api/tasks and /api/memories (V4) honour the same flags as /api/chat;
+// the tasks-worker authenticates to /api/chat with FATEEN_BACKGROUND_TOKEN.
+import { onRequest as tasksEndpoint } from "../functions/api/tasks.js";
+import { onRequest as memoriesEndpoint } from "../functions/api/memories.js";
+import { toPublicStoredTask, isBackgroundWorker } from "../functions/_security/gate.js";
+
+const V4_GUEST = "guest-hardening-0001";
+function storeKv() {
+  const store = new Map();
+  return {
+    store,
+    async get(key) { return store.has(key) ? store.get(key) : null; },
+    async put(key, value) { store.set(key, String(value)); },
+    async delete(key) { store.delete(key); },
+  };
+}
+function v4Req(path, { method = "GET", body, origin = ORIGIN, cookie, auth, ip = nextIp() } = {}) {
+  const headers = { "cf-connecting-ip": ip };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  if (origin) headers.origin = origin;
+  if (cookie) headers.cookie = cookie;
+  if (auth) headers.authorization = auth;
+  return new Request(`${ORIGIN}${path}`, {
+    method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+test("v4 gates: default (no flags) unchanged for /api/tasks and /api/memories", async () => {
+  const env = { FATEEN_KV: storeKv() };
+  await withLogs(async () => {
+    let res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
+      method: "POST", origin: null, body: { guestId: V4_GUEST, prompt: "Plan a trip" } }) });
+    assert.equal(res.status, 201);
+    res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { origin: null }) });
+    assert.equal(res.status, 200);
+  });
+});
+
+test("v4 gates: STRICT_ORIGIN and REQUIRE_SESSION apply to tasks and memories", async () => {
+  const secret = "s".repeat(40);
+  const env = { FATEEN_KV: storeKv(), STRICT_ORIGIN: "1", REQUIRE_SESSION: "1", SESSION_SECRET: secret };
+  await withLogs(async () => {
+    let res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
+      method: "POST", origin: null, body: { guestId: V4_GUEST, prompt: "x" } }) });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, "origin_required");
+    res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`) });
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, "session_required");
+    const cookie = await sessionCookie(secret);
+    res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { cookie }) });
+    assert.equal(res.status, 200);
+    res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
+      method: "POST", cookie, body: { guestId: V4_GUEST, prompt: "x" } }) });
+    assert.equal(res.status, 201);
+  });
+});
+
+test("v4 gates: task creation counts against the KV daily quota", async () => {
+  const env = { FATEEN_KV: storeKv(), RATE_LIMIT: fakeKv(), DAILY_IP_LIMIT: "1" };
+  const ip = "198.51.100.77";
+  await withLogs(async () => {
+    let res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
+      method: "POST", ip, body: { guestId: V4_GUEST, prompt: "one" } }) });
+    assert.equal(res.status, 201);
+    res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
+      method: "POST", ip, body: { guestId: V4_GUEST, prompt: "two" } }) });
+    assert.equal(res.status, 429);
+    assert.equal((await res.json()).error.code, "daily_limit_reached");
+    res = await tasksEndpoint({ env, request: v4Req(`/api/tasks?guestId=${V4_GUEST}`, { ip }) });
+    assert.equal(res.status, 200, "reads are not charged");
+  });
+});
+
+test("v4 strip: /api/tasks hides worker leases and idempotency keys unless DEBUG_TASKS", async () => {
+  const raw = {
+    id: "t1", userId: V4_GUEST, guestId: V4_GUEST, title: "x", status: "running",
+    lease: { owner: "w1", expiresAt: "2026-01-01" },
+    steps: [{ label: "a", status: "completed", result: "r", idempotencyKey: "k", lastError: "chat_api_500" }],
+    plan: [{ label: "a", status: "completed", idempotencyKey: "k" }],
+    checkpoint: { stepIndex: 1, results: [{ label: "a", result: "r", idempotencyKey: "k" }] },
+  };
+  const pub = toPublicStoredTask(raw, {});
+  assert.equal(pub.lease, undefined);
+  assert.equal(pub.userId, undefined);
+  assert.equal(pub.steps[0].idempotencyKey, undefined);
+  assert.equal(pub.steps[0].lastError, undefined);
+  assert.equal(pub.steps[0].result, "r");
+  assert.equal(pub.checkpoint.results[0].idempotencyKey, undefined);
+  assert.equal(raw.lease.owner, "w1", "input not mutated");
+  assert.equal(toPublicStoredTask(raw, { DEBUG_TASKS: "1" }), raw);
+
+  const kv = storeKv();
+  await kv.put(`task:${V4_GUEST}:t1`, JSON.stringify(raw));
+  await kv.put(`task-index:${V4_GUEST}`, JSON.stringify(["t1"]));
+  await withLogs(async () => {
+    const res = await tasksEndpoint({ env: { FATEEN_KV: kv },
+      request: v4Req(`/api/tasks?guestId=${V4_GUEST}&id=t1`) });
+    const body = await res.text();
+    assert.equal(res.status, 200);
+    assert.ok(!body.includes("idempotencyKey") && !body.includes('"lease"'), body);
+  });
+});
+
+test("v4 log: one JSON line per storage request, no guestId or content", async () => {
+  const env = { FATEEN_KV: storeKv() };
+  const lines = await withLogs(async () => {
+    await memoriesEndpoint({ env, request: v4Req("/api/memories", {
+      method: "POST", body: { guestId: V4_GUEST, text: "I live in Jeddah near the corniche" } }) });
+  });
+  const logs = lines.filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].evt, "memories");
+  assert.equal(logs[0].status, 201);
+  const raw = lines.join("\n");
+  assert.ok(!raw.includes(V4_GUEST) && !raw.includes("Jeddah"));
+  const quiet = await withLogs(async () => {
+    await memoriesEndpoint({ env: { ...env, LOG_CHAT: "0" },
+      request: v4Req(`/api/memories?guestId=${V4_GUEST}`) });
+  });
+  assert.equal(quiet.length, 0);
+});
+
+test("v4 worker: background token exempts the worker's /api/chat call from origin/session gates only", async () => {
+  const token = "bg-token-1234567890";
+  const env = {
+    GEMINI_API_KEY: "k", STRICT_ORIGIN: "1", REQUIRE_SESSION: "1",
+    SESSION_SECRET: "s".repeat(40), FATEEN_BACKGROUND_TOKEN: token,
+  };
+  const workerReq = (auth, origin = null) => new Request(`${ORIGIN}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": nextIp(),
+      ...(auth ? { authorization: auth } : {}), ...(origin ? { origin } : {}) },
+    body: JSON.stringify({ stream: false, background: true, guestId: V4_GUEST,
+      messages: [{ role: "user", content: "step" }] }),
+  });
+  assert.equal(isBackgroundWorker(workerReq(`Bearer ${token}`), env), true);
+  assert.equal(isBackgroundWorker(workerReq("Bearer wrong-token-000000"), env), false);
+  assert.equal(isBackgroundWorker(workerReq(`Bearer ${token}`), {}), false, "no token configured -> never a worker");
+  await withLogs(() => withFetch(okGemini, async () => {
+    let res = await chat({ env, request: workerReq(`Bearer ${token}`) });
+    assert.equal(res.status, 200);
+    res = await chat({ env, request: workerReq("Bearer wrong-token-000000") });
+    assert.equal(res.status, 403);
+    res = await chat({ env, request: workerReq(`Bearer ${token}`, "https://evil.example") });
+    assert.equal(res.status, 403, "a cross-origin Origin is refused even for the worker");
+  }));
+});

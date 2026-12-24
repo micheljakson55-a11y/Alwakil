@@ -94,7 +94,7 @@ functions/api/chat.js          Cloudflare Pages Function
    │  - streams SSE:  data: {"text":"..."}  …  data: [DONE]
    ▼
 functions/_agent/              Orchestrator: Gemini function-calling
-   │                           loop (≤8 steps, ≤16 tool calls, timeout,
+   │                           loop (≤6 steps, ≤12 tool calls, timeout,
    │                           cancellation), task events, verification
 functions/_tools/              Tool registry + approval gate + SSRF
    │                           guard: web_search / fetch_page /
@@ -306,6 +306,15 @@ until the owner sets the env vars below (full list:
   and the server calls the pinned `gemini-3.5-flash-lite`
   (`GEMINI_MODEL` overrides it; `GEMINI_MODEL_FLASH` overrides
   `gemini-2.5-flash`).
+- **V4 endpoints.** `/api/tasks` and `/api/memories` follow the same
+  flags: `STRICT_ORIGIN`, `REQUIRE_SESSION` (the app retries once with
+  a fresh session on `401 session_required`), and with `RATE_LIMIT`
+  creating, resuming or approving a background task counts as one
+  daily request. `/api/tasks` hides worker leases, idempotency keys and
+  raw step errors unless `DEBUG_TASKS=1`. Each request writes one JSON
+  log line (`evt:"tasks"`/`"memories"`, method, action, status,
+  latency, error code; never the guestId, memory text, prompts or
+  results). See `functions/_security/gate.js`.
 - **CI.** `.github/workflows/ci.yml` runs `npm run check` and
   `npm test` on Node 20 and 22 for every push and PR.
 - **Not added: root `wrangler.toml`.** When a Pages project has one, it
@@ -321,6 +330,7 @@ Where variables live: **Cloudflare dashboard → Workers & Pages → alwakil →
 
 - [ ] **1. Signing secrets (do this first).** Make two different random values (at least 32 characters each, e.g. from a password manager, or `openssl rand -hex 32`). Add `SESSION_SECRET` (secret) and `FILE_SIGNING_SECRET` (secret). Retry the deployment. Note: once `FILE_SIGNING_SECRET` is set, file-download links created in the last 7 days with the old Gemini-derived key stop working (new files work normally).
 - [ ] **2. Turnstile (bot check).** Cloudflare dashboard → **Turnstile → Add widget**. Name it "Fateen", add hostname `alwakil.pages.dev` (and your custom domain if you have one), widget mode **Managed**, then **Create**. Copy the **Site Key** and **Secret Key**. In Pages variables add `TURNSTILE_SITE_KEY` (text) and `TURNSTILE_SECRET_KEY` (secret). Retry the deployment.
+- [ ] **2b. Background-task token (do this before steps 3 and 4).** The V4 `fateen-tasks` worker calls `/api/chat` server-to-server with no `Origin` and no cookie, so steps 3 and 4 would block it. Make a random value (`openssl rand -hex 32`), add it in Pages as `FATEEN_BACKGROUND_TOKEN` (secret), and on the worker run `cd tasks-worker && npx wrangler secret put FATEEN_BACKGROUND_TOKEN` with the same value. Retry the deployment. Calls carrying that bearer token skip the missing-Origin rule, the session requirement and the daily quota (a task already counted once when it was created).
 - [ ] **3. Require a guest session.** Add `REQUIRE_SESSION` = `1` (text). Retry the deployment. Open the app in a private window and send a message: it should work (you may briefly see the Cloudflare check). From now on `curl` without a cookie gets `401 session_required`. Only do this after steps 1 and 2; if `SESSION_SECRET` is missing, chat answers `503` (fails closed).
 - [ ] **4. Strict origin.** Add `STRICT_ORIGIN` = `1` (text). Retry the deployment. Requests with no `Origin` header (scripts, curl) are refused; browsers are unaffected.
 - [ ] **5. Daily quota (KV).** Dashboard → **Storage & Databases → KV → Create namespace**, name it `fateen-rate-limit`. Then **Workers & Pages → alwakil → Settings → Bindings → Add → KV namespace**: variable name `RATE_LIMIT`, namespace `fateen-rate-limit`, Save. Optional: `DAILY_LIMIT` (default 50 per session per day) and `DAILY_IP_LIMIT` (default 200 per IP per day). Retry the deployment. Heads-up: free KV allows 1,000 writes/day and each chat message uses 1–2, so above ~500 messages/day the quota quietly stops counting (chat keeps working). Move to Workers Paid ($5/month) when traffic grows.
@@ -340,37 +350,13 @@ see Deployment needs.)
 ### Live in V1
 
 - **Orchestrator** (`functions/_agent/orchestrator.js`): Gemini
-  function-calling loop, ≤8 model steps, ≤16 tool calls, 90s overall
+  function-calling loop, ≤6 model steps, ≤12 tool calls, 90s overall
   timeout (`ALWAKIL_AGENT_TIMEOUT_MS`), client-disconnect cancellation,
   one retry for retryable tool failures, tool errors reported back to
-  the model (with a short recovery hint) instead of killing the task,
-  one forced final answer (tools off) when the step budget runs out,
-  and deterministic final verification (non-empty answer, budgets,
-  artifact shape) emitted as a step. Verification is structural, not
-  semantic fact-checking.
-- **Agent brain V2** (`functions/_agent/prompt.js`, `context.js`):
-  - *Reasoning guide* appended to the system prompt in agent mode only:
-    Arabic-first answers, decide tools vs. direct answer, plan before
-    multi-step work, batch independent calls, concise answers that
-    cite the URLs actually used ("المصادر"), live step/tool budgets.
-  - *Loop guard*: an identical call (same tool + args) with no state
-    change in between is not re-executed — read tools get their earlier
-    result back, side-effect/stateful tools get `duplicate_call`, a
-    repeat of a failed call gets `repeated_failure`. Two consecutive
-    rounds with nothing new end the loop early with a tools-off final
-    answer (`task.stopReason = "stalled"`). Browser tools are exempt.
-    A budget note rides the last tool round.
-  - *Context management*: histories over ~48k chars keep the newest
-    turns whole and condense older ones into a short digest; once the
-    running contents pass ~120k chars, older tool results are compacted
-    (newest results always sent whole). Deterministic, no extra calls.
-  - *Provider fallback mid-run*: a transient Gemini failure after tools
-    ran (5xx / unreachable / bad response) is retried once; if Gemini
-    still fails retryably, the router's text-only providers (Groq →
-    OpenRouter, when configured) finish the answer from a digest of the
-    tool results. Tools are never re-run, so no side effect repeats;
-    content-blocked never falls back; with attachments there is no
-    fallback (Gemini-only, as before). Recorded as `task.fallback`.
+  the model instead of killing the task, one forced final answer
+  (tools off) when the step budget runs out, and deterministic final
+  verification (non-empty answer, budgets, artifact shape) emitted as
+  a step. Verification is structural, not semantic fact-checking.
 - **Tools** (`functions/_tools/`): schema-validated arguments,
   approval gate (only `read` / `artifact` levels auto-allowed), and an
   honest capability note in the system prompt built from the real
@@ -762,3 +748,17 @@ need auth + D1.
 ## Companion name + agent foundation
 
 Only فطين is the brand/agent. A new user is asked inside the one main chat what to call them, then chooses a companion name from `COMPANION_NAME_OPTIONS` in `app.js` (placeholder مارس/لاري/جالي — owner replaces there only). Stored locally, changeable in Settings, returning users skip. The real-agent tools foundation has since landed as Agent Architecture V1 (above): `web_search` / `fetch_page` / `create_file` are wired server-side, while browser/code/execute/order remain honestly disabled until their phases land.
+
+## V4 — Persistent memory & background tasks
+
+- Storage: Cloudflare KV namespace `fateen-data` bound to Pages as `FATEEN_KV`
+  (D1 provisioning was blocked by the API token scope, 401; KV is durable
+  and survives reloads/restarts). Memories/tasks/checkpoints/artifacts in
+  `functions/_db.js`; APIs `/api/memories`, `/api/tasks`.
+- Background: Worker `fateen-tasks` (cron `*/1` + Queue `fateen-tasks-q`
+  consumer/producer) executes one plan step per tick via `/api/chat`,
+  checkpoints to KV, retries max 3 with backoff, lease + idempotency keys,
+  cancel/pause/approval states. Queue path verified live; cron schedule
+  registered (propagation not yet observed).
+- Task center + memory sync in the existing UI; guestId is an
+  unauthenticated device capability until real accounts land.

@@ -1,5 +1,13 @@
 /* FATEEN frontend — vanilla JS, no build step, no API keys in the browser.
-   Backend contract: POST /api/chat {messages, model, attachments, memory}
+   Backend contract: POST /api/chat {messages, model, attachments, memory,
+   guestId}; background tasks: GET /api/tasks?guestId= -> {tasks:[...]},
+   POST /api/tasks {guestId, prompt, lang} creates, POST /api/tasks
+   {guestId, action:"cancel"|"resume"|"approve", taskId} acts on one;
+   memory sync: GET /api/memories?guestId= -> {memories:[{id,text,
+   createdAt}]}, POST /api/memories {guestId, id, text} upserts one,
+   DELETE /api/memories?guestId=&id= removes one. List/task/memory
+   responses are also accepted bare or wrapped ({task}/{memory}) so the
+   UI survives minor shape drift; every server string is textContent.
    Response: SSE (data: {"text":"<delta>"} … data: [DONE], or {"error":…};
              agent events {"task":{id,status,step,tool,message,steps:[{label,status}]}}
              and {"artifact":{name,mime,content}} may interleave with text;
@@ -19,6 +27,7 @@
   var PREFS_KEY = "alwakil_prefs_v1";
   var GUEST_KEY = "alwakil_guest_v1";
   var TASKS_KEY = "alwakil_tasks_v1";
+  var MEMORY_TOMBSTONES_KEY = "alwakil_memory_tombstones_v1";
   var MAX_TASK_HISTORY = 50;
   var MAX_ARTIFACT_PERSIST_CHARS = 200000; /* bigger artifacts download in-session, not stored */
   var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
@@ -32,7 +41,7 @@
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
+   "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
 
@@ -105,13 +114,16 @@
   prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
     return m && typeof m.text === "string" && m.text.trim();
   }).slice(0, 50).map(function (m) {
-    return { id: typeof m.id === "string" && m.id ? m.id : "mem-" + Math.random().toString(36).slice(2, 9),
+    var mem = { id: typeof m.id === "string" && m.id ? m.id : "mem-" + Math.random().toString(36).slice(2, 9),
       text: m.text.trim().slice(0, 160), createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now() };
+    if (typeof m.serverId === "string" && m.serverId) mem.serverId = m.serverId.slice(0, 120);
+    return mem;
   }) : [];
 
-  /* Guest identity: stable anonymous id on this device only. It is NOT an
-     account and never leaves the device; when Supabase Auth lands, this id
-     is the migration key for claiming local chats into the account. */
+  /* Guest identity: stable anonymous id minted on this device. It is NOT
+     an account; it is sent to our own API as guestId so background tasks
+     and memories persist server-side per guest, and when Supabase Auth
+     lands it is the migration key for claiming them into the account. */
   var guest = loadJSON(GUEST_KEY, null);
   if (!guest || typeof guest.id !== "string" || !guest.id || typeof guest.createdAt !== "number") {
     var rand = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
@@ -135,7 +147,13 @@
       return m && (m.role === "user" || m.role === "assistant")
         && typeof m.content === "string";
     }).map(function (m) {
-      if (m.status === "streaming") m.status = m.content ? "stopped" : "error";
+      if (m.status === "streaming") {
+        /* Page closed/left mid-stream: this was a foreground chat run,
+           NOT a background task. Say so precisely instead of the
+           generic connection error; keep any partial text/artifacts. */
+        m.status = (m.content || (m.artifacts && m.artifacts.length)) ? "stopped" : "error";
+        if (m.status === "error") { m.errorKind = "interrupted"; delete m.errorMessage; }
+      }
       if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
       if (m.role === "assistant" && m.task) {
         m.task = sanitizeTask(m.task);
@@ -294,8 +312,8 @@
     });
     renderSuggestions();
     renderTools();
-    renderCompanion(); renderMemories();
-    renderTaskHistory();
+    renderCompanion(); renderMemories(); renderMemorySyncNote();
+    renderTaskHistory(); renderServerTasks(true);
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -501,13 +519,203 @@
     els.chatIntro.appendChild(skip);
   }
   function normMemory(v) { return String(v || "").toLowerCase().replace(/[\u064B-\u065F\u0640]/g, "").replace(/[إأآ]/g, "ا").replace(/\s+/g, " ").trim(); }
+
+  /* ---------------- server sync (tasks + memories) ----------------
+     guestId-scoped JSON calls to our own API. Every failure is honest:
+     local state stays authoritative on this device, the UI says so, and
+     the next load / reconnect retries. Nothing here blocks chat. */
+  /* /api/tasks and /api/memories honour the same REQUIRE_SESSION flag as
+     chat: on a 401 session_required, start a session once and retry.
+     With the flag off (the default) this path is never taken. */
+  function apiJson(path, opts) {
+    return apiJsonOnce(path, opts).catch(function (err) {
+      var code = err && err.data && err.data.error && err.data.error.code;
+      if (!err || err.status !== 401 || code !== "session_required" ||
+          (opts && opts._sessionRetried) || typeof ensureSession !== "function") throw err;
+      try { localStorage.removeItem("fateen_session_exp_v1"); } catch (e) { /* ignore */ }
+      return ensureSession(true).then(function () {
+        return apiJsonOnce(path, Object.assign({}, opts || {}, { _sessionRetried: true }));
+      }, function () { throw err; });
+    });
+  }
+  function apiJsonOnce(path, opts) {
+    opts = opts || {};
+    var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeoutMs || 15000) : null;
+    var init = { method: opts.method || "GET", headers: { "Accept": "application/json" } };
+    if (opts.body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(opts.body);
+    }
+    if (controller) init.signal = controller.signal;
+    if (opts.keepalive) init.keepalive = true;
+    return fetch(path, init).then(function (res) {
+      if (timer) clearTimeout(timer);
+      return res.text().then(function (raw) {
+        var data = null;
+        try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* non-JSON error page */ }
+        if (!res.ok) {
+          var err = new Error("api " + res.status);
+          err.status = res.status; err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    }, function (e) { if (timer) clearTimeout(timer); throw e; });
+  }
+  function guestQuery() { return "guestId=" + encodeURIComponent(guest.id); }
+  /* Error categories: never collapse every failure into "check your
+     connection". Network (fetch threw / offline), auth, rate limit,
+     backend (5xx) and task-recovery are distinct user messages. */
+  function classifyApiError(err) {
+    var status = err && typeof err.status === "number" ? err.status : 0;
+    if (status === 401 || status === 403) return "auth";
+    if (status === 429) return "rate";
+    if (status >= 500) return "backend";
+    if (status > 0) return "backend";
+    return "network"; /* fetch rejected: offline, DNS, abort/timeout */
+  }
+  function apiErrorMessage(err, fallbackKey) {
+    var kind = classifyApiError(err);
+    return t(kind === "auth" ? "errorAuth" : kind === "rate" ? "errorRateLimit"
+      : kind === "network" ? "errorNetwork" : (fallbackKey || "errorServer"));
+  }
+  function isRetryableApiError(err) {
+    var kind = classifyApiError(err);
+    return kind === "network" || kind === "backend" || kind === "rate";
+  }
+  /* Bounded retry with exponential backoff + jitter. Only for
+     idempotent reads (or creates carrying a clientRequestId the
+     backend dedupes); auth/validation failures never retry. */
+  function apiJsonRetry(path, opts, attempts) {
+    attempts = attempts || 3;
+    function attempt(n) {
+      return apiJson(path, opts).catch(function (err) {
+        if (n >= attempts || !isRetryableApiError(err)) throw err;
+        var delay = Math.min(8000, 700 * Math.pow(2, n - 1)) +
+          Math.floor(Math.random() * 300);
+        return new Promise(function (resolve) { setTimeout(resolve, delay); })
+          .then(function () { return attempt(n + 1); });
+      });
+    }
+    return attempt(1);
+  }
+
+  /* Memory sync: local list is the UI source of truth; the server copy
+     (keyed by guestId) merges in on load, adds/edits/deletes push up,
+     and a failed delete leaves a tombstone so the server copy cannot
+     resurrect on the next merge before the delete is retried. */
+  var memorySyncState = navigator.onLine === false ? "local" : "syncing";
+  var memoryLoadInFlight = false;
+  function renderMemorySyncNote() {
+    if (!els.memorySyncNote) return;
+    els.memorySyncNote.textContent = t(memorySyncState === "synced" ? "memorySynced"
+      : memorySyncState === "syncing" ? "memorySyncing" : "memoryLocalOnly");
+    els.memorySyncNote.classList.toggle("is-local", memorySyncState === "local");
+  }
+  function setMemorySyncState(state) { memorySyncState = state; renderMemorySyncNote(); }
+  function loadTombstones() {
+    var raw = loadJSON(MEMORY_TOMBSTONES_KEY, []);
+    return Array.isArray(raw) ? raw.filter(function (x) { return typeof x === "string" && x; }).slice(0, 100) : [];
+  }
+  function saveTombstones(list) { saveJSON(MEMORY_TOMBSTONES_KEY, list.slice(0, 100)); }
+  function syncMemoryAdd(mem) {
+    return apiJson("/api/memories", { method: "POST",
+      body: { guestId: guest.id, id: mem.id, text: mem.text } }).then(function (data) {
+      var saved = data && (data.memory || data);
+      if (saved && typeof saved.id === "string" && saved.id) mem.serverId = saved.id.slice(0, 120);
+      else if (!mem.serverId) mem.serverId = mem.id;
+      saveTombstones(loadTombstones().filter(function (x) { return x !== mem.serverId; }));
+      savePrefs();
+      if (!prefs.memories.some(function (m) { return !m.serverId; })) setMemorySyncState("synced");
+      return true;
+    }, function () { setMemorySyncState("local"); return false; });
+  }
+  function syncMemoryDelete(serverId, keepalive) {
+    if (!serverId) return Promise.resolve(true);
+    var tomb = loadTombstones();
+    if (tomb.indexOf(serverId) === -1) { tomb.push(serverId); saveTombstones(tomb); }
+    return apiJson("/api/memories?" + guestQuery() + "&id=" + encodeURIComponent(serverId),
+      { method: "DELETE", keepalive: !!keepalive }).then(function () {
+      saveTombstones(loadTombstones().filter(function (x) { return x !== serverId; }));
+      return true;
+    }, function () { setMemorySyncState("local"); return false; });
+  }
+  function sanitizeServerMemory(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var text = typeof raw.text === "string" ? raw.text
+      : typeof raw.content === "string" ? raw.content : "";
+    text = text.replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    var id = typeof raw.id === "string" && raw.id ? raw.id.slice(0, 120) : "";
+    if (!text || !id) return null;
+    var createdAt = typeof raw.createdAt === "number" && isFinite(raw.createdAt)
+      ? (raw.createdAt < 1e12 ? raw.createdAt * 1000 : raw.createdAt)
+      : (typeof raw.createdAt === "string" && isFinite(Date.parse(raw.createdAt))
+        ? Date.parse(raw.createdAt) : Date.now());
+    return { serverId: id, text: text, createdAt: createdAt };
+  }
+  function loadServerMemories() {
+    if (memoryLoadInFlight || navigator.onLine === false) {
+      if (navigator.onLine === false) setMemorySyncState("local");
+      return Promise.resolve(false);
+    }
+    memoryLoadInFlight = true;
+    if (memorySyncState !== "synced") setMemorySyncState("syncing");
+    return apiJson("/api/memories?" + guestQuery()).then(function (data) {
+      var list = Array.isArray(data) ? data
+        : (data && (data.memories || data.items)) || [];
+      var tomb = loadTombstones();
+      var server = (Array.isArray(list) ? list : [])
+        .map(sanitizeServerMemory).filter(Boolean)
+        .filter(function (m) { return tomb.indexOf(m.serverId) === -1; });
+      /* Retry deletes that failed earlier; their copies stay hidden. */
+      tomb.forEach(function (id) { syncMemoryDelete(id); });
+      var serverIds = {};
+      server.forEach(function (m) { serverIds[m.serverId] = true; });
+      /* Synced locally but gone on the server = deleted elsewhere. */
+      prefs.memories = prefs.memories.filter(function (m) {
+        return !m.serverId || serverIds[m.serverId] || tomb.indexOf(m.serverId) !== -1;
+      });
+      server.forEach(function (sm) {
+        var existing = null;
+        prefs.memories.forEach(function (m) {
+          if (m.serverId === sm.serverId || normMemory(m.text) === normMemory(sm.text)) existing = m;
+        });
+        if (existing) existing.serverId = sm.serverId;
+        else prefs.memories.push({ id: uid(), serverId: sm.serverId, text: sm.text, createdAt: sm.createdAt });
+      });
+      prefs.memories.sort(function (a, b) { return b.createdAt - a.createdAt; });
+      prefs.memories = prefs.memories.slice(0, 50);
+      savePrefs(); renderMemories();
+      /* Push anything the server has never seen (pre-sync local data,
+         offline adds). Sequential: at most 50, usually zero. */
+      var unsynced = prefs.memories.filter(function (m) { return !m.serverId; });
+      var chain = Promise.resolve(true);
+      unsynced.forEach(function (mem) {
+        chain = chain.then(function (ok) {
+          return syncMemoryAdd(mem).then(function (done) { return ok && done; });
+        });
+      });
+      return chain.then(function (ok) {
+        setMemorySyncState(ok ? "synced" : "local");
+        return ok;
+      });
+    }).then(function (ok) { memoryLoadInFlight = false; return ok; },
+      function () {
+        memoryLoadInFlight = false;
+        setMemorySyncState("local"); /* honest fallback: device-only for now */
+        return false;
+      });
+  }
   function addMemory(text) {
     text = String(text || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
     if (text.length < 3) return false;
     if (prefs.memories.some(function (m) { return normMemory(m.text) === normMemory(text); })) return false;
-    prefs.memories.unshift({ id: uid(), text: text, createdAt: Date.now() });
+    var mem = { id: uid(), text: text, createdAt: Date.now() };
+    prefs.memories.unshift(mem);
     prefs.memories = prefs.memories.slice(0, 50);
     savePrefs(); renderMemories();
+    syncMemoryAdd(mem);
     return true;
   }
   function renderMemories() {
@@ -525,7 +733,13 @@
       input.addEventListener("change", function () {
         var v = input.value.trim().slice(0, 160);
         if (!v) { input.value = mem.text; return; }
-        mem.text = v; savePrefs();
+        if (v === mem.text) return;
+        /* Edit = delete old server copy + add the new text, so a plain
+           create/delete API stays consistent (tombstone covers offline). */
+        var oldServerId = mem.serverId;
+        mem.text = v; delete mem.serverId; savePrefs();
+        if (oldServerId) syncMemoryDelete(oldServerId);
+        syncMemoryAdd(mem);
         if (els.savedNote) els.savedNote.textContent = t("saved");
       });
       var del = document.createElement("button"); del.type = "button"; del.className = "icon-btn memory-del";
@@ -534,6 +748,7 @@
       del.addEventListener("click", function () {
         prefs.memories = prefs.memories.filter(function (m) { return m.id !== mem.id; });
         savePrefs(); renderMemories();
+        if (mem.serverId) syncMemoryDelete(mem.serverId);
       });
       row.append(input, del); els.memoryList.appendChild(row);
     });
@@ -648,6 +863,7 @@
       succeeded: "completed", finished: "completed",
       error: "error", failed: "error", failure: "error",
       cancelled: "cancelled", canceled: "cancelled", stopped: "cancelled", aborted: "cancelled",
+      paused: "paused", interrupted: "paused", suspended: "paused",
       skipped: "skipped" };
     return map[k] || "running";
   }
@@ -657,7 +873,7 @@
   function taskStatusKey(status) {
     return { planning: "taskPlanning", pending: "taskPending", running: "taskRunning",
       waiting: "taskWaiting", completed: "taskCompleted", error: "taskError",
-      cancelled: "taskCancelled", skipped: "taskSkipped" }[status] || "taskRunning";
+      cancelled: "taskCancelled", paused: "taskPaused", skipped: "taskSkipped" }[status] || "taskRunning";
   }
   function cleanTaskStr(v, max) {
     return typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, max) : "";
@@ -1158,6 +1374,315 @@
     els.taskDetail.appendChild(detail);
   }
 
+
+  /* ---------------- background task center (server tasks) ----------------
+     Server tasks live behind /api/tasks keyed by guestId; the local
+     history above stays as this device's record of in-chat agent runs.
+     The panel polls only while open; a failed fetch keeps the last list
+     on screen and says so instead of pretending the server answered. */
+  var SERVER_TASKS_CACHE_KEY = "alwakil_server_tasks_v1";
+  /* Last known server tasks survive reload/close on this device, so
+     reopening shows results/artifacts immediately even if the first
+     recovery fetch fails; the fetch then merges fresh state in. */
+  var serverTasks = (function () {
+    var raw = loadJSON(SERVER_TASKS_CACHE_KEY, []);
+    return (Array.isArray(raw) ? raw : []).map(sanitizeServerTask).filter(Boolean).slice(0, 50);
+  })();
+  var serverTasksState = serverTasks.length ? "ok" : "idle"; /* idle | loading | ok | error */
+  var serverTasksErrorKind = "";
+  function cacheServerTasks() {
+    saveJSON(SERVER_TASKS_CACHE_KEY, serverTasks.slice(0, 50));
+  }
+  /* Union merge by id, newer updatedAt wins: a stale/empty/eventually-
+     consistent list response can never discard a known completed
+     result or its artifacts. */
+  function mergeServerTasks(incoming) {
+    var byId = {};
+    serverTasks.forEach(function (task) { byId[task.id] = task; });
+    incoming.forEach(function (task) {
+      var prev = byId[task.id];
+      if (!prev || task.updatedAt >= prev.updatedAt) byId[task.id] = task;
+    });
+    serverTasks = Object.keys(byId).map(function (id) { return byId[id]; })
+      .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+    cacheServerTasks();
+  }
+  var serverTasksInFlight = false;
+  var serverTaskPollTimer = null;
+  var serverTaskActionPending = {};
+  var serverTaskCreating = false;
+  var serverTaskRenderSig = "";
+  function taskTimestamp(v) {
+    if (typeof v === "number" && isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
+    if (typeof v === "string" && isFinite(Date.parse(v))) return Date.parse(v);
+    return null;
+  }
+  function taskProgressPct(raw, task) {
+    var pct = null;
+    var p = raw.progress;
+    if (typeof p === "number" && isFinite(p)) pct = p <= 1 ? p * 100 : p;
+    else if (p && typeof p === "object") {
+      if (typeof p.percent === "number" && isFinite(p.percent)) pct = p.percent;
+      else if (typeof p.percentage === "number" && isFinite(p.percentage)) pct = p.percentage;
+      else {
+        var done = typeof p.done === "number" ? p.done : p.completed;
+        if (typeof done === "number" && typeof p.total === "number" && p.total > 0)
+          pct = (done / p.total) * 100;
+      }
+    }
+    if (pct == null && typeof raw.progressPercent === "number" && isFinite(raw.progressPercent))
+      pct = raw.progressPercent;
+    if (pct == null && task.steps.length)
+      pct = (task.steps.filter(function (st) { return st.status === "completed"; }).length
+        / task.steps.length) * 100;
+    if (task.status === "completed") pct = 100;
+    return pct == null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+  }
+  function sanitizeServerArtifacts(raw) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    raw.slice(0, 10).forEach(function (a) {
+      var clean = sanitizeArtifact(a, false);
+      if (clean) { out.push(clean); return; }
+      /* Name-only server artifact: list it honestly as not downloadable
+         here instead of dropping it or faking a download. */
+      if (a && typeof a === "object" && cleanTaskStr(a.name || a.filename, 160)) {
+        out.push({ name: sanitizeArtifactName(a.name || a.filename),
+          mime: "text/plain", content: "", contentOmitted: true,
+          size: typeof a.sizeBytes === "number" ? a.sizeBytes
+            : typeof a.size === "number" ? a.size : 0 });
+      }
+    });
+    return out;
+  }
+  function sanitizeServerTask(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    if ((typeof raw.id !== "string" || !raw.id) &&
+        typeof raw.taskId === "string" && raw.taskId)
+      raw = Object.assign({}, raw, { id: raw.taskId });
+    if (typeof raw.id !== "string" || !raw.id) return null;
+    var task = sanitizeTask(raw);
+    if (!task) return null;
+    var prompt = cleanTaskStr(raw.prompt || raw.goal || raw.input || raw.description, 2000);
+    if (!task.title) task.title = prompt.slice(0, 200);
+    var result = "";
+    var rawResult = raw.result != null ? raw.result
+      : raw.output != null ? raw.output
+      : raw.answer != null ? raw.answer
+      : raw.finalAnswer != null ? raw.finalAnswer : raw.summary;
+    if (typeof rawResult === "string") result = rawResult;
+    else if (rawResult != null && typeof rawResult === "object") {
+      try { result = JSON.stringify(rawResult, null, 2); } catch (e) { result = ""; }
+    }
+    task.prompt = prompt;
+    task.result = cleanTaskStr(result, 8000);
+    task.progressPct = taskProgressPct(raw, task);
+    task.createdAt = taskTimestamp(raw.createdAt) || taskTimestamp(raw.created_at) || Date.now();
+    task.updatedAt = taskTimestamp(raw.updatedAt) || taskTimestamp(raw.updated_at) || task.createdAt;
+    task.artifacts = sanitizeServerArtifacts(raw.artifacts);
+    task.needsApproval = raw.needsApproval === true || raw.approvalRequired === true ||
+      /approval/.test(String(raw.status || "").toLowerCase());
+    return task;
+  }
+  function extractServerTaskList(data) {
+    var list = Array.isArray(data) ? data
+      : (data && (data.tasks || data.items || (data.task ? [data.task] : null))) || [];
+    return (Array.isArray(list) ? list : []).map(sanitizeServerTask).filter(Boolean)
+      .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+  }
+  function renderServerTaskNote() {
+    if (!els.serverTaskNote) return;
+    els.serverTaskNote.textContent = serverTasksState === "loading" && !serverTasks.length
+      ? t("taskServerLoading")
+      : serverTasksState === "error"
+        ? (serverTasks.length ? t("errorTaskRecovery")
+          : apiErrorMessage({ status: serverTasksErrorKind === "auth" ? 403
+              : serverTasksErrorKind === "rate" ? 429
+              : serverTasksErrorKind === "backend" ? 503 : 0 }, "taskServerError"))
+        : "";
+    els.serverTaskNote.classList.toggle("is-local", serverTasksState === "error");
+  }
+  function serverTaskActions(task) {
+    var actions = [];
+    if (task.status === "waiting") actions.push("approve");
+    if (task.status === "paused" || task.status === "error" || task.status === "cancelled")
+      actions.push("resume");
+    if (!isTerminalTask(task.status)) actions.push("cancel");
+    return actions;
+  }
+  function buildServerTask(task) {
+    var wrap = document.createElement("div");
+    wrap.className = "server-task";
+    wrap.appendChild(buildTaskCard(task, task.artifacts, { streaming: false }));
+    if (task.progressPct != null && task.status !== "completed") {
+      var prog = document.createElement("div"); prog.className = "server-task-progress";
+      var label = document.createElement("span");
+      label.textContent = t("taskProgressLabel") + " · " + task.progressPct + "%";
+      var bar = document.createElement("div"); bar.className = "usage-bar server-task-bar";
+      bar.setAttribute("role", "progressbar");
+      bar.setAttribute("aria-label", t("taskProgressLabel"));
+      bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
+      bar.setAttribute("aria-valuenow", String(task.progressPct));
+      var fill = document.createElement("i"); fill.style.width = task.progressPct + "%";
+      bar.appendChild(fill);
+      prog.append(label, bar);
+      wrap.appendChild(prog);
+    }
+    if (task.result && task.result !== task.message) {
+      var result = document.createElement("div"); result.className = "server-task-result";
+      var head = document.createElement("div"); head.className = "task-artifacts-title";
+      head.textContent = t("taskResult");
+      var body = document.createElement("p"); body.textContent = task.result; body.dir = "auto";
+      result.append(head, body);
+      wrap.appendChild(result);
+    }
+    var actions = serverTaskActions(task);
+    if (actions.length) {
+      var row = document.createElement("div"); row.className = "server-task-actions";
+      actions.forEach(function (action) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-small " + (action === "approve" ? "btn-primary"
+          : action === "cancel" ? "btn-ghost btn-danger-text" : "btn-ghost");
+        btn.textContent = t(action === "approve" ? "taskApprove"
+          : action === "resume" ? "taskResume" : "taskCancel");
+        btn.disabled = !!serverTaskActionPending[task.id];
+        btn.setAttribute("aria-label", btn.textContent + ": " + (task.title || t("taskUntitled")));
+        btn.addEventListener("click", function () { runServerTaskAction(task, action); });
+        row.appendChild(btn);
+      });
+      wrap.appendChild(row);
+    }
+    var when = document.createElement("p"); when.className = "server-task-when";
+    when.textContent = t("taskUpdated") + ": " + taskDateLabel(task.updatedAt);
+    wrap.appendChild(when);
+    return wrap;
+  }
+  function renderServerTasks(force) {
+    renderServerTaskNote();
+    if (!els.serverTaskList) return;
+    /* Skip identical re-renders so polling never steals focus from an
+       action button or resets scroll inside the panel. */
+    var sig = prefs.lang + "|" + serverTasksState + "|" +
+      JSON.stringify(serverTasks.map(function (task) {
+        return [task.id, task.status, task.progressPct, task.updatedAt,
+          task.message, task.result, task.steps, task.artifacts.length,
+          !!serverTaskActionPending[task.id]];
+      }));
+    if (!force && sig === serverTaskRenderSig) return;
+    serverTaskRenderSig = sig;
+    els.serverTaskList.textContent = "";
+    if (!serverTasks.length) {
+      if (serverTasksState === "ok") {
+        var empty = document.createElement("p"); empty.className = "task-history-empty";
+        empty.textContent = t("taskServerEmpty");
+        els.serverTaskList.appendChild(empty);
+      }
+      return;
+    }
+    serverTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
+  }
+  function fetchServerTasks() {
+    if (serverTasksInFlight) return Promise.resolve(false);
+    serverTasksInFlight = true;
+    if (serverTasksState === "idle") { serverTasksState = "loading"; renderServerTasks(); }
+    /* Independent of chat restoration; bounded retry so a transient
+       failure on reopen recovers by itself. */
+    return apiJsonRetry("/api/tasks?" + guestQuery(), {}, 3).then(function (data) {
+      mergeServerTasks(extractServerTaskList(data));
+      serverTasksState = "ok"; serverTasksErrorKind = "";
+      serverTasksInFlight = false;
+      renderServerTasks();
+      return true;
+    }, function (err) {
+      serverTasksState = "error"; /* keep last known list + results */
+      serverTasksErrorKind = classifyApiError(err);
+      serverTasksInFlight = false;
+      renderServerTasks(true);
+      return false;
+    });
+  }
+  function upsertServerTask(raw) {
+    if (raw && (Array.isArray(raw.tasks) || Array.isArray(raw.items))) {
+      mergeServerTasks(extractServerTaskList(raw));
+      serverTasksState = "ok";
+      renderServerTasks(true);
+      return true;
+    }
+    var task = sanitizeServerTask(raw && (raw.task || raw));
+    if (!task) return false;
+    serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
+    serverTasks.unshift(task);
+    cacheServerTasks();
+    serverTasksState = "ok";
+    renderServerTasks(true);
+    return true;
+  }
+  function runServerTaskAction(task, action) {
+    if (serverTaskActionPending[task.id]) return;
+    serverTaskActionPending[task.id] = true;
+    renderServerTasks(true);
+    apiJson("/api/tasks", { method: "POST",
+      body: { guestId: guest.id, action: action, taskId: task.id, id: task.id } })
+      .then(function (data) {
+        delete serverTaskActionPending[task.id];
+        if (!upsertServerTask(data)) { renderServerTasks(true); fetchServerTasks(); }
+      }, function (err) {
+        delete serverTaskActionPending[task.id];
+        renderServerTasks(true);
+        if (els.serverTaskNote) {
+          els.serverTaskNote.textContent = apiErrorMessage(err, "taskActionError");
+          els.serverTaskNote.classList.add("is-local");
+        }
+      });
+  }
+  function createServerTask(prompt) {
+    if (serverTaskCreating) return;
+    serverTaskCreating = true;
+    if (els.bgTaskBtn) { els.bgTaskBtn.disabled = true; els.bgTaskBtn.textContent = t("taskCreating"); }
+    /* clientRequestId makes a retried create idempotent server-side:
+       if the first POST landed but its response was lost (page
+       closed), the retry returns the same task, never a duplicate. */
+    var clientRequestId = "req-" + uid() + uid();
+    apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
+      body: { guestId: guest.id, prompt: prompt, lang: prefs.lang,
+        clientRequestId: clientRequestId } }, 3)
+      .then(function (data) {
+        serverTaskCreating = false;
+        if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
+        if (els.bgTaskInput) els.bgTaskInput.value = "";
+        if (!upsertServerTask(data)) fetchServerTasks();
+      }, function (err) {
+        serverTaskCreating = false;
+        if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
+        if (els.serverTaskNote) {
+          els.serverTaskNote.textContent = apiErrorMessage(err, "taskCreateError");
+          els.serverTaskNote.classList.add("is-local");
+        }
+      });
+  }
+  if (els.bgTaskForm) els.bgTaskForm.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var prompt = els.bgTaskInput ? els.bgTaskInput.value.trim().slice(0, 2000) : "";
+    if (prompt) createServerTask(prompt);
+  });
+  if (els.bgTaskInput) els.bgTaskInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (els.bgTaskForm.requestSubmit) els.bgTaskForm.requestSubmit();
+    }
+  });
+  function startServerTaskPolling() {
+    fetchServerTasks();
+    if (serverTaskPollTimer) return;
+    serverTaskPollTimer = setInterval(function () {
+      if (openPanelId === "tasksPanel") fetchServerTasks();
+    }, 5000);
+  }
+  function stopServerTaskPolling() {
+    if (serverTaskPollTimer) { clearInterval(serverTaskPollTimer); serverTaskPollTimer = null; }
+  }
+
   /* Browser usage dashboard (Settings): derived ONLY from local task
      history. Per task, task.browserUsage wins field-by-field; anything
      it omits is inferred from browser_* tool records (older history
@@ -1323,7 +1848,9 @@
     if (msg.status === "error") {
       var err = document.createElement("div"); err.className = "msg-error"; err.setAttribute("role", "alert");
       var strong = document.createElement("strong"); strong.textContent = t("errorTitle");
-      var p = document.createElement("span"); p.textContent = msg.errorMessage || t("errorGeneric");
+      var p = document.createElement("span");
+      p.textContent = msg.errorKind === "interrupted" ? t("errorInterrupted")
+        : msg.errorMessage || t("errorGeneric");
       err.append(strong, p); wrap.appendChild(err);
     }
 
@@ -1776,7 +2303,8 @@
       attachments: (attachments || []).map(function (a) {
         return { mimeType: sendMime(a.mimeType), data: a.data, name: String(a.name).slice(0, 200) };
       }),
-      memory: memoryHint()
+      memory: memoryHint(),
+      guestId: guest.id
     };
 
     /* Typewriter smoothing: SSE deltas (or one big JSON reply) land in
@@ -2198,9 +2726,10 @@
     var msg = data && (data.error || data.message);
     if (typeof msg === "object" && msg) msg = msg.message;
     var err = new Error("request failed");
+    err.status = status;
     err.userMessage = (typeof msg === "string" && msg.trim())
       ? msg.trim().slice(0, 300)
-      : (status >= 500 ? t("errorServer") : t("errorGeneric"));
+      : apiErrorMessage(err);
     return err;
   }
 
@@ -2517,7 +3046,9 @@
     var backdrop = $(id);
     if (!backdrop) return;
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
-    if (id === "settingsPanel") renderBrowserUsage(); /* fresh on open */
+    if (id === "tasksPanel") startServerTaskPolling(); /* poll only while open */
+    else stopServerTaskPolling();
+    if (id === "settingsPanel") { renderBrowserUsage(); loadServerMemories(); } /* fresh on open */
     var wasOpen = !!openPanelId;
     if (!wasOpen) lastFocused = document.activeElement;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });
@@ -2532,6 +3063,7 @@
     closeSidebar();
   }
   function closePanels(keepFocus, viaPopstate) {
+    stopServerTaskPolling();
     var wasOpen = !!openPanelId;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
     openPanelId = null;
@@ -2623,9 +3155,11 @@
     if (e.key === "Enter") { e.preventDefault(); addMemoryFromInput(); }
   });
   els.clearMemoryBtn.addEventListener("click", function () {
+    var serverIds = prefs.memories.map(function (m) { return m.serverId; }).filter(Boolean);
     prefs.memoryName = ""; prefs.memoryStyle = ""; prefs.memories = [];
     els.memoryName.value = ""; els.memoryStyle.value = "";
     savePrefs(); renderProfile(); renderMemories(); els.savedNote.textContent = t("saved");
+    serverIds.forEach(function (id) { syncMemoryDelete(id); });
   });
   els.clearChatsBtn.addEventListener("click", function () {
     if (!window.confirm(t("confirmClearMainChat"))) return;
@@ -2837,7 +3371,10 @@
   });
   if (els.clearAllBtn) els.clearAllBtn.addEventListener("click", function () {
     if (!window.confirm(t("confirmClearAll"))) return;
-    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY].forEach(function (k) {
+    prefs.memories.forEach(function (m) {
+      if (m.serverId) syncMemoryDelete(m.serverId, true);
+    });
+    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1"].forEach(function (k) {
       try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
     });
     window.location.reload();
@@ -2851,6 +3388,8 @@
   window.addEventListener("online", function () {
     renderOnline();
     els.liveStatus.textContent = t("onlineBack");
+    loadServerMemories();
+    fetchServerTasks(); /* recover task state on reconnect, panel or not */
   });
 
   /* ---------------- PWA install prompt ---------------- */
@@ -3137,10 +3676,14 @@
   var hiddenAt = 0;
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
-    if (hiddenAt && Date.now() - hiddenAt > 30000 &&
-        currentView === "chat" && activeChat()) scrollToBottom();
+    if (hiddenAt && Date.now() - hiddenAt > 30000) {
+      fetchServerTasks(); /* returning after an absence: refresh tasks */
+      if (currentView === "chat" && activeChat()) scrollToBottom();
+    }
     hiddenAt = 0;
   });
+  loadServerMemories();
+  fetchServerTasks(); /* task recovery is independent of chat restore */
   bindFtue();
   /* First-time (no completed onboarding) always lands on the intro,
      even if local chats exist. Returning completed users and future
