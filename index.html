@@ -70,27 +70,32 @@
     <section class="ftue-screen ftue-landing" data-ftue-screen="welcome">
       <div class="landing-hero" id="landingStart">
         <div class="landing-hero-copy">
-          <h1 class="landing-title"><span class="landing-title-lead" data-i18n="landingTitleLead">فطين</span> <span class="landing-rotator" id="landingRotator" aria-hidden="true">يساعدك في إدارة مهماتك</span><span class="visually-hidden" data-i18n="landingRotate1">يساعدك في إدارة مهماتك</span></h1>
-          <p class="landing-desc" data-i18n="landingWelcomeDesc">وكيلك وسكرتيرك الذكي: يفكّر ويحلّل معك، ثم ينجز عنك وينظّم يومك ومشاريعك.</p>
+          <p class="landing-eyebrow"><span data-i18n="appName">فطين</span><span class="landing-eyebrow-dot" aria-hidden="true">·</span><span data-i18n="landingAgentTag">وكيلك الذكي</span></p>
+          <h1 class="landing-title"><span class="landing-hello" data-i18n="landingHello">أهلاً بك.</span><span class="landing-question" data-i18n="landingQuestion">ماذا ننجز اليوم؟</span></h1>
+          <p class="landing-desc" data-i18n="landingHeroDesc">فكّر، استكشف، خطّط، وأنجز. فطين هنا ليساعدك على تحويل أفكارك إلى واقع.</p>
+          <button type="button" class="btn btn-primary landing-start-cta" id="landingGuestBtn" data-i18n="landingStartCta">ابدأ مع فطين</button>
+          <p class="landing-guest-note" data-i18n="landingGuestNote">المتابعة كضيف · لا يتطلب إنشاء حساب</p>
           <button type="button" class="ftue-link landing-return" id="ftueReturnBtn" hidden data-i18n="landingReturn">العودة إلى مساحة العمل</button>
-        </div>
-        <div class="landing-signin-card" aria-labelledby="landingAuthTitle">
-          <span class="character-wrap landing-character-wrap" aria-hidden="true"><img class="landing-character character-alive" src="/character.png" alt="" width="440" height="466" loading="eager" decoding="async"></span>
-          <h2 id="landingAuthTitle" data-i18n="landingAuthTitle">ابدأ مع فطين</h2>
-          <button type="button" class="landing-google-btn" id="landingGoogleBtn"><span class="google-g" aria-hidden="true">G</span><span data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</span></button>
-          <div class="landing-divider" aria-hidden="true"><span data-i18n="landingOr">أو</span></div>
-          <p class="ftue-note landing-auth-warning" data-i18n="ftueAuthPreviewNote"></p>
-          <form class="ftue-auth-form landing-auth-form" id="landingAuthForm" novalidate autocomplete="off">
-            <div class="field"><label for="landingEmailInput" data-i18n="ftueEmailLabel">البريد الإلكتروني</label>
-            <input id="landingEmailInput" class="input" type="email" dir="ltr" autocomplete="off" inputmode="email" spellcheck="false" data-i18n-placeholder="ftueEmailPlaceholder" placeholder="name@example.com"></div>
-            <div class="field"><label for="landingPassword" data-i18n="ftuePasswordLabel">كلمة المرور</label>
-            <input id="landingPassword" class="input" type="password" dir="ltr" autocomplete="off" data-i18n-placeholder="ftuePasswordPlaceholder" placeholder="كلمة المرور"></div>
-            <button type="submit" class="btn btn-primary ftue-cta" data-i18n="ftueEmailSubmit">تسجيل الدخول بالبريد — قريباً</button>
-          </form>
-          <button type="button" class="btn btn-ghost ftue-cta landing-guest-btn" id="landingGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
-          <p class="ftue-auth-status" id="landingAuthStatus" role="status" aria-live="polite" hidden></p>
-        </div>
+          <details class="landing-login">
+            <summary data-i18n="landingLoginSoon">تسجيل الدخول — قريباً</summary>
+            <div class="landing-login-body">
+              <p class="ftue-note landing-auth-warning" data-i18n="ftueAuthPreviewNote"></p>
+              <button type="button" class="landing-google-btn" id="landingGoogleBtn"><span class="google-g" aria-hidden="true">G</span><span data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</span></button>
+              <form class="ftue-auth-form landing-auth-form" id="landingAuthForm" novalidate autocomplete="off">
+                <div class="field"><label for="landingEmailInput" data-i18n="ftueEmailLabel">البريد الإلكتروني</label>
+                <input id="landingEmailInput" class="input" type="email" dir="ltr" autocomplete="off" inputmode="email" spellcheck="false" data-i18n-placeholder="ftueEmailPlaceholder" placeholder="name@example.com"></div>
+                <div class="field"><label for="landingPassword" data-i18n="ftuePasswordLabel">كلمة المرور</label>
+                <input id="landingPassword" class="input" type="password" dir="ltr" autocomplete="off" data-i18n-placeholder="ftuePasswordPlaceholder" placeholder="كلمة المرور"></div>
+                <button type="submit" class="btn btn-ghost ftue-cta" data-i18n="ftueEmailSubmit">تسجيل الدخول بالبريد — قريباً</button>
+              </form>
+              <p class="ftue-auth-status" id="landingAuthStatus" role="status" aria-live="polite" hidden></p>
+            </div>
+          </details>
           <button type="button" class="ftue-link landing-discover" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين ↓</button>
+        </div>
+        <div class="landing-visual" aria-hidden="true">
+          <span class="character-wrap landing-character-wrap"><img class="landing-character character-alive" src="/character.png" alt="" width="440" height="466" loading="eager" decoding="async"></span>
+        </div>
       </div>
 
       <section class="landing-band landing-band-a" id="landingDiscover" aria-labelledby="landingCapsTitle">
@@ -123,7 +128,7 @@
 
       <section class="landing-final">
         <h2 class="landing-heading" data-i18n="landingFinalTitle">جرّب فطين الآن</h2>
-        <button type="button" class="btn btn-primary landing-cta" id="ftueStartBtn" data-i18n="ftueStart">ابدأ الآن</button>
+        <button type="button" class="btn btn-primary landing-cta" id="ftueStartBtn" data-i18n="landingStartCta">ابدأ مع فطين</button>
       </section>
 
       <footer class="landing-footer">
@@ -255,7 +260,6 @@
     <section class="chat-scroll" id="chatScroll" data-view-panel="chat">
       <div class="chat-inner">
         <div class="empty-state" id="emptyState">
-          <span class="character-wrap empty-character-wrap" aria-hidden="true"><img class="empty-character character-alive" src="/character.png" alt="" width="440" height="466" loading="lazy" decoding="async"></span>
           <h2 data-i18n="emptyTitle">كيف أقدر أساعدك اليوم؟</h2>
           <p data-i18n="emptyDesc">اسأل، اكتب، برمج، أو أرفق صورة أو ملفاً لتحليله.</p>
           <div class="suggestions" id="suggestions"></div>
