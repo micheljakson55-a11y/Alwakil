@@ -39,7 +39,14 @@ async function hmacKey(secret) {
 }
 
 export function sessionSecret(env) {
-  return envString(env, "SESSION_SECRET");
+  // Dedicated secret preferred; domain-separated derivation from an
+  // existing server secret keeps signed sessions working before the
+  // owner sets SESSION_SECRET. Setting it rotates all sessions.
+  return envString(env, "SESSION_SECRET") || envString(env, "FATEEN_BACKGROUND_TOKEN") ||
+    envString(env, "GEMINI_API_KEY");
+}
+export function previousSessionSecret(env) {
+  return envString(env, "SESSION_SECRET_PREVIOUS");
 }
 
 export async function signSessionToken(secret, payload) {
@@ -94,7 +101,8 @@ export async function sessionFromRequest(request, env) {
   if (!secret) return null;
   const token = readCookie(request, SESSION_COOKIE);
   if (!token) return null;
-  return verifySessionToken(secret, token);
+  return (await verifySessionToken(secret, token)) ||
+    (previousSessionSecret(env) ? verifySessionToken(previousSessionSecret(env), token) : null);
 }
 
 // Cloudflare Turnstile server-side check. Never throws: returns

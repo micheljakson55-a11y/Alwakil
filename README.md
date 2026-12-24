@@ -779,3 +779,33 @@ Only فطين is the brand/agent. A new user is asked inside the one main chat w
   `توضيح:` / `clarify:` prefixes act on the active background task;
   clarifications are stored on the task and fed to worker step prompts.
 - The task panel is demoted to optional history; nothing requires it.
+
+## V5.1 security & reliability hardening
+
+Production baseline reconciled 2026-12-24: deployed commit
+`0382176d938902f0f87fc3babe01ee058f5f6caa` (PR #2 phase1-hardening,
+201 tests) was synced into the workspace before changes; V5.1 builds on it.
+
+- Approval: task creation rejects `approved` status/flags. Approval is a
+  separate transition from `awaiting_approval`, bound by SHA-256 to task
+  content + gated step, with nonce, 24h expiry, single-use consumption.
+  Clarify/cancel/resume clears approval and re-gates. Consequential chat
+  requests never fall through to foreground when approval storage is absent.
+- Idempotency/concurrency: background chat dedupes `Idempotency-Key` in KV
+  (running marker + stored completed response, 24h). Worker lease is honoured
+  regardless of status, ticks overlap-guard in-isolate, Queue messages target
+  one task key. KV has no CAS: cross-isolate duplicate execution is reduced,
+  not mathematically eliminated; Durable Objects/D1 remain the strong fix.
+- Identity/quota: signed guest session cookie (dedicated `SESSION_SECRET`
+  preferred, domain-separated derivation otherwise; `SESSION_SECRET_PREVIOUS`
+  accepted during rotation). Daily quota uses `RATE_LIMIT` or falls back to
+  `FATEEN_KV`. Turnstile is env-gated (`TURNSTILE_SITE_KEY` +
+  `TURNSTILE_SECRET_KEY`); no site key exists yet, so it is not active.
+- Worker auth: when `FATEEN_BACKGROUND_TOKEN` is set on Pages, background
+  chat without it is 401. Set the same secret on Pages and fateen-tasks
+  Worker (single-secret method, never echo secret names in an env PATCH),
+  then enable `REQUIRE_SESSION=1` and `STRICT_ORIGIN=1`.
+- Queue vs Cron: Queue wakes the worker for the targeted task and chains
+  pending steps; Cron every minute is recovery/backstop. Audit observed
+  cron-paced steps, so immediate Queue delivery must be re-verified in prod
+  after deploy before claiming it.

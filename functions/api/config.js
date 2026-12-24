@@ -16,7 +16,7 @@ export function publicConfig(env) {
   return {
     turnstileSiteKey: siteKey || null,
     sessionRequired: flagOn(env, "REQUIRE_SESSION"),
-    dailyLimit: env?.RATE_LIMIT ? quotaLimits(env).session : null,
+    dailyLimit: (env?.RATE_LIMIT || env?.FATEEN_KV) ? quotaLimits(env).session : null,
   };
 }
 

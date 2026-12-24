@@ -427,7 +427,7 @@ export const DEFAULT_PLAN_STEPS = [
   "Verify the result",
 ];
 
-function cleanSteps(steps) {
+function cleanSteps(steps, { forcePending = false } = {}) {
   const raw = steps === undefined || steps === null || (Array.isArray(steps) && steps.length === 0)
     ? DEFAULT_PLAN_STEPS
     : steps;
@@ -443,7 +443,8 @@ function cleanSteps(steps) {
     if (label.length > LIMITS.maxStepLabelChars) {
       throw validation(`steps[${i}] is too long (max ${LIMITS.maxStepLabelChars} characters).`);
     }
-    const status = typeof step === "object" && step !== null && step.status !== undefined
+    const status = forcePending ? "pending"
+      : typeof step === "object" && step !== null && step.status !== undefined
       ? step.status
       : "pending";
     if (!["pending", "running", "completed", "failed", "skipped"].includes(status)) {
@@ -461,9 +462,8 @@ function cleanSteps(steps) {
         (step.requiresApproval === true || step.approvalRequired === true)
         ? { requiresApproval: true }
         : {}),
-      ...(typeof step === "object" && step !== null && step.approved === true
-        ? { approved: true }
-        : {}),
+      // Never accept a client-supplied approval flag: approval is a
+      // separate backend transition (see transitionTask "approve").
     };
   });
 }
@@ -499,7 +499,7 @@ export function cleanClarifications(value) {
 // there is no background runner wired yet, so nothing executes until
 // one picks pending tasks up (the API says so in its response).
 // input.id lets chat mirror an agent task under its existing id.
-export async function createTask(env, user, input = {}) {
+export async function createTask(env, user, input = {}, { internalMirror = false } = {}) {
   const kv = requireKv(env);
   requireGuestId(user);
   const prompt = cleanShortText(input.prompt ?? input.goal, "prompt", LIMITS.maxTaskPromptChars);
@@ -510,7 +510,17 @@ export async function createTask(env, user, input = {}) {
     throw validation('"background" must be a boolean when provided.');
   }
   const status = input.status === undefined ? "pending" : input.status;
-  if (!TASK_STATUSES.has(status)) throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
+  // Creation can never grant approval or a terminal/running state.
+  if (!internalMirror && !["pending", "awaiting_approval"].includes(status)) {
+    throw validation('"status" on create must be "pending" or "awaiting_approval"; approval is a separate action.');
+  }
+  if (input.approval !== undefined || input.approved !== undefined) {
+    throw validation("Approval cannot be supplied when creating a task.");
+  }
+  if (Array.isArray(input.steps ?? input.plan) &&
+      (input.steps ?? input.plan).some((s) => s && typeof s === "object" && (s.approved === true || s.approval !== undefined))) {
+    throw validation("Step approval cannot be supplied when creating a task.");
+  }
   // Idempotent create: a clientRequestId (or explicit id) that already
   // exists returns the existing record instead of duplicating the task
   // when a create is retried after a network failure / page close.
@@ -530,7 +540,7 @@ export async function createTask(env, user, input = {}) {
     ...(prompt ? { prompt } : {}),
     status,
     background: input.background !== false,
-    steps: cleanSteps(input.steps ?? input.plan),
+    steps: cleanSteps(input.steps ?? input.plan, { forcePending: !internalMirror }),
     ...(input.result !== undefined
       ? { result: cleanShortText(String(input.result), "result", LIMITS.maxTaskPromptChars) }
       : {}),
@@ -578,6 +588,9 @@ export async function updateTask(env, user, id, patch = {}) {
   const current = await getTask(env, user, id);
   if (!current) throw notFound("Task");
   const next = { ...current, updatedAt: nowIso() };
+  if (patch.approval !== undefined || patch.approved !== undefined || patch.status === "approved") {
+    throw validation("Approval cannot be set directly; use the approve action.");
+  }
   if (patch.status !== undefined) {
     if (!TASK_STATUSES.has(patch.status)) {
       throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
@@ -619,6 +632,27 @@ export async function deleteTask(env, user, id) {
   return true;
 }
 
+
+// Approval is bound to the exact task content, expires, and is
+// single-use for one gated step. Hash is SHA-256 over canonical fields.
+export async function approvalHash(task) {
+  const canonical = JSON.stringify({
+    id: task.id, userId: task.userId, prompt: task.prompt || "", title: task.title || "",
+    steps: (task.steps || []).map((s) => [s.id, s.label, !!s.requiresApproval]),
+    clarifications: (task.clarifications || []).map((c) => c.text || c),
+  });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export const APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
+function gatedIncomplete(task) {
+  return (task.steps || []).some((s) => s.requiresApproval && !["completed","skipped"].includes(s.status));
+}
+function clearApproval(task) {
+  const { approval, ...rest } = task;
+  return rest;
+}
+
 // State machine for the user-facing actions. Invalid moves are a 409
 // carrying the current status, never a silent no-op.
 const TRANSITIONS = {
@@ -629,7 +663,9 @@ const TRANSITIONS = {
   resume: {
     from: ["paused", "cancelled", "failed"],
     apply: (task) => ({
-      status: task.status === "paused" ? task.pausedFrom || "pending" : "pending",
+      approval: null,
+      status: gatedIncomplete(task) ? "awaiting_approval"
+        : task.status === "paused" && task.pausedFrom !== "approved" ? task.pausedFrom || "pending" : "pending",
       pausedFrom: null,
       error: null,
       steps: task.steps.map((s) =>
@@ -638,14 +674,11 @@ const TRANSITIONS = {
   },
   cancel: {
     from: ["pending", "awaiting_approval", "approved", "running", "paused", "failed"],
-    apply: () => ({ status: "cancelled", cancelledAt: nowIso() }),
+    apply: () => ({ status: "cancelled", cancelledAt: nowIso(), approval: null }),
   },
   approve: {
-    from: ["pending", "awaiting_approval"],
-    apply: () => ({
-      status: "approved",
-      approval: { decision: "approved", at: nowIso() },
-    }),
+    from: ["awaiting_approval"],
+    apply: () => ({ status: "approved" }), // record added in transitionTask
   },
 };
 export const TASK_ACTIONS = [...Object.keys(TRANSITIONS), "clarify"];
@@ -669,7 +702,8 @@ export async function clarifyTask(env, user, id, note) {
     { text, at: nowIso() },
   ].slice(-20);
   const next = {
-    ...current,
+    ...clearApproval(current),
+    ...(gatedIncomplete(current) ? { status: "awaiting_approval" } : {}),
     clarifications,
     metadata: {
       ...(current.metadata && typeof current.metadata === "object" ? current.metadata : {}),
@@ -698,6 +732,16 @@ export async function transitionTask(env, user, id, action, note) {
     );
   }
   const next = { ...current, ...rule.apply(current), updatedAt: nowIso() };
+  if (action === "approve") {
+    const gated = (current.steps || []).find((s) => s.requiresApproval && !["completed","skipped"].includes(s.status));
+    if (!gated) throw new DbError(409, "invalid_transition", "Task has no gated step awaiting approval.");
+    next.approval = {
+      decision: "approved", at: nowIso(), by: user, stepId: gated.id,
+      hash: await approvalHash(current), nonce: newId(),
+      expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(), consumedAt: null,
+    };
+  }
+  if (next.approval === null) delete next.approval;
   if (next.pausedFrom === null) delete next.pausedFrom;
   if (next.error === null) delete next.error;
   await kvPutJson(kv, taskKey(user, id), next);

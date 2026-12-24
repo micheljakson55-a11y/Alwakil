@@ -190,7 +190,7 @@ test("db tasks: create/list/get/update/delete + key layout", async () => {
 
 test("db tasks: pause/resume/approve/cancel state machine", async () => {
   const { env } = envWithKv();
-  const task = await createTask(env, GUEST, { title: "Background research" });
+  const task = await createTask(env, GUEST, { title: "Background research", status: "awaiting_approval", steps: [{ label: "Send", requiresApproval: true }] });
 
   let t = await transitionTask(env, GUEST, task.id, "approve");
   assert.equal(t.status, "approved");
@@ -199,11 +199,11 @@ test("db tasks: pause/resume/approve/cancel state machine", async () => {
   assert.equal(t.status, "paused");
   assert.equal(t.pausedFrom, "approved");
   t = await transitionTask(env, GUEST, task.id, "resume");
-  assert.equal(t.status, "approved", "resume returns to pre-pause status");
+  assert.equal(t.status, "awaiting_approval", "resume requires fresh approval");
   t = await transitionTask(env, GUEST, task.id, "cancel");
   assert.equal(t.status, "cancelled");
   t = await transitionTask(env, GUEST, task.id, "resume");
-  assert.equal(t.status, "pending", "cancelled tasks can be resumed to pending");
+  assert.equal(t.status, "awaiting_approval", "cancelled gated tasks need fresh approval");
 
   await updateTask(env, GUEST, task.id, { status: "completed" });
   await assert.rejects(
@@ -336,13 +336,13 @@ test("api tasks: create pending with plan, list/get, PATCH actions", async () =>
 
   res = await api(tasksRequest, "/api/tasks", {
     env, method: "POST",
-    body: { guestId: GUEST, prompt: "Compare coffee subscriptions", background: true },
+    body: { guestId: GUEST, prompt: "Compare coffee subscriptions", background: true, status: "awaiting_approval", steps: [{ label: "Send", requiresApproval: true }] },
   });
   assert.equal(res.status, 201);
   const created = await res.json();
-  assert.equal(created.task.status, "pending");
+  assert.equal(created.task.status, "awaiting_approval");
   assert.equal(created.task.background, true);
-  assert.ok(created.task.steps.length >= 3, "plan steps present");
+  assert.ok(created.task.steps.length >= 1, "plan steps present");
   assert.ok(created.task.steps.every((s) => s.status === "pending"));
   assert.equal(created.execution, "pending");
   assert.match(created.note, /background worker/);
@@ -356,8 +356,8 @@ test("api tasks: create pending with plan, list/get, PATCH actions", async () =>
   assert.equal(res.status, 404);
 
   for (const [action, status] of [
-    ["approve", "approved"], ["pause", "paused"], ["resume", "approved"],
-    ["cancel", "cancelled"], ["resume", "pending"], ["pause", "paused"],
+    ["approve", "approved"], ["pause", "paused"], ["resume", "awaiting_approval"],
+    ["cancel", "cancelled"], ["resume", "awaiting_approval"], ["pause", "paused"],
   ]) {
     res = await api(tasksRequest, "/api/tasks", {
       env, method: "PATCH", body: { guestId: GUEST, id, action },

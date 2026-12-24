@@ -126,15 +126,29 @@ export function nextStepIndex(plan) {
   const i = plan.findIndex((s) => !DONE_STEP.has(String(s.status || "").toLowerCase()));
   return i === -1 ? plan.length : i;
 }
-export function stepNeedsApproval(task, step) {
+export function stepNeedsApproval(task, step, now = Date.now()) {
   if (!step?.requiresApproval && !step?.approvalRequired) return false;
-  if (step.approved === true || step.approval?.status === "approved") return false;
-  // Task-level approval (the _db approve action records
-  // approval:{decision:"approved"} and status "approved") releases
-  // the gated step; without it the step stays held.
-  if (task?.approval?.decision === "approved" || task?.approval?.status === "approved") return false;
-  if (String(task?.status || "").toLowerCase() === "approved") return false;
-  return true;
+  const a = task?.approval;
+  if (!a || a.decision !== "approved" || !a.hash || !a.nonce || a.stepId !== step.id) return true;
+  if (!a.expiresAt || Date.parse(a.expiresAt) <= now) return true;
+  // Single-use: consumed approval only permits retry of the same step
+  // (same idempotency key), never a different gated step.
+  if (a.consumedAt && a.consumedStepId !== step.id) return true;
+  return false;
+}
+export async function approvalHash(task) {
+  const canonical = JSON.stringify({
+    id: task.id, userId: task.userId || task.guestId, prompt: task.prompt || "", title: task.title || "",
+    steps: (task.steps || task.plan || []).map((s) => [s.id, s.label, !!s.requiresApproval]),
+    clarifications: (task.clarifications || []).map((c) => c.text || c),
+  });
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export async function approvalValid(task, step, now = Date.now()) {
+  if (stepNeedsApproval(task, step, now)) return false;
+  if (!step?.requiresApproval && !step?.approvalRequired) return true;
+  return task.approval.hash === await approvalHash(task);
 }
 
 // Deterministic per (task, step): retries and lease-resume of the same
@@ -158,11 +172,8 @@ export function claimability(task, now) {
   if (!CLAIMABLE.has(status)) return { claimable: false, reason: `status:${status}` };
   const retryAt = toMs(task.nextAttemptAt ?? task.retryAfter);
   if (retryAt && retryAt > now) return { claimable: false, reason: "backoff" };
-  if (status === "running") {
-    const leaseEnd = toMs(task.lease?.expiresAt ?? task.leaseExpiresAt);
-    if (leaseEnd && leaseEnd > now) return { claimable: false, reason: "leased" };
-    // Expired (or missing) lease: previous owner died -> resume.
-  }
+  const leaseEnd = toMs(task.lease?.expiresAt ?? task.leaseExpiresAt);
+  if (leaseEnd && leaseEnd > now) return { claimable: false, reason: "leased" };
   if (!taskObjective(task) && normalizePlan(task).length === 0) {
     return { claimable: false, reason: "empty" };
   }
@@ -335,6 +346,9 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     updatedAt: iso(now),
   });
   delete task.nextAttemptAt;
+  if ((step.requiresApproval || step.approvalRequired) && task.approval && !task.approval.consumedAt) {
+    task.approval = { ...task.approval, consumedAt: iso(now), consumedStepId: step.id };
+  }
   await writeTask(kv, key, task);
 
   // Best-effort claim verification (KV has no CAS): if another tick's
@@ -459,7 +473,13 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
 }
 
 // ------------------------------------------------------------------ tick
-export async function runTick({ kv, fetchImpl = fetch, now, nowFn, config = {}, ownerId } = {}) {
+let tickInFlight = false;
+export async function runTick(opts = {}) {
+  if (tickInFlight) return { scanned: 0, executed: 0, skipped: { overlap: 1 }, outcomes: [] };
+  tickInFlight = true;
+  try { return await runTickInner(opts); } finally { tickInFlight = false; }
+}
+async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ownerId, onlyKey } = {}) {
   // An explicit `now` freezes the clock (tests); otherwise real time.
   nowFn = nowFn || (now !== undefined ? () => now : Date.now);
   now = now ?? nowFn();
@@ -469,7 +489,7 @@ export async function runTick({ kv, fetchImpl = fetch, now, nowFn, config = {}, 
   const owner = ownerId || `tick-${now}-${Math.random().toString(36).slice(2, 10)}`;
   const summary = { scanned: 0, executed: 0, skipped: {}, outcomes: [] };
 
-  const keys = await scanTaskKeys(kv, cfg);
+  const keys = onlyKey ? [onlyKey] : await scanTaskKeys(kv, cfg);
   const candidates = [];
   for (const key of keys) {
     const task = await readTask(kv, key);
@@ -513,7 +533,7 @@ export async function runTick({ kv, fetchImpl = fetch, now, nowFn, config = {}, 
       summary.outcomes.push({ key, outcome: "completed" });
       continue;
     }
-    if (stepNeedsApproval(task, plan[stepIndex])) {
+    if (!(await approvalValid(task, plan[stepIndex], now))) {
       task.status = "awaiting_approval";
       task.plan = plan;
       task.currentStep = stepIndex;
@@ -568,7 +588,8 @@ export default {
   async queue(batch, env, ctx) {
     for (const msg of batch.messages) {
       try {
-        const summary = await runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) });
+        const onlyKey = msg.body?.guestId && msg.body?.taskId ? `task:${msg.body.guestId}:${msg.body.taskId}` : undefined;
+        const summary = await runTick({ kv: env.FATEEN_KV, config: configFromEnv(env), onlyKey });
         const pending = summary.outcomes.some((o) => o.outcome === "pending");
         if (pending && env.TASK_QUEUE) await env.TASK_QUEUE.send(msg.body);
         msg.ack();

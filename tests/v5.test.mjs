@@ -9,7 +9,7 @@ import { detectSpecialist, specialistPrompt, SPECIALIST_IDS } from "../functions
 import { createTask, getTask, listTasks, transitionTask, clarifyTask } from "../functions/_db.js";
 import { onRequest as chatRequest } from "../functions/api/chat.js";
 import { onRequest as tasksRequest } from "../functions/api/tasks.js";
-import { runTick, claimability, stepNeedsApproval, buildStepMessages, normalizePlan } from "../tasks-worker/src/index.js";
+import { runTick, claimability, stepNeedsApproval, buildStepMessages, normalizePlan, approvalHash } from "../tasks-worker/src/index.js";
 
 const GUEST = "guest-12345678-abcd";
 const ORIGIN = "https://alwakil.pages.dev";
@@ -343,15 +343,17 @@ test("G clarify: appends via _db + tasks API, worker prompt carries specialist +
 // H ------------------------------------------------------------------
 test("H worker: artifacts preserve id/downloadUrl through checkpoint", async () => {
   const kv = mockKv();
-  kv.seedTask(GUEST, {
-    id: "t-art", guestId: GUEST, objective: "Write the report", status: "approved",
-    approval: { decision: "approved", at: new Date(T0).toISOString() },
+  const seeded = {
+    id: "t-art", guestId: GUEST, userId: GUEST, objective: "Write the report", title: "Write the report", status: "approved",
     specialist: "research",
     clarifications: [{ text: "Cite Saudi prices", at: new Date(T0).toISOString() }],
     plan: [{ id: "s1", label: "Publish report", status: "pending", requiresApproval: true }],
     steps: [{ id: "s1", label: "Publish report", status: "pending", requiresApproval: true }],
     createdAt: new Date(T0).toISOString(), updatedAt: new Date(T0).toISOString(),
-  });
+  };
+  seeded.approval = { decision: "approved", by: GUEST, stepId: "s1", nonce: "n-art",
+    hash: await approvalHash(seeded), expiresAt: new Date(T0 + 3600_000).toISOString(), consumedAt: null };
+  kv.seedTask(GUEST, seeded);
   const calls = [];
   const fetchImpl = async (url, init) => {
     calls.push(JSON.parse(init.body));

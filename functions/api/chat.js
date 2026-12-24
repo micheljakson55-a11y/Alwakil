@@ -510,7 +510,7 @@ async function persistAgentSuccess(env, parsed, result) {
           steps: steps.length ? steps : undefined,
           result: answer,
           metadata: { source: "chat", model: result.model, provider: result.providerId },
-        });
+        }, { internalMirror: true });
         for (const artifact of result.artifacts || []) {
           await storeArtifact(env, parsed.guestId, {
             ...artifact, taskId: rawTask.id,
@@ -590,7 +590,12 @@ async function maybeCreateBackgroundTask(env, parsed, classification) {
       },
     });
   } catch {
-    return null; // KV failed mid-create: answer foreground instead
+    // Consequential work must never fall through to foreground.
+    if (classification.requiresApproval) {
+      return jsonResponse({ error: { code: "approval_unavailable",
+        message: "This action needs approval, but approval storage is unavailable. Nothing was executed." } }, 503);
+    }
+    return null;
   }
   let queued = false;
   if (!task.deduped && task.status !== "awaiting_approval") {
@@ -1372,6 +1377,43 @@ export async function onRequest(context) {
 
 async function handleChat(context, log) {
   const { request, env } = context;
+  let isBackground = false;
+  try { isBackground = (await request.clone().json())?.background === true; } catch {}
+  if (isBackground && env?.FATEEN_BACKGROUND_TOKEN && !isBackgroundWorker(request, env)) {
+    return errorResponse(401, "worker_unauthorized", "Background execution requires worker authentication.");
+  }
+  const idemKey = request.headers.get("idempotency-key") || "";
+  const kv = env?.FATEEN_KV;
+  const validKey = /^[A-Za-z0-9:_-]{8,200}$/.test(idemKey);
+  if (isBackground && validKey && kv?.get) {
+    const storeKey = `idem:${idemKey}`;
+    try {
+      const existing = JSON.parse((await kv.get(storeKey)) || "null");
+      if (existing?.state === "completed" && existing.body) {
+        return jsonResponse(existing.body, existing.status || 200, { "Idempotency-Replayed": "true" });
+      }
+      if (existing?.state === "running" && Date.now() - existing.at < 180000) {
+        return errorResponse(409, "idempotency_in_progress", "This step is already executing.", { "Retry-After": "30" });
+      }
+      await kv.put(storeKey, JSON.stringify({ state: "running", at: Date.now() }), { expirationTtl: 86400 });
+    } catch {}
+    const response = await handleChatInner(context, log);
+    if (response.status < 500) {
+      try {
+        const body = await response.clone().json();
+        await kv.put(storeKey, JSON.stringify({ state: "completed", at: Date.now(), status: response.status, body }),
+          { expirationTtl: 86400 });
+      } catch {}
+    } else {
+      try { await kv.delete(storeKey); } catch {}
+    }
+    return response;
+  }
+  return handleChatInner(context, log);
+}
+
+async function handleChatInner(context, log) {
+  const { request, env } = context;
 
   // The fateen-tasks worker (V4) posts server-to-server with no Origin
   // and no cookie; with FATEEN_BACKGROUND_TOKEN set it authenticates by
@@ -1476,6 +1518,11 @@ async function handleChat(context, log) {
     );
   }
 
+  if (classification.requiresApproval && !parsed.background &&
+      (!parsed.guestId || !parsed.agent || !isStorageConfigured(env) || hasAttachments)) {
+    return errorResponse(503, "approval_unavailable",
+      "This action needs your approval in a background task, which is unavailable for this request. Nothing was executed.");
+  }
   const backgroundAck = await maybeCreateBackgroundTask(env, parsed, classification);
   if (backgroundAck) {
     log.set({ mode: "background_task", stream: false });

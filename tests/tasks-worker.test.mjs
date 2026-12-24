@@ -9,6 +9,7 @@ import {
   parseTaskKey,
   normalizePlan,
   DEFAULT_CONFIG,
+  approvalHash,
 } from "../tasks-worker/src/index.js";
 
 const T0 = Date.parse("2026-12-24T09:00:00Z");
@@ -181,8 +182,10 @@ test("pause/cancel/approval states are respected, flags persisted", async () => 
   assert.equal(gated.currentStep, 0);
 
   // Backend approves + re-queues: now it runs.
-  gated.status = "pending";
-  gated.plan[0].approved = true;
+  gated.status = "approved";
+  gated.userId = "u"; gated.title = gated.objective || "Task"; gated.steps = gated.plan;
+  gated.approval = { decision: "approved", by: "u", stepId: "s1", nonce: "n1",
+    hash: await approvalHash(gated), expiresAt: iso(T0 + 3600_000), consumedAt: null };
   kv.seedTask("u", gated);
   const { calls: calls2, fetchImpl: fetch2 } = mockFetch(() => okJson({ text: "sent" }));
   await runTick({ kv, fetchImpl: fetch2, now: T0 + 60_000 });

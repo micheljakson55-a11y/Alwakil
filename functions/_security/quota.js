@@ -39,7 +39,7 @@ export function quotaLimits(env) {
 }
 
 function kv(env) {
-  const b = env?.RATE_LIMIT;
+  const b = env?.RATE_LIMIT || env?.FATEEN_KV;
   return b && typeof b.get === "function" && typeof b.put === "function" ? b : null;
 }
 

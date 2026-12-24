@@ -630,7 +630,7 @@ test("v4 worker: background token exempts the worker's /api/chat call from origi
     let res = await chat({ env, request: workerReq(`Bearer ${token}`) });
     assert.equal(res.status, 200);
     res = await chat({ env, request: workerReq("Bearer wrong-token-000000") });
-    assert.equal(res.status, 403);
+    assert.equal(res.status, 401);
     res = await chat({ env, request: workerReq(`Bearer ${token}`, "https://evil.example") });
     assert.equal(res.status, 403, "a cross-origin Origin is refused even for the worker");
   }));
