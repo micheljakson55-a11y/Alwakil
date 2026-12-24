@@ -17,7 +17,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
-  ["sidebar","scrim","menuBtn","sidebarClose","brandHome","personaList","personaSelect","personaDesc","memoryList","memoryAddInput","memoryAddBtn",
+  ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
    "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
@@ -81,13 +81,18 @@
   prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.installBannerDismissed = prefs.installBannerDismissed === true;
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
-  var PERSONAS = {
-    fateen: { nameKey: "personaFateen", descKey: "personaFateenDesc", prompt: "You are Fateen, the user's calm, clear AI agent and companion. Focus on helping them think and get things done." },
-    rafiq: { nameKey: "personaRafiq", descKey: "personaRafiqDesc", prompt: "You are Rafiq, the user's warm, close companion within Fateen. Be friendly, simple, encouraging, like a trusted friend who also gets things done." },
-    hakim: { nameKey: "personaHakim", descKey: "personaHakimDesc", prompt: "You are Hakim, a calm thoughtful companion within Fateen. Explain deeply, connect ideas, ask wise clarifying questions, never rush." },
-    marah: { nameKey: "personaMarah", descKey: "personaMarahDesc", prompt: "You are Marah, a light playful companion within Fateen. Bring energy and gentle humour while staying genuinely helpful and clear." }
-  };
-  if (!PERSONAS[prefs.persona]) prefs.persona = "fateen";
+  /* Companion names offered to a new user inside the one main chat.
+     OWNER: replace these three names here only — everything else
+     (onboarding choices, Settings, stored value) follows this list. */
+  var COMPANION_NAME_OPTIONS = [
+    { id: "mars", ar: "مارس", en: "Mars" },
+    { id: "larry", ar: "لاري", en: "Larry" },
+    { id: "jali", ar: "جالي", en: "Jali" }
+  ];
+  delete prefs.persona; /* legacy selectable personalities removed: only فطين */
+  prefs.companionName = typeof prefs.companionName === "string" ? prefs.companionName.slice(0, 40) : "";
+  prefs.chatIntroDone = prefs.chatIntroDone === true;
+  prefs.chatIntroStep = prefs.chatIntroStep === "choose" ? "choose" : "name";
   prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
     return m && typeof m.text === "string" && m.text.trim();
   }).slice(0, 50).map(function (m) {
@@ -142,6 +147,8 @@
       updatedAt: sorted.length ? Math.max.apply(null, sorted.map(function (c) { return c.updatedAt || 0; })) : now,
       messages: messages }];
   })();
+  /* Returning users (already onboarded or with messages) skip chat intro. */
+  if (!prefs.chatIntroDone && (prefs.onboardingDone || chats[0].messages.length)) prefs.chatIntroDone = true;
   var activeChatId = MAIN_CHAT_ID;
 
   var pendingAttachments = []; // {name, mimeType, data(base64), size}
@@ -255,7 +262,7 @@
     });
     renderSuggestions();
     renderTools();
-    renderPersona(); renderMemories();
+    renderCompanion(); renderMemories();
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -374,38 +381,91 @@
   /* ---------------- rendering: history / messages ---------------- */
   /* One main chat: history list is gone; keep a no-op for legacy calls. */
   function renderHistory() {}
-  function personaName() { return t(PERSONAS[prefs.persona].nameKey); }
-  function setPersona(id) {
-    if (!PERSONAS[id]) return;
-    prefs.persona = id; savePrefs(); renderPersona(); renderMessages();
+  function companionName() { return prefs.companionName || t("appName"); }
+  function companionOptionName(opt) { return prefs.lang === "ar" ? opt.ar : opt.en; }
+  function setCompanionName(name) {
+    prefs.companionName = String(name || "").trim().slice(0, 40);
+    savePrefs(); renderCompanion(); renderMessages();
   }
-  function renderPersona() {
-    if (els.personaList) {
-      els.personaList.textContent = "";
-      Object.keys(PERSONAS).forEach(function (id) {
-        var b = document.createElement("button");
-        b.type = "button"; b.className = "persona-item" + (id === prefs.persona ? " is-active" : "");
-        b.setAttribute("role", "radio"); b.setAttribute("aria-checked", id === prefs.persona ? "true" : "false");
-        var img = document.createElement("img"); img.src = "/character.png"; img.alt = ""; img.width = 34; img.height = 36;
-        var meta = document.createElement("span");
-        var strong = document.createElement("strong"); strong.textContent = t(PERSONAS[id].nameKey);
-        var small = document.createElement("small"); small.textContent = t(PERSONAS[id].descKey);
-        meta.append(strong, small); b.append(img, meta);
-        b.addEventListener("click", function () { setPersona(id); closeSidebar(); });
-        els.personaList.appendChild(b);
+  function renderCompanion() {
+    if (els.companionSelect) {
+      els.companionSelect.textContent = "";
+      var def = document.createElement("option"); def.value = ""; def.textContent = t("appName");
+      els.companionSelect.appendChild(def);
+      COMPANION_NAME_OPTIONS.forEach(function (opt) {
+        var o = document.createElement("option"); o.value = companionOptionName(opt);
+        o.textContent = companionOptionName(opt); els.companionSelect.appendChild(o);
       });
+      if (prefs.companionName && ![].some.call(els.companionSelect.options, function(o){return o.value===prefs.companionName;})) {
+        var cur = document.createElement("option"); cur.value = prefs.companionName; cur.textContent = prefs.companionName;
+        els.companionSelect.appendChild(cur);
+      }
+      els.companionSelect.value = prefs.companionName;
     }
-    if (els.personaSelect) {
-      els.personaSelect.textContent = "";
-      Object.keys(PERSONAS).forEach(function (id) {
-        var o = document.createElement("option"); o.value = id; o.textContent = t(PERSONAS[id].nameKey);
-        els.personaSelect.appendChild(o);
+    /* Brand stays فطين always; companion name lives in chat/topbar/thinking. */
+    document.querySelectorAll(".brand-text strong").forEach(function (el) { el.textContent = t("appName"); });
+    renderChatIntro();
+  }
+  function chatIntroNeeded() {
+    var chat = activeChat();
+    return !prefs.chatIntroDone && !(chat && chat.messages.length);
+  }
+  function finishChatIntro(greet) {
+    prefs.chatIntroDone = true; savePrefs(); renderChatIntro(); updateSendState();
+    if (greet) {
+      var chat = activeChat();
+      var hello = (prefs.memoryName ? prefs.memoryName + "، " : "") + t("introGreeting");
+      if (prefs.lang === "en" && prefs.memoryName) hello = prefs.memoryName + ", " + t("introGreeting");
+      chat.messages.push({ role: "assistant", content: hello, status: "done" });
+      chat.updatedAt = Date.now(); saveChats(); renderMessages({ scroll: "bottom" });
+    }
+  }
+  function renderChatIntro() {
+    if (!els.chatIntro) return;
+    var needed = chatIntroNeeded();
+    els.chatIntro.hidden = !needed;
+    if (els.suggestions) els.suggestions.hidden = needed;
+    if (!needed) { els.chatIntro.textContent = ""; return; }
+    els.chatIntro.textContent = "";
+    var img = document.createElement("img"); img.src = "/character.png"; img.alt = ""; img.width = 54; img.height = 57;
+    var h = document.createElement("h3");
+    var desc = document.createElement("p");
+    els.chatIntro.append(img, h, desc);
+    if (prefs.chatIntroStep !== "choose") {
+      h.textContent = t("introAskNameTitle"); desc.textContent = t("introAskName");
+      var row = document.createElement("div"); row.className = "chat-intro-row";
+      var input = document.createElement("input"); input.className = "input"; input.type = "text";
+      input.maxLength = 60; input.autocomplete = "name"; input.placeholder = t("introNamePlaceholder");
+      input.value = prefs.memoryName || ""; input.setAttribute("aria-label", t("introAskName"));
+      var btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-primary";
+      btn.textContent = t("introContinue");
+      var go = function () {
+        prefs.memoryName = input.value.trim().slice(0, 60);
+        prefs.chatIntroStep = "choose"; savePrefs();
+        if (els.memoryName) els.memoryName.value = prefs.memoryName;
+        renderProfile(); renderChatIntro();
+      };
+      btn.addEventListener("click", go);
+      input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
+      row.append(input, btn); els.chatIntro.appendChild(row);
+    } else {
+      h.textContent = t("introChooseTitle"); desc.textContent = t("introChooseDesc");
+      var names = document.createElement("div"); names.className = "chat-intro-names";
+      COMPANION_NAME_OPTIONS.forEach(function (opt) {
+        var b = document.createElement("button"); b.type = "button";
+        b.textContent = companionOptionName(opt);
+        b.addEventListener("click", function () {
+          prefs.companionName = companionOptionName(opt); savePrefs(); renderCompanion();
+          finishChatIntro(true);
+        });
+        names.appendChild(b);
       });
-      els.personaSelect.value = prefs.persona;
+      els.chatIntro.appendChild(names);
     }
-    if (els.personaDesc) els.personaDesc.textContent = t(PERSONAS[prefs.persona].descKey);
-    /* Brand/sidebar name follows companion; app name stays Fateen in title. */
-    document.querySelectorAll(".brand-text strong").forEach(function (el) { el.textContent = personaName(); });
+    var skip = document.createElement("button"); skip.type = "button"; skip.className = "chat-intro-skip";
+    skip.textContent = t("introSkip");
+    skip.addEventListener("click", function () { finishChatIntro(false); });
+    els.chatIntro.appendChild(skip);
   }
   function normMemory(v) { return String(v || "").toLowerCase().replace(/[\u064B-\u065F\u0640]/g, "").replace(/[إأآ]/g, "ا").replace(/\s+/g, " ").trim(); }
   function addMemory(text) {
@@ -514,7 +574,7 @@
     var wasStick = stickToBottom;
     var prevTop = currentView === "chat" ? els.chatScroll.scrollTop : savedChatScrollTop;
     var chat = activeChat();
-    els.chatTitle.textContent = personaName(); els.chatTitle.title = personaName();
+    els.chatTitle.textContent = companionName(); els.chatTitle.title = companionName();
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     if (currentView !== "chat") syncViewChrome();
     els.emptyState.hidden = !!(chat && chat.messages.length);
@@ -558,7 +618,7 @@
     if (msg.role === "assistant" && msg.status === "streaming") {
       var head = document.createElement("div"); head.className = "thinking-head";
       var cimg = document.createElement("img"); cimg.src = "/character.png"; cimg.alt = ""; cimg.width = 30; cimg.height = 32;
-      var cname = document.createElement("strong"); cname.textContent = personaName();
+      var cname = document.createElement("strong"); cname.textContent = companionName();
       var cstatus = document.createElement("span"); cstatus.className = "thinking-status";
       cstatus.textContent = t(msg.content ? "statusWriting" : "statusThinking");
       head.append(cimg, cname, cstatus); wrap.appendChild(head);
@@ -811,7 +871,8 @@
 
   /* ---------------- chat request ---------------- */
   function memoryHint() {
-    var parts = [PERSONAS[prefs.persona].prompt];
+    var parts = ["You are Fateen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done."];
+    if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; use it naturally when introducing yourself, while Fateen remains the product/agent.");
     if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
       prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
     if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) + ".");
@@ -838,7 +899,7 @@
         var chat = activeChat(), last = chat && chat.messages[chat.messages.length - 1];
         var key = last && last.content ? "statusWriting" : (thinkingPhase % 2 ? "statusAnalyzing" : "statusThinking");
         document.querySelectorAll(".thinking-status").forEach(function (el) { el.textContent = t(key); });
-        if (els.liveStatus) els.liveStatus.textContent = personaName() + " " + t(key) + "…";
+        if (els.liveStatus) els.liveStatus.textContent = companionName() + " " + t(key) + "…";
       }, 1600);
     } else { clearInterval(thinkingTimer); thinkingTimer = null; }
     updateSendState();
@@ -850,7 +911,7 @@
     var has = els.composerInput.value.trim().length > 0 || pendingAttachments.length > 0;
     els.stopBtn.hidden = !generating;
     els.sendBtn.hidden = generating;
-    els.sendBtn.disabled = generating || !has;
+    els.sendBtn.disabled = generating || !has || chatIntroNeeded();
     if (els.micBtn) els.micBtn.hidden = generating;
     var ae = document.activeElement;
     if (ae && ae.hidden) {
@@ -1020,7 +1081,7 @@
     chat.updatedAt = Date.now();
     saveChats(); renderMessages({ scroll: "bottom" });
     setGenerating(true);
-    els.liveStatus.textContent = personaName() + " " + t("statusThinking") + "…";
+    els.liveStatus.textContent = companionName() + " " + t("statusThinking") + "…";
     abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
 
     var history = chat.messages
@@ -1353,7 +1414,7 @@
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
     else {
       var chat = activeChat();
-      els.chatTitle.textContent = personaName(); els.chatTitle.title = personaName();
+      els.chatTitle.textContent = companionName(); els.chatTitle.title = companionName();
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     }
     if (els.skipLink) {
@@ -1561,7 +1622,7 @@
   }
   els.memoryName.addEventListener("input", memoryChanged);
   els.memoryStyle.addEventListener("change", memoryChanged);
-  if (els.personaSelect) els.personaSelect.addEventListener("change", function () { setPersona(els.personaSelect.value); });
+  if (els.companionSelect) els.companionSelect.addEventListener("change", function () { setCompanionName(els.companionSelect.value); });
   function addMemoryFromInput() {
     if (els.memoryAddInput && addMemory(els.memoryAddInput.value)) els.memoryAddInput.value = "";
   }
@@ -1597,7 +1658,7 @@
     }
   });
   function submitComposer() {
-    if (generating) return;
+    if (generating || chatIntroNeeded()) return;
     var text = els.composerInput.value;
     var attachments = pendingAttachments;
     if (!text.trim() && !attachments.length) return;
@@ -1639,7 +1700,7 @@
       /* guest id deliberately NOT exported: it is the future account-claim
          key and must never leave this device. */
       prefs: { lang: prefs.lang, theme: prefs.theme, model: prefs.model,
-               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, persona: prefs.persona, memories: prefs.memories },
+               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
           messages: c.messages.filter(function (m) { return m.content; }).map(function (m) {
@@ -1736,14 +1797,14 @@
         if (["concise","detailed","friendly","formal"].indexOf(data.prefs.memoryStyle) !== -1
             && !prefs.memoryStyle)
           prefs.memoryStyle = data.prefs.memoryStyle;
-        if (PERSONAS[data.prefs.persona]) prefs.persona = data.prefs.persona;
+        if (typeof data.prefs.companionName === "string" && !prefs.companionName) prefs.companionName = data.prefs.companionName.slice(0, 40);
         if (Array.isArray(data.prefs.memories)) data.prefs.memories.slice(0, 50).forEach(function (m) {
           if (m && typeof m.text === "string") addMemory(m.text);
         });
         els.memoryName.value = prefs.memoryName;
         els.memoryStyle.value = prefs.memoryStyle;
       }
-      saveChats(); savePrefs(); renderPersona(); renderMemories(); renderMessages(); renderProfile();
+      saveChats(); savePrefs(); renderCompanion(); renderMemories(); renderMessages(); renderProfile();
       dataNote(t("importDone"));
     }, function () { dataNote(t("importFailed")); });
   }
@@ -1973,6 +2034,7 @@
     document.documentElement.classList.remove("ftue-pending");
     var appEl = $("app"); if (appEl) appEl.inert = false;
     setView("chat");
+    renderCompanion(); renderMessages({ scroll: "bottom" });
     scrollToBottom();
   }
   function bindFtue() {

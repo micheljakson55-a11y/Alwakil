@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v25/);
+  assert.match(read("sw.js"), /alwakil-shell-v26/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v25/);
+  assert.match(read("sw.js"), /alwakil-shell-v26/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -452,7 +452,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v25/);
+  assert.match(sw, /alwakil-shell-v26/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -466,19 +466,19 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   assert.match(headers, /\/manifest\.webmanifest\n {2}Cache-Control: no-cache/);
 });
 
-test("one main chat only + companions + memory + thinking + composer 85%", () => {
+test("one main chat only + companion name onboarding + memory + thinking + composer 80%", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
   const sidebar = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('class="scrim"'));
   const order = ['id="brandHome"', 'data-i18n="sidebarTabs"', 'data-i18n="mainChat"',
     'data-i18n="sidebarMore"', 'data-i18n="library"', 'data-i18n="connectors"',
-    'data-i18n="personaTitle"', 'id="personaList"'];
+] ;
   for (let i = 1; i < order.length; i++)
     assert.ok(sidebar.indexOf(order[i - 1]) < sidebar.indexOf(order[i]), `sidebar order ${order[i]}`);
   for (const v of ["chat", "ideas", "goals"])
     assert.ok(sidebar.includes(`data-view-target="${v}"`), `sidebar tab ${v}`);
   for (const panel of ["explorePanel", "settingsPanel", "subscriptionPanel", "profilePanel"])
     assert.ok(sidebar.includes(`data-open-panel="${panel}"`), `opener ${panel}`);
-  for (const id of ["sidebarAvatar", "sidebarProfileName", "themeToggle", "langToggle", "usageMini", "personaList"])
+  for (const id of ["sidebarAvatar", "sidebarProfileName", "themeToggle", "langToggle", "usageMini"])
     assert.ok(sidebar.includes(`id="${id}"`), `kept ${id}`);
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
   /* no new-chat / history creation anywhere */
@@ -491,11 +491,20 @@ test("one main chat only + companions + memory + thinking + composer 85%", () =>
   assert.match(app, /a\.createdAt - b\.createdAt/);
   assert.match(app, /saveJSON\(CHATS_KEY, chats\); \/\* persist one-main-chat migration/);
   assert.match(app, /chats = \[\{ id: MAIN_CHAT_ID/);
-  /* companions: fateen default + named personas, prompt-only */
-  for (const id of ["fateen", "rafiq", "hakim", "marah"]) assert.ok(app.includes(id + ": {"), `persona ${id}`);
-  assert.match(app, /if \(!PERSONAS\[prefs\.persona\]\) prefs\.persona = "fateen"/);
-  assert.match(app, /PERSONAS\[prefs\.persona\]\.prompt/);
-  assert.ok(html.includes('id="personaSelect"') && html.includes('id="personaDesc"'));
+  /* personalities deleted: only فطين brand + chosen companion name */
+  for (const gone of ["personaList","personaSelect","personaRafiq","personaHakim","personaMarah","حكيم","مَرَح"])
+    assert.ok(!app.includes(gone) && !html.includes(gone) && !i18n.includes(gone), `personality gone ${gone}`);
+  assert.match(app, /COMPANION_NAME_OPTIONS/);
+  for (const n of ["مارس","لاري","جالي"]) assert.ok(app.includes(n), `companion option ${n}`);
+  assert.match(app, /introAskName/); assert.ok(i18n.includes("إيش تحب نناديك؟"));
+  assert.match(app, /chatIntroNeeded/);
+  assert.match(app, /prefs\.onboardingDone \|\| chats\[0\]\.messages\.length/);
+  assert.ok(html.includes('id="chatIntro"') && html.includes('id="companionSelect"'));
+  assert.match(app, /prefs\.companionName/);
+  /* real-agent foundation honest */
+  const tools = read("functions/_tools/search.js");
+  assert.match(tools, /isConfigured: \(\) => false/); assert.match(read("functions/_tools/approval.js"), /needs_approval/);
+  assert.ok(read("functions/api/chat.js").includes("agentCapabilityNote"));
   /* memory: extraction, transparent edit/delete/add, injected context */
   assert.match(app, /function extractMemories/);
   assert.match(app, /extractMemories\(text\)/);
@@ -507,11 +516,11 @@ test("one main chat only + companions + memory + thinking + composer 85%", () =>
   assert.match(app, /statusThinking.*statusAnalyzing|statusAnalyzing.*statusThinking/s);
   assert.match(app, /statusWriting/);
   assert.match(css, /\.thinking-head img\{/);
-  /* composer shrunk 15% horizontally, centered */
-  assert.match(css, /\.composer-inner\{width:85%;max-width:calc\(var\(--content-w\)\*\.85\);margin:0 auto\}/);
+  /* composer shrunk another 5% to 80%, centered */
+  assert.match(css, /\.composer-inner\{width:80%;max-width:calc\(var\(--content-w\)\*\.80\);margin:0 auto\}/);
   assert.match(css, /\.sidebar-bottombar\{display:grid;grid-template-columns:48px minmax\(0,1fr\)/);
-  for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "personaTitle",
-    "personaRafiq", "personaHakim", "personaMarah", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
+  for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
+    "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v25/);
+  assert.match(read("sw.js"), /alwakil-shell-v26/);
 });

@@ -308,7 +308,7 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
 /* ---------- Composer ---------- */
 .composer-wrap{flex:none;padding:6px 14px 10px;
   background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 82%,transparent) 34%)}
-.composer-inner{width:85%;max-width:calc(var(--content-w)*.85);margin:0 auto}
+.composer-inner{width:80%;max-width:calc(var(--content-w)*.80);margin:0 auto}
 .composer{display:flex;align-items:center;gap:5px;
   background:var(--composer-bg);
   border:1px solid var(--composer-border);border-radius:999px;padding:5px 6px;
@@ -764,15 +764,7 @@ html.ftue-pending .app{visibility:hidden}
 html.ftue-pending #ftue{display:block!important}
 body.ftue-open .skip-link{display:none}
 
-/* One main chat: companions, memory, thinking status */
-.persona-list{display:flex;flex-direction:column;gap:6px;padding-inline:6px}
-.persona-item{display:flex;align-items:center;gap:10px;width:100%;text-align:start;background:none;border:1px solid transparent;border-radius:16px;padding:8px 10px;color:var(--text);cursor:pointer}
-.persona-item:hover{background:var(--surface-2)}
-.persona-item.is-active{background:var(--surface-2);border-color:var(--border-strong)}
-.persona-item img{width:34px;height:36px;object-fit:contain;flex:none}
-.persona-item span{display:flex;flex-direction:column;min-width:0}
-.persona-item strong{font-size:15.5px}
-.persona-item small{color:var(--muted);font-size:12.5px;line-height:1.45}
+/* One main chat: companion name, memory, thinking status */
 .sidebar-memory-btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;border:0;border-radius:999px;background:var(--surface-2);color:var(--text);font:inherit;font-size:14px;cursor:pointer;padding:0 14px}
 .sidebar-memory-btn svg{width:19px;height:19px;flex:none}
 .memory-list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
@@ -787,3 +779,13 @@ body.ftue-open .skip-link{display:none}
 .thinking-status{color:var(--muted);font-size:14.5px;animation:thinking-pulse 1.6s ease-in-out infinite}
 @keyframes thinking-pulse{0%,100%{opacity:.55}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.thinking-head img,.thinking-status{animation:none}}
+
+.chat-intro{max-width:520px;margin:18px auto 4px;padding:20px;border:1px solid var(--border);border-radius:24px;background:var(--surface-2);text-align:start}
+.chat-intro img{width:54px;height:57px;object-fit:contain;display:block;margin-bottom:8px;animation:character-sway 3.2s ease-in-out infinite;transform-origin:50% 96%}
+.chat-intro h3{margin:0 0 6px;font-size:21px}.chat-intro p{margin:0 0 14px;color:var(--muted);line-height:1.7}
+.chat-intro-row{display:flex;gap:8px}.chat-intro-row .input{flex:1;min-width:0}
+.chat-intro-names{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.chat-intro-names button{min-height:52px;border-radius:16px;border:1px solid var(--border-strong);background:var(--surface);color:var(--text);font:inherit;font-size:17px;cursor:pointer}
+.chat-intro-names button:hover{background:var(--surface-3,var(--surface-2))}
+.chat-intro-skip{margin-top:10px;background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:8px 2px}
+@media (prefers-reduced-motion:reduce){.chat-intro img{animation:none}}

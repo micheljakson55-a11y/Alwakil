@@ -468,3 +468,8 @@ add a server-side registry mirroring the provider pattern — e.g.
 - The system prompt's "honest limits" section must be updated in the
   same change that enables a tool, so Fateen never claims abilities
   it does not have — or denies ones it does.
+
+
+## Companion name + agent foundation
+
+Only فطين is the brand/agent. A new user is asked inside the one main chat what to call them, then chooses a companion name from `COMPANION_NAME_OPTIONS` in `app.js` (placeholder مارس/لاري/جالي — owner replaces there only). Stored locally, changeable in Settings, returning users skip. Real-agent tools foundation: `functions/_tools/ (registry, approval gate, honest disabled search)` registry with honest `available:false` tools and approval gate; no search/execute/order is claimed until actually wired server-side.

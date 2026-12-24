@@ -3,10 +3,10 @@
   "name": "alwakil",
   "private": true,
   "scripts": {
-    "check": "node --check functions/api/chat.js && node --check functions/_providers/index.js && node --check functions/_providers/router.js && node --check functions/_providers/shared.js && node --check functions/_providers/gemini.js && node --check functions/_providers/openai-compat.js && node --check functions/_providers/groq.js && node --check functions/_providers/openrouter.js && node --check functions/_providers/claude.js && node --check functions/_providers/openai.js && node --check tests/router.test.mjs && node --check app.js && node --check i18n.js && node --check sw.js && node --check tests/foundation.test.mjs && node --check theme-init.js",
+    "check": "node --check functions/api/chat.js && node --check functions/_tools/index.js && node --check functions/_tools/approval.js && node --check functions/_tools/search.js && node --check tests/tools.test.mjs && node --check functions/_providers/index.js && node --check functions/_providers/router.js && node --check functions/_providers/shared.js && node --check functions/_providers/gemini.js && node --check functions/_providers/openai-compat.js && node --check functions/_providers/groq.js && node --check functions/_providers/openrouter.js && node --check functions/_providers/claude.js && node --check functions/_providers/openai.js && node --check tests/router.test.mjs && node --check app.js && node --check i18n.js && node --check sw.js && node --check tests/foundation.test.mjs && node --check theme-init.js",
     "deploy": "npx wrangler pages deploy .",
     "dev": "npx wrangler pages dev .",
-    "test": "node --test tests/router.test.mjs tests/foundation.test.mjs"
+    "test": "node --test tests/router.test.mjs tests/foundation.test.mjs tests/tools.test.mjs"
   },
   "type": "module"
 }

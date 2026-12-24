@@ -244,8 +244,6 @@
         </button>
       </nav>
 
-      <h2 class="sidebar-section" data-i18n="personaTitle">الشخصية</h2>
-      <div class="persona-list" id="personaList" role="radiogroup" data-i18n-aria="personaTitle" aria-label="الشخصية"></div>
     </div>
 
     <div class="sidebar-foot">
@@ -284,6 +282,7 @@
         <div class="empty-state" id="emptyState">
           <h2 data-i18n="emptyTitle">كيف أقدر أساعدك اليوم؟</h2>
           <p data-i18n="emptyDesc">اسأل، اكتب، برمج، أو أرفق صورة أو ملفاً لتحليله.</p>
+          <div class="chat-intro" id="chatIntro" hidden></div>
           <div class="suggestions" id="suggestions"></div>
         </div>
         <div class="messages" id="messages" aria-live="off"></div>
@@ -421,9 +420,9 @@
       </select>
     </div>
     <div class="field">
-      <label for="personaSelect" data-i18n="personaTitle">الشخصية</label>
-      <select id="personaSelect" class="input"></select>
-      <p class="panel-desc" id="personaDesc"></p>
+      <label for="companionSelect" data-i18n="companionNameTitle">اسم رفيقك</label>
+      <select id="companionSelect" class="input"></select>
+      <p class="panel-desc" data-i18n="companionNameDesc">فطين هو وكيلك؛ هذا الاسم الذي يناديك به رفيقك داخل المحادثة.</p>
     </div>
     <h3 class="panel-sub" data-i18n="memoriesTitle">ما يتذكره فطين عنك</h3>
     <p class="panel-desc" data-i18n="memoriesDesc">تُستخرج تلقائياً مما تكتبه، وتُحفظ على هذا الجهاز فقط. عدّلها أو احذفها متى شئت.</p>
