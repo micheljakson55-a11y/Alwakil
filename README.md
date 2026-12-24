@@ -1,4 +1,6 @@
-# Alwakil (الوكيل)
+# Fateen (فطين)
+
+> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit shows the FTUE (welcome → discover → guest/auth → optional personalization); Google/email sign-in stays disabled until Supabase Auth is configured — no fake auth.
 
 Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
@@ -180,7 +182,7 @@ Other statuses: `400` invalid request, `403` cross-origin,
 (ours, with `Retry-After`) or provider quota, `502`/`503`/`504`
 provider unreachable / not configured / timeout.
 
-The system prompt makes Alwakil Arabic-first: it replies in the user's
+The system prompt makes Fateen Arabic-first: it replies in the user's
 language (matching Arabic dialect where reasonable), is helpful and
 concise, and is honest about limits (no browsing, no actions, no
 knowledge beyond the conversation + provided memory).
@@ -446,7 +448,7 @@ Integration rules when this is wired up:
 
 ### Future: tools registry
 
-When Alwakil gains tools (web search, file generation, integrations),
+When Fateen gains tools (web search, file generation, integrations),
 add a server-side registry mirroring the provider pattern — e.g.
 `functions/_tools/index.js` exporting tool definitions
 `{ name, description, inputSchema, handler, requiresConfirmation }`:
@@ -461,5 +463,5 @@ add a server-side registry mirroring the provider pattern — e.g.
 - Every tool execution is written to an audit log (who, what tool,
   arguments hash, result status) and counted in `usage`.
 - The system prompt's "honest limits" section must be updated in the
-  same change that enables a tool, so Alwakil never claims abilities
+  same change that enables a tool, so Fateen never claims abilities
   it does not have — or denies ones it does.

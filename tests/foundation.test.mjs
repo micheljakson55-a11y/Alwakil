@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v11/);
+  assert.match(read("sw.js"), /alwakil-shell-v12/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -267,8 +267,8 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   for (const k of ["dictate", "dictateStop", "dictateUnsupported", "dictateDenied", "dictateError", "dictateListening"]) {
     assert.equal((i18n.match(new RegExp(k + ":", "g")) || []).length, 2, `i18n ${k} ar+en`);
   }
-  assert.match(i18n, /composerPlaceholder: "اسأل الوكيل"/);
-  assert.match(i18n, /composerPlaceholder: "Ask Alwakil"/);
+  assert.match(i18n, /composerPlaceholder: "اسأل فطين"/);
+  assert.match(i18n, /composerPlaceholder: "Ask Fateen"/);
 });
 
 test("all id references resolve", () => {
@@ -335,4 +335,18 @@ test("scroll pin/preserve + keyboard never reopens after reply", () => {
   assert.match(app, /keyboardModality \|\| finePointer\(\)/);
   assert.match(app, /ae\.blur\(\)/);
   assert.ok(!/chatWasNearBottom/.test(app), "stale near-bottom state removed");
+});
+
+test("FATEEN brand + FTUE honest auth", () => {
+  const html = read("index.html"), i18n = read("i18n.js"), app = read("app.js");
+  assert.match(html, /فطين/); assert.match(html, /FATEEN/);
+  assert.doesNotMatch(html, /الوكيل(?! الذكي)/);
+  assert.match(html, /data-ftue-screen="welcome"/);
+  assert.match(html, /data-ftue-screen="discover"/);
+  assert.match(html, /data-ftue-screen="auth"/);
+  assert.match(html, /data-ftue-screen="personal"/);
+  assert.match(i18n, /ذكاء يفهمك، ويساعدك على إنجاز المزيد/);
+  assert.match(i18n, /اسأل فطين/);
+  assert.match(app, /onboardingDone/);
+  assert.match(app, /alwakil_prefs_v1/);
 });

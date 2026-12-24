@@ -4,7 +4,7 @@
     "productivity",
     "utilities"
   ],
-  "description": "مساعدك الذكي بالعربية أولاً. ALWAKIL, an Arabic-first AI assistant.",
+  "description": "مساعدك الذكي بالعربية أولاً. FATEEN, an Arabic-first AI assistant.",
   "dir": "rtl",
   "display": "standalone",
   "icons": [
@@ -29,12 +29,12 @@
   ],
   "id": "/",
   "lang": "ar",
-  "name": "الوكيل — ALWAKIL",
+  "name": "فطين — FATEEN",
   "scope": "/",
-  "short_name": "الوكيل",
+  "short_name": "فطين",
   "shortcuts": [
     {
-      "description": "ابدأ محادثة جديدة مع الوكيل",
+      "description": "ابدأ محادثة جديدة مع فطين",
       "icons": [
         {
           "sizes": "192x192",

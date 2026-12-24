@@ -1,10 +1,10 @@
-/* ALWAKIL service worker — offline app shell only.
+/* FATEEN service worker — offline app shell only.
    NEVER caches /api/* (chat responses are private + live) or non-GET.
    Strategy: navigations network-first (fresh HTML, cache fallback offline);
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v11";
+var VERSION = "alwakil-shell-v12";
 var SHELL = [
   "/",
   "/index.html",

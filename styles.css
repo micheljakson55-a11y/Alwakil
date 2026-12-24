@@ -1,4 +1,4 @@
-/* ALWAKIL — premium modern agent UI. Arabic-first RTL, dark/light, mobile-first.
+/* FATEEN (فطين) — premium modern agent UI. Arabic-first RTL, dark/light, mobile-first.
    Logical properties throughout so RTL/LTR mirror automatically.
    Type: Inter (Latin/digits) + IBM Plex Sans Arabic (Arabic glyphs),
    loaded from Google Fonts with a refined system fallback stack. */
@@ -567,3 +567,29 @@ html[dir="rtl"] #navChatBtn svg{transform:scaleX(-1)} /* mirror chat tail in Ara
 .chat-title{text-align:center;color:var(--muted)}
 
 html[lang="en"] .empty-state h2,html[lang="en"] .placeholder-inner h2{font-family:var(--font);font-weight:500;letter-spacing:-.02em}
+
+/* ---- FATEEN first-time experience ---- */
+.ftue{position:fixed;inset:0;z-index:120;background:var(--bg);color:var(--text);overflow-y:auto}
+.ftue[hidden]{display:none!important}
+body.ftue-open .app{visibility:hidden}
+.ftue-inner{max-width:560px;margin:0 auto;padding:20px 22px calc(28px + env(safe-area-inset-bottom));min-height:100%;display:flex;flex-direction:column}
+.ftue-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.ftue-brand{display:flex;align-items:center;gap:10px;font-size:19px}
+.ftue-screen{display:flex;flex-direction:column;flex:1;justify-content:center;padding-block:28px;animation:ftueIn .35s ease}
+.ftue-screen[hidden]{display:none!important}
+@keyframes ftueIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.ftue-screen{animation:none}}
+.ftue-mark{width:72px;height:72px;border-radius:22px;display:grid;place-items:center;font-size:40px;font-weight:600;background:var(--surface-2);border:1px solid var(--border);margin-bottom:26px}
+.ftue-title{font-family:var(--font-display);font-size:clamp(30px,7vw,42px);line-height:1.35;font-weight:600;margin:0 0 16px}
+html[lang="en"] .ftue-title{font-family:var(--font);letter-spacing:-.02em;line-height:1.2}
+.ftue-title-sm{font-size:clamp(26px,6vw,34px)}
+.ftue-desc{color:var(--muted);font-size:18px;line-height:1.8;margin:0 0 30px}
+.ftue-cta{width:100%;min-height:54px;border-radius:16px;font-size:17px;margin-top:10px}
+.ftue-cta:disabled{opacity:.45;cursor:not-allowed}
+.ftue-feature{border:1px solid var(--border);border-radius:18px;padding:18px;margin-bottom:12px;background:var(--surface)}
+.ftue-feature h2{margin:10px 0 6px;font-size:20px}
+.ftue-feature p{margin:0;color:var(--muted);line-height:1.75;font-size:16px}
+.ftue-note{color:var(--faint);font-size:14px;line-height:1.75;margin:16px 0 0}
+.ftue-legal{display:flex;gap:10px;align-items:center;justify-content:center;margin-top:22px;color:var(--faint)}
+.ftue-link{background:none;border:0;color:var(--muted);font:inherit;cursor:pointer;padding:10px;min-height:44px;text-decoration:underline;text-underline-offset:4px}
+.ftue .field{margin-bottom:16px}

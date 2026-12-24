@@ -1,4 +1,4 @@
-/* ALWAKIL frontend — vanilla JS, no build step, no API keys in the browser.
+/* FATEEN frontend — vanilla JS, no build step, no API keys in the browser.
    Backend contract: POST /api/chat {messages, model, attachments, memory}
    Response: SSE (data: {"text":"<delta>"} … data: [DONE], or {"error":…})
              or JSON fallback {text} / {error}. */
@@ -25,7 +25,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -78,6 +78,7 @@
   }
   if (ALLOWED_MODELS.indexOf(prefs.model) === -1) prefs.model = ALLOWED_MODELS[0];
   prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
+  prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
 
   /* Guest identity: stable anonymous id on this device only. It is NOT an
@@ -198,7 +199,7 @@
   function applyI18n() {
     document.documentElement.lang = prefs.lang;
     document.documentElement.dir = prefs.lang === "ar" ? "rtl" : "ltr";
-    document.title = prefs.lang === "ar" ? "الوكيل | ALWAKIL" : "ALWAKIL | الوكيل";
+    document.title = prefs.lang === "ar" ? "فطين | FATEEN" : "FATEEN | فطين";
     document.querySelectorAll("[data-i18n]").forEach(function (el) {
       if (el.id === "chatTitle") return; // dynamic
       el.textContent = t(el.getAttribute("data-i18n"));
@@ -1530,7 +1531,7 @@
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url;
-    a.download = "alwakil-export-" + todayKey() + ".json";
+    a.download = "fateen-export-" + todayKey() + ".json";
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
     dataNote(t("exportDone"));
@@ -1740,6 +1741,73 @@
     }
   } catch (e) { /* URL parsing unavailable */ }
 
+
+  /* ---------------- FATEEN first-time experience ----------------
+     Welcome -> Discover -> Auth (guest works; Google/email honestly
+     disabled until Supabase Auth is configured) -> optional
+     personalization -> workspace. Returning users with the flag (or
+     existing chats from before FTUE existed) go straight to workspace.
+     Internal storage keys keep their alwakil_* names to preserve data. */
+  function ftueScreen(name) {
+    document.querySelectorAll("[data-ftue-screen]").forEach(function (el) {
+      el.hidden = el.getAttribute("data-ftue-screen") !== name;
+    });
+    var first = document.querySelector('[data-ftue-screen="' + name + '"] button:not(:disabled), [data-ftue-screen="' + name + '"] input');
+    if (first && finePointer()) first.focus();
+  }
+  function showFtue(screen) {
+    if (!els.ftue) return;
+    els.ftue.hidden = false;
+    document.body.classList.add("ftue-open");
+    if (els.ftueName) els.ftueName.value = prefs.memoryName || "";
+    if (els.ftueLang) els.ftueLang.value = prefs.lang;
+    if (els.ftueStyle) els.ftueStyle.value = prefs.memoryStyle || "";
+    ftueScreen(screen || "welcome");
+  }
+  function finishFtue() {
+    prefs.onboardingDone = true;
+    savePrefs();
+    if (els.ftue) els.ftue.hidden = true;
+    document.body.classList.remove("ftue-open");
+    setView("chat");
+    scrollToBottom();
+  }
+  function bindFtue() {
+    if (!els.ftue) return;
+    var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
+    on("ftueStartBtn", function () { ftueScreen("auth"); });
+    on("ftueDiscoverBtn", function () { ftueScreen("discover"); });
+    on("ftueDiscoverContinue", function () { ftueScreen("auth"); });
+    on("ftueGuestBtn", function () { ftueScreen("personal"); });
+    on("ftueSkipBtn", finishFtue);
+    on("ftueFinishBtn", function () {
+      if (els.ftueName) prefs.memoryName = els.ftueName.value.trim().slice(0, 60);
+      if (els.ftueStyle) prefs.memoryStyle = els.ftueStyle.value;
+      els.memoryName.value = prefs.memoryName;
+      els.memoryStyle.value = prefs.memoryStyle;
+      savePrefs(); renderProfile();
+      finishFtue();
+    });
+    on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
+    on("ftuePrivacyBtn", function () {
+      els.ftueLegalText.hidden = false; els.ftueLegalText.textContent = t("ftuePrivacyText");
+    });
+    on("ftueTermsBtn", function () {
+      els.ftueLegalText.hidden = false; els.ftueLegalText.textContent = t("ftueTermsText");
+    });
+    document.querySelectorAll("[data-ftue-back]").forEach(function (btn) {
+      btn.addEventListener("click", function () { ftueScreen(btn.getAttribute("data-ftue-back")); });
+    });
+    if (els.ftueLang) els.ftueLang.addEventListener("change", function () { setLang(els.ftueLang.value); });
+    if (els.logoutGuestBtn) els.logoutGuestBtn.addEventListener("click", function () {
+      prefs.onboardingDone = false;
+      savePrefs();
+      closePanels(true);
+      closeSidebar();
+      showFtue("auth");
+    });
+  }
+
   /* ---------------- init ---------------- */
   els.memoryName.value = prefs.memoryName;
   els.memoryStyle.value = prefs.memoryStyle;
@@ -1767,6 +1835,9 @@
         currentView === "chat" && activeChat()) scrollToBottom();
     hiddenAt = 0;
   });
+  bindFtue();
+  if (!prefs.onboardingDone && !chats.length) showFtue("welcome");
+  else if (!prefs.onboardingDone) { prefs.onboardingDone = true; savePrefs(); }
   renderOnline();
   renderInstall();
   registerServiceWorker();

@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="description" content="الوكيل — مساعدك الذكي بالعربية أولاً: محادثة، كتابة، برمجة، وتحليل صور وملفات. ALWAKIL, an Arabic-first AI assistant for chat, writing, coding and file analysis.">
+<meta name="description" content="فطين — مساعدك الذكي بالعربية أولاً: محادثة، كتابة، برمجة، وتحليل صور وملفات. FATEEN, an Arabic-first AI assistant for chat, writing, coding and file analysis.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="الوكيل">
-<meta name="application-name" content="الوكيل">
+<meta name="apple-mobile-web-app-title" content="فطين">
+<meta name="application-name" content="فطين">
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="https://alwakil.pages.dev/">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -20,8 +20,8 @@
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <!-- Open Graph / social -->
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="الوكيل | ALWAKIL">
-<meta property="og:title" content="الوكيل — مساعدك الذكي بالعربية أولاً">
+<meta property="og:site_name" content="فطين | FATEEN">
+<meta property="og:title" content="فطين — مساعدك الذكي بالعربية أولاً">
 <meta property="og:description" content="محادثة وكتابة وبرمجة وتحليل صور وملفات، بالعربية أولاً. Arabic-first AI assistant.">
 <meta property="og:url" content="https://alwakil.pages.dev/">
 <meta property="og:image" content="https://alwakil.pages.dev/og-image.png">
@@ -30,13 +30,13 @@
 <meta property="og:locale" content="ar_SA">
 <meta property="og:locale:alternate" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="الوكيل — مساعدك الذكي بالعربية أولاً">
+<meta name="twitter:title" content="فطين — مساعدك الذكي بالعربية أولاً">
 <meta name="twitter:description" content="Arabic-first AI assistant: chat, writing, coding, image &amp; file analysis.">
 <meta name="twitter:image" content="https://alwakil.pages.dev/og-image.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"WebApplication","name":"الوكيل","alternateName":"ALWAKIL","url":"https://alwakil.pages.dev/","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":["ar","en"],"offers":{"@type":"Offer","price":"0","priceCurrency":"SAR"}}
+{"@context":"https://schema.org","@type":"WebApplication","name":"فطين","alternateName":"FATEEN","url":"https://alwakil.pages.dev/","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":["ar","en"],"offers":{"@type":"Offer","price":"0","priceCurrency":"SAR"}}
 </script>
-<title>الوكيل | ALWAKIL — مساعدك الذكي بالعربية أولاً</title>
+<title>فطين | FATEEN — مساعدك الذكي بالعربية أولاً</title>
 <script src="/theme-init.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -50,7 +50,7 @@
   <span data-i18n="offline">أنت غير متصل بالإنترنت. المحادثات محفوظة على جهازك، والإرسال يعود عند رجوع الاتصال.</span>
 </div>
 <div class="app-banner" id="updateBanner" role="status" hidden>
-  <span data-i18n="updateAvailable">يتوفر تحديث جديد للوكيل.</span>
+  <span data-i18n="updateAvailable">يتوفر تحديث جديد لفطين.</span>
   <button type="button" class="btn btn-primary btn-small" id="updateBtn" data-i18n="updateNow">حدّث الآن</button>
   <button type="button" class="btn btn-ghost btn-small" id="updateDismiss" data-i18n="dismiss">لاحقاً</button>
 </div>
@@ -59,16 +59,73 @@
   <button type="button" class="btn btn-ghost btn-small" id="errorReload" data-i18n="reloadApp">إعادة تحميل</button>
   <button type="button" class="btn btn-ghost btn-small" id="errorDismiss" data-i18n="dismiss">لاحقاً</button>
 </div>
-<noscript><div class="app-banner banner-error" role="alert">الوكيل يحتاج تفعيل JavaScript ليعمل. ALWAKIL needs JavaScript enabled.</div></noscript>
+<noscript><div class="app-banner banner-error" role="alert">فطين يحتاج تفعيل JavaScript ليعمل. FATEEN needs JavaScript enabled.</div></noscript>
+
+<div class="ftue" id="ftue" hidden>
+  <div class="ftue-inner">
+    <div class="ftue-top">
+      <span class="ftue-brand"><span class="brand-mark" aria-hidden="true">ف</span><strong data-i18n="appName">فطين</strong></span>
+      <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
+    </div>
+    <section class="ftue-screen" data-ftue-screen="welcome">
+      <div class="ftue-mark" aria-hidden="true">ف</div>
+      <h1 class="ftue-title" data-i18n="ftueWelcomeTitle">ذكاء يفهمك، ويساعدك على إنجاز المزيد.</h1>
+      <p class="ftue-desc" data-i18n="ftueWelcomeDesc">فطين مساعدك الذكي للتفكير، والتعلم، والإبداع، وتحويل أفكارك إلى إنجازات.</p>
+      <button type="button" class="btn btn-primary ftue-cta" id="ftueStartBtn" data-i18n="ftueStart">ابدأ الآن</button>
+      <button type="button" class="btn btn-ghost ftue-cta" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين</button>
+    </section>
+    <section class="ftue-screen" data-ftue-screen="discover" hidden>
+      <h1 class="ftue-title ftue-title-sm" data-i18n="ftueDiscoverTitle">اكتشف فطين</h1>
+      <article class="ftue-feature"><span class="badge badge-available" data-i18n="available">متاح</span><h2 data-i18n="ftueThinkTitle">فكّر وافهم</h2><p data-i18n="ftueThinkDesc"></p></article>
+      <article class="ftue-feature"><span class="badge badge-available" data-i18n="available">متاح</span><h2 data-i18n="ftueCreateTitle">أنشئ وابنِ</h2><p data-i18n="ftueCreateDesc"></p></article>
+      <article class="ftue-feature"><span class="badge badge-soon" data-i18n="soon">قريباً</span><h2 data-i18n="ftuePlanTitle">خطّط ونفّذ</h2><p data-i18n="ftuePlanDesc"></p></article>
+      <button type="button" class="btn btn-primary ftue-cta" id="ftueDiscoverContinue" data-i18n="ftueContinue">متابعة</button>
+      <button type="button" class="btn btn-ghost ftue-cta" data-ftue-back="welcome" data-i18n="ftueBack">رجوع</button>
+    </section>
+    <section class="ftue-screen" data-ftue-screen="auth" hidden>
+      <h1 class="ftue-title ftue-title-sm" data-i18n="ftueAuthTitle">كيف تريد المتابعة؟</h1>
+      <p class="ftue-desc" data-i18n="ftueAuthDesc"></p>
+      <button type="button" class="btn btn-primary ftue-cta" id="ftueGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
+      <button type="button" class="btn btn-ghost ftue-cta" disabled data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</button>
+      <button type="button" class="btn btn-ghost ftue-cta" disabled data-i18n="ftueEmail">المتابعة بالبريد الإلكتروني — قريباً</button>
+      <p class="ftue-note" data-i18n="ftueAuthSoon"></p>
+      <div class="ftue-legal">
+        <button type="button" class="ftue-link" id="ftuePrivacyBtn" data-i18n="ftuePrivacy">الخصوصية</button>
+        <span aria-hidden="true">·</span>
+        <button type="button" class="ftue-link" id="ftueTermsBtn" data-i18n="ftueTerms">الشروط</button>
+      </div>
+      <p class="ftue-note" id="ftueLegalText" hidden></p>
+      <button type="button" class="btn btn-ghost ftue-cta" data-ftue-back="welcome" data-i18n="ftueBack">رجوع</button>
+    </section>
+    <section class="ftue-screen" data-ftue-screen="personal" hidden>
+      <h1 class="ftue-title ftue-title-sm" data-i18n="ftuePersonalTitle">خصّص تجربتك</h1>
+      <p class="ftue-desc" data-i18n="ftuePersonalDesc"></p>
+      <div class="field"><label for="ftueName" data-i18n="ftueName">الاسم الذي نناديك به</label>
+      <input id="ftueName" class="input" type="text" maxlength="60" autocomplete="name" dir="auto"></div>
+      <div class="field"><label for="ftueLang" data-i18n="language">اللغة</label>
+      <select id="ftueLang" class="input"><option value="ar">العربية</option><option value="en">English</option></select></div>
+      <div class="field"><label for="ftueStyle" data-i18n="memoryStyle">أسلوب الرد المفضل</label>
+      <select id="ftueStyle" class="input">
+        <option value="" data-i18n="styleDefault">افتراضي</option>
+        <option value="concise" data-i18n="styleConcise">مختصر ومباشر</option>
+        <option value="detailed" data-i18n="styleDetailed">مفصّل مع أمثلة</option>
+        <option value="friendly" data-i18n="styleFriendly">ودود وبسيط</option>
+        <option value="formal" data-i18n="styleFormal">رسمي واحترافي</option>
+      </select></div>
+      <button type="button" class="btn btn-primary ftue-cta" id="ftueFinishBtn" data-i18n="ftueFinish">ابدأ المحادثة</button>
+      <button type="button" class="btn btn-ghost ftue-cta" id="ftueSkipBtn" data-i18n="ftueSkip">تخطي</button>
+    </section>
+  </div>
+</div>
 
 <div class="app" id="app">
   <!-- Sidebar -->
-  <aside class="sidebar" id="sidebar" aria-label="ALWAKIL">
+  <aside class="sidebar" id="sidebar" aria-label="FATEEN">
     <div class="sidebar-head">
-      <a class="brand" href="#" id="brandHome" aria-label="ALWAKIL">
-        <span class="brand-mark" aria-hidden="true">و</span>
+      <a class="brand" href="#" id="brandHome" aria-label="FATEEN">
+        <span class="brand-mark" aria-hidden="true">ف</span>
         <span class="brand-text">
-          <strong data-i18n="appName">الوكيل</strong>
+          <strong data-i18n="appName">فطين</strong>
           <small data-i18n="tagline">مساعدك الذكي بالعربية أولاً</small>
         </span>
       </a>
@@ -83,7 +140,7 @@
       <kbd class="shortcut-hint" aria-hidden="true">Ctrl K</kbd>
     </button>
 
-    <nav class="sidebar-nav" aria-label="ALWAKIL">
+    <nav class="sidebar-nav" aria-label="FATEEN">
       <button type="button" class="nav-item" data-open-panel="explorePanel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
         <span data-i18n="explore">استكشف الأدوات</span>
@@ -130,14 +187,14 @@
       <button type="button" class="icon-btn menu-btn" id="menuBtn" data-i18n-aria="openMenu" aria-label="فتح القائمة" aria-controls="sidebar" aria-expanded="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
       </button>
-      <h1 class="chat-title" id="chatTitle" data-i18n="appName">الوكيل</h1>
+      <h1 class="chat-title" id="chatTitle" data-i18n="appName">فطين</h1>
       <button type="button" class="icon-btn" id="topNewChatBtn" data-i18n-aria="newChat" data-i18n-title="newChat" aria-label="محادثة جديدة" title="محادثة جديدة"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
     </header>
 
     <section class="chat-scroll" id="chatScroll" data-view-panel="chat">
       <div class="chat-inner">
         <div class="empty-state" id="emptyState">
-          <div class="empty-mark" aria-hidden="true">و</div>
+          <div class="empty-mark" aria-hidden="true">ف</div>
           <h2 data-i18n="emptyTitle">كيف أقدر أساعدك اليوم؟</h2>
           <p data-i18n="emptyDesc">اسأل، اكتب، برمج، أو أرفق صورة أو ملفاً لتحليله.</p>
           <div class="suggestions" id="suggestions"></div>
@@ -152,7 +209,7 @@
         <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></div>
         <span class="badge badge-soon" data-i18n="soon">قريباً</span>
         <h2 id="ideasTitle" tabindex="-1" data-i18n="ideasSoonTitle">الأفكار قادمة قريباً</h2>
-        <p data-i18n="ideasSoonDesc">مساحة لحفظ أفكارك وتطويرها مع الوكيل — ستظهر هنا عندما تُطلق.</p>
+        <p data-i18n="ideasSoonDesc">مساحة لحفظ أفكارك وتطويرها مع فطين — ستظهر هنا عندما تُطلق.</p>
       </div>
     </section>
     <section class="view-scroll placeholder-view" id="goalsView" data-view-panel="goals" aria-labelledby="goalsTitle" hidden>
@@ -174,9 +231,9 @@
           </button>
           <input type="file" id="fileInput" hidden multiple
                  accept="image/*,text/*,.pdf,.md,.markdown,.json,.csv,.txt,application/pdf">
-          <label class="visually-hidden" for="composerInput" data-i18n="composerLabel">اكتب رسالتك للوكيل</label>
+          <label class="visually-hidden" for="composerInput" data-i18n="composerLabel">اكتب رسالتك لفطين</label>
           <textarea id="composerInput" rows="1" dir="auto" autocomplete="off"
-                    data-i18n-placeholder="composerPlaceholder" placeholder="اسأل الوكيل"></textarea>
+                    data-i18n-placeholder="composerPlaceholder" placeholder="اسأل فطين"></textarea>
           <button type="button" class="icon-btn mic-btn" id="micBtn" data-i18n-aria="dictate" data-i18n-title="dictate" aria-label="إملاء صوتي" title="إملاء صوتي" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
           </button>
@@ -297,8 +354,8 @@
     </div>
     <p class="saved-note" id="dataNote" role="status" aria-live="polite"></p>
 
-    <h3 class="panel-sub" data-i18n="installApp">تثبيت الوكيل</h3>
-    <p class="panel-desc" id="installDesc" data-i18n="installDesc">ثبّت الوكيل على شاشتك الرئيسية لوصول أسرع وتجربة تطبيق كاملة.</p>
+    <h3 class="panel-sub" data-i18n="installApp">تثبيت فطين</h3>
+    <p class="panel-desc" id="installDesc" data-i18n="installDesc">ثبّت فطين على شاشتك الرئيسية لوصول أسرع وتجربة تطبيق كاملة.</p>
     <button type="button" class="btn btn-primary" id="installBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
     <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
   </section>
@@ -317,7 +374,7 @@
       <span class="avatar avatar-lg" id="profileAvatar" aria-hidden="true">ض</span>
       <div>
         <strong id="profileName" data-i18n="guest">ضيف</strong>
-        <p data-i18n="guestDesc">تستخدم الوكيل كضيف. تُحفظ محادثاتك وتفضيلاتك على هذا الجهاز فقط.</p>
+        <p data-i18n="guestDesc">تستخدم فطين كضيف. تُحفظ محادثاتك وتفضيلاتك على هذا الجهاز فقط.</p>
         <p class="guest-meta"><span data-i18n="guestId">معرّف الضيف</span>: <code id="guestId" dir="ltr">—</code><br>
         <span data-i18n="guestSince">ضيف منذ</span>: <span id="guestSince">—</span></p>
       </div>
@@ -326,6 +383,11 @@
       <strong data-i18n="accountSoon">الحسابات قادمة قريباً</strong>
       <p data-i18n="accountSoonDesc">ستُفعَّل الحسابات لاحقاً عبر Supabase Auth للمزامنة بين الأجهزة. لا يوجد تسجيل دخول متاح حالياً، ولن نطلب منك كلمة مرور هنا.</p>
       <button type="button" class="btn btn-ghost" disabled data-i18n="signInSoon">تسجيل الدخول — قريباً</button>
+    </div>
+    <div class="honest-box">
+      <strong data-i18n="logoutGuest">تسجيل الخروج كضيف</strong>
+      <p data-i18n="logoutGuestDesc"></p>
+      <button type="button" class="btn btn-ghost" id="logoutGuestBtn" data-i18n="logoutGuest">تسجيل الخروج كضيف</button>
     </div>
     <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
   </section>

@@ -1,4 +1,4 @@
-// Gemini provider adapter for Alwakil.
+// Gemini provider adapter for Fateen.
 //
 // Adapter interface (shared by every provider in this folder):
 //   {
