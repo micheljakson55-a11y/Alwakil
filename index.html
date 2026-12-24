@@ -172,14 +172,20 @@
           </button>
           <input type="file" id="fileInput" hidden multiple
                  accept="image/*,text/*,.pdf,.md,.markdown,.json,.csv,.txt,application/pdf">
-          <label class="visually-hidden" for="composerInput" data-i18n="composerPlaceholder">اكتب رسالتك للوكيل…</label>
+          <label class="visually-hidden" for="composerInput" data-i18n="composerLabel">اكتب رسالتك للوكيل</label>
           <textarea id="composerInput" rows="1" dir="auto" autocomplete="off"
-                    data-i18n-placeholder="composerPlaceholder" placeholder="اكتب رسالتك للوكيل…"></textarea>
+                    data-i18n-placeholder="composerPlaceholder" placeholder="اسأل الوكيل"></textarea>
+          <button type="button" class="icon-btn mic-btn" id="micBtn" data-i18n-aria="dictate" data-i18n-title="dictate" aria-label="إملاء صوتي" title="إملاء صوتي" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+          </button>
+          <button type="button" class="voice-btn" id="voiceBtn" data-i18n-aria="dictate" data-i18n-title="dictate" aria-label="إملاء صوتي" title="إملاء صوتي" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>
+          </button>
           <button type="button" class="stop-btn" id="stopBtn" hidden
                   data-i18n-aria="stop" data-i18n-title="stop" aria-label="إيقاف التوليد" title="إيقاف التوليد">
             <span class="stop-glyph" aria-hidden="true"></span>
           </button>
-          <button type="submit" class="send-btn" id="sendBtn" data-i18n-aria="send" aria-label="إرسال" disabled>
+          <button type="submit" class="send-btn" id="sendBtn" hidden data-i18n-aria="send" aria-label="إرسال" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
           </button>
         </form>
@@ -187,17 +193,14 @@
     </footer>
     <nav class="bottom-nav" id="bottomNav" data-i18n-aria="primaryNav" aria-label="التنقل الرئيسي">
       <div class="bottom-nav-inner">
-        <button type="button" class="bottom-nav-item is-active" id="navChatBtn" data-view-target="chat" aria-current="page" aria-controls="chatScroll composerWrap">
-          <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg><span class="nav-dot" aria-hidden="true"></span></span>
-          <span data-i18n="navChat">الدردشة</span>
-        </button>
-        <button type="button" class="bottom-nav-item" id="navIdeasBtn" data-view-target="ideas" aria-controls="ideasView">
+        <button type="button" class="bottom-nav-item" id="navIdeasBtn" data-view-target="ideas" data-i18n-aria="navIdeas" data-i18n-title="navIdeas" aria-label="الأفكار" title="الأفكار" aria-controls="ideasView">
           <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></span>
-          <span data-i18n="navIdeas">الأفكار</span>
         </button>
-        <button type="button" class="bottom-nav-item" id="navGoalsBtn" data-view-target="goals" aria-controls="goalsView">
+        <button type="button" class="bottom-nav-item is-active" id="navChatBtn" data-view-target="chat" aria-current="page" data-i18n-aria="navChat" data-i18n-title="navChat" aria-label="الدردشة" title="الدردشة" aria-controls="chatScroll composerWrap">
+          <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg><span class="nav-dot" aria-hidden="true"></span></span>
+        </button>
+        <button type="button" class="bottom-nav-item" id="navGoalsBtn" data-view-target="goals" data-i18n-aria="navGoals" data-i18n-title="navGoals" aria-label="الأهداف" title="الأهداف" aria-controls="goalsView">
           <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></span>
-          <span data-i18n="navGoals">الأهداف</span>
         </button>
       </div>
     </nav>

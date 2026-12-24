@@ -186,10 +186,10 @@ test("fixed app shell: page never scrolls, only messages do", () => {
 test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
   const css = read("styles.css");
   assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
-  assert.match(css, /--user-bubble:#2a2a2a/);
+  assert.match(css, /--user-bubble:#1d3448/);
   assert.match(css, /--glow:none/);
-  assert.match(css, /\.msg-body\{[^}]*font-size:18px/);
-  assert.match(css, /html\[lang="ar"\] \.msg-body\{font-size:18\.5px/);
+  assert.match(css, /\.msg-body\{[^}]*font-size:20px/);
+  assert.match(css, /html\[lang="ar"\] \.msg-body\{font-size:21\.5px/);
   const app = read("app.js");
   assert.match(app, /function pushDelta/);
   assert.match(app, /prefers-reduced-motion: reduce/);
@@ -198,7 +198,7 @@ test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
   assert.equal(JSON.parse(read("manifest.webmanifest")).theme_color, "#000000");
 });
 
-test("bottom nav Chat/Ideas/Goals + grey composer, no green frame", () => {
+test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green frame", () => {
   const html = read("index.html");
   const css = read("styles.css");
   const app = read("app.js");
@@ -218,7 +218,7 @@ test("bottom nav Chat/Ideas/Goals + grey composer, no green frame", () => {
   assert.match(app, /function syncViewChrome\(\)/);
   assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 3);
   // composer dark grey fill, neutral focus, no green accent in composer rules
-  assert.match(css, /--composer-bg:#2a2a2a/);
+  assert.match(css, /--composer-bg:#1f1f1f/);
   assert.match(css, /\.composer\{[^}]*background:var\(--composer-bg\)/);
   const composerCss = css.slice(css.indexOf(".composer{"), css.indexOf(".notice{"));
   assert.ok(!/var\(--accent/.test(composerCss), "green accent leaked into composer");
@@ -226,7 +226,36 @@ test("bottom nav Chat/Ideas/Goals + grey composer, no green frame", () => {
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v6/);
+  assert.match(read("sw.js"), /alwakil-shell-v7/);
+  // icon-only nav: DOM Ideas,Chat,Goals + direction:ltr pins visual
+  // Ideas-left, Chat-center, Goals-right in Arabic AND English
+  const navStart = html.indexOf('id="bottomNav"');
+  const navHtml = html.slice(navStart, html.indexOf("</nav>", navStart));
+  assert.deepEqual([...navHtml.matchAll(/data-view-target="(\w+)"/g)].map((m) => m[1]),
+    ["ideas", "chat", "goals"]);
+  assert.match(css, /\.bottom-nav-inner\{direction:ltr/);
+  assert.ok(!/data-i18n="nav(Chat|Ideas|Goals)"/.test(navHtml), "nav labels must be icon-only");
+  for (const k of ["navChat", "navIdeas", "navGoals"]) {
+    assert.ok(navHtml.includes(`data-i18n-aria="${k}"`), `nav aria ${k}`);
+  }
+  const navCss = css.slice(css.indexOf(".bottom-nav{"), css.indexOf(".bottom-nav-inner"));
+  assert.ok(!/border-top:1px/.test(navCss), "no divider above bottom nav");
+  assert.match(css, /\.bottom-nav-item\.is-active svg\{[^}]*drop-shadow/);
+  assert.ok(!/\.bottom-nav-item\.is-active\{[^}]*background/.test(css), "glow on icon only, no box");
+  // composer like reference: pill, + / mic / white waveform, send on text, stop square
+  for (const id of ["micBtn", "voiceBtn"]) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(css, /\.composer\{[^}]*border-radius:999px/);
+  assert.match(css, /\.voice-btn\{[^}]*background:#f5f5f5/);
+  assert.match(app, /SpeechRecognition \|\| window\.webkitSpeechRecognition/);
+  assert.match(app, /ar-SA/); assert.match(app, /en-US/);
+  assert.match(app, /dictateUnsupported/); assert.match(app, /dictateDenied/);
+  assert.match(read("_headers"), /microphone=\(self\)/);
+  const i18n = read("i18n.js");
+  for (const k of ["dictate", "dictateStop", "dictateUnsupported", "dictateDenied", "dictateError", "dictateListening"]) {
+    assert.equal((i18n.match(new RegExp(k + ":", "g")) || []).length, 2, `i18n ${k} ar+en`);
+  }
+  assert.match(i18n, /composerPlaceholder: "اسأل الوكيل"/);
+  assert.match(i18n, /composerPlaceholder: "Ask Alwakil"/);
 });
 
 test("all id references resolve", () => {

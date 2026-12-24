@@ -20,7 +20,7 @@
   ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
    "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
-   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","toolGrid",
+   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","voiceBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
@@ -217,7 +217,7 @@
       m.setAttribute("content", prefs.theme === "dark" ? "#000000" : "#f7f6f2");
     });
   }
-  function setLang(lang) { prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
+  function setLang(lang) { stopDictation(); prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
   function setTheme(theme) { prefs.theme = theme === "light" ? "light" : "dark"; savePrefs(); applyTheme(); }
   function setModel(model) {
     if (ALLOWED_MODELS.indexOf(model) === -1) model = ALLOWED_MODELS[0];
@@ -332,6 +332,7 @@
       if (chat.id === activeChatId) open.setAttribute("aria-current", "true");
       open.addEventListener("click", function () {
         if (generating) return;
+        stopDictation();
         setView("chat"); activeChatId = chat.id; savePrefs(); renderHistory(); renderMessages(); closeSidebar();
       });
       var del = document.createElement("button");
@@ -495,7 +496,7 @@
     { icon: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z", title: "toolWriting", desc: "toolWritingDesc", status: "via", action: "writing" },
     { icon: "M8 6l-6 6 6 6M16 6l6 6-6 6", title: "toolCode", desc: "toolCodeDesc", status: "via", action: "code" },
     { icon: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z", title: "toolImageGen", desc: "toolImageGenDesc", status: "soon" },
-    { icon: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3", title: "toolVoice", desc: "toolVoiceDesc", status: "soon" },
+    { icon: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3", title: "toolVoice", desc: "toolVoiceDesc", status: "available", action: "voice" },
     { icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z", title: "toolSearch", desc: "toolSearchDesc", status: "soon" },
     { icon: "M12 3v3M5 21v-3a7 7 0 0 1 14 0v3M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", title: "toolAgents", desc: "toolAgentsDesc", status: "soon" }
   ];
@@ -529,6 +530,8 @@
         autoResize();
       }
       els.fileInput.click();
+    } else if (action === "voice") {
+      els.composerInput.focus(); startDictation();
     } else if (action === "writing" || action === "code") {
       els.composerInput.value = t(action === "writing" ? "promptWriting" : "promptCode");
       autoResize(); els.composerInput.focus();
@@ -640,18 +643,120 @@
 
   function setGenerating(on) {
     generating = on;
-    els.stopBtn.hidden = !on;
-    els.sendBtn.hidden = on;
+    if (on) stopDictation();
     if (els.navChatBtn) els.navChatBtn.classList.toggle("is-generating", on);
     updateSendState();
   }
+  /* Composer button states (Claude-like):
+     empty -> mic + white waveform; has text/files -> mic + send arrow;
+     listening -> mic + waveform (both stop dictation); generating -> stop square. */
   function updateSendState() {
     var has = els.composerInput.value.trim().length > 0 || pendingAttachments.length > 0;
+    els.stopBtn.hidden = !generating;
+    els.sendBtn.hidden = generating || !has;
     els.sendBtn.disabled = generating || !has;
+    if (els.micBtn) els.micBtn.hidden = generating;
+    if (els.voiceBtn) els.voiceBtn.hidden = generating || has;
+    var ae = document.activeElement;
+    if (ae && ae.hidden) {
+      var next = generating ? els.stopBtn
+        : ae === els.voiceBtn ? (has ? els.sendBtn : els.micBtn)
+        : els.composerInput;
+      if (next && !next.hidden) next.focus();
+    }
   }
   function autoResize() {
     els.composerInput.style.height = "auto";
-    els.composerInput.style.height = Math.min(els.composerInput.scrollHeight, 180) + "px";
+    var h = els.composerInput.scrollHeight;
+    els.composerInput.style.height = Math.min(h, 180) + "px";
+    els.composerForm.classList.toggle("is-multiline", h > 64);
+  }
+
+  /* ---------------- voice dictation (speech-to-text into composer) ----
+     Web Speech API only; this is dictation, NOT a voice conversation.
+     Unsupported browsers get an honest notice and typing is unaffected. */
+  var recognition = null, listening = false, wantListening = false;
+  var dictateBase = "", dictateFinal = "", dictateSession = 0, dictateFatal = false, dictateEmptyRestarts = 0;
+  function syncDictationUI() {
+    [els.micBtn, els.voiceBtn].forEach(function (btn) {
+      if (!btn) return;
+      btn.classList.toggle("is-listening", listening);
+      btn.setAttribute("aria-pressed", listening ? "true" : "false");
+      btn.setAttribute("aria-label", t(listening ? "dictateStop" : "dictate"));
+      btn.title = t(listening ? "dictateStop" : "dictate");
+    });
+    if (els.liveStatus) els.liveStatus.textContent = listening ? t("dictateListening") : "";
+    updateSendState();
+  }
+  function stopDictation() {
+    wantListening = false;
+    dictateSession++;
+    if (recognition) { try { recognition.stop(); } catch (e) {} recognition = null; }
+    if (listening) { listening = false; syncDictationUI(); }
+  }
+  function startDictation() {
+    if (listening) { stopDictation(); return; }
+    if (generating) return;
+    var Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Ctor || !window.isSecureContext) { showNotice(t("dictateUnsupported")); return; }
+    showNotice("");
+    dictateBase = els.composerInput.value;
+    dictateFinal = ""; dictateFatal = false; dictateEmptyRestarts = 0; wantListening = true;
+    var session = ++dictateSession;
+    function launch() {
+      if (!wantListening || session !== dictateSession) return;
+      recognition = new Ctor();
+      recognition.lang = prefs.lang === "ar" ? "ar-SA" : "en-US";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.onresult = function (e) {
+        if (session !== dictateSession) return;
+        var interim = "";
+        for (var i = e.resultIndex; i < e.results.length; i++) {
+          var text = e.results[i][0].transcript;
+          if (e.results[i].isFinal) dictateFinal += (dictateFinal && !/\s$/.test(dictateFinal) && !/^[\s.,!?؟،؛:]/.test(text) ? " " : "") + text;
+          else interim += text;
+        }
+        dictateEmptyRestarts = 0;
+        var spoken = (dictateFinal + interim).replace(/^\s+/, "");
+        var sep = dictateBase && !/\s$/.test(dictateBase) && spoken ? " " : "";
+        els.composerInput.value = dictateBase + sep + spoken;
+        autoResize(); updateSendState();
+      };
+      recognition.onerror = function (e) {
+        if (session !== dictateSession) return;
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          dictateFatal = true; wantListening = false; showNotice(t("dictateDenied"));
+        } else if (e.error === "network" || e.error === "audio-capture" || e.error === "language-not-supported") {
+          dictateFatal = true; wantListening = false; showNotice(t("dictateError"));
+        }
+        /* no-speech / aborted: onend decides whether to relaunch */
+      };
+      recognition.onend = function () {
+        if (session !== dictateSession) return;
+        recognition = null;
+        if (wantListening && !dictateFatal && dictateEmptyRestarts < 5) {
+          /* Chrome ends sessions on pauses; relaunch to keep dictating.
+             Base excludes interim text so words are not duplicated, and
+             empty relaunches are capped so a silent mic does not loop. */
+          dictateEmptyRestarts++;
+          var done = dictateFinal.replace(/^\s+/, "");
+          dictateBase = dictateBase + (dictateBase && !/\s$/.test(dictateBase) && done ? " " : "") + done;
+          dictateFinal = "";
+          els.composerInput.value = dictateBase; autoResize(); updateSendState();
+          setTimeout(launch, 250);
+        } else {
+          listening = false; wantListening = false; syncDictationUI();
+        }
+      };
+      try { recognition.start(); }
+      catch (err) {
+        listening = false; wantListening = false; recognition = null;
+        showNotice(t("dictateError")); syncDictationUI(); return;
+      }
+      listening = true; syncDictationUI();
+    }
+    launch();
   }
 
   function ensureChat(firstText) {
@@ -939,6 +1044,7 @@
       chatWasNearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
         - els.chatScroll.clientHeight < 240;
     }
+    if (view !== "chat") stopDictation();
     currentView = view;
     document.body.dataset.view = view;
     document.querySelectorAll("[data-view-panel]").forEach(function (panel) {
@@ -976,13 +1082,13 @@
       var idx = btns.indexOf(document.activeElement);
       if (idx === -1) return;
       e.preventDefault();
-      var rtl = document.documentElement.dir === "rtl";
       var next = idx;
       if (e.key === "Home") next = 0;
       else if (e.key === "End") next = btns.length - 1;
       else {
-        var forward = (e.key === "ArrowRight") !== rtl;
-        next = (idx + (forward ? 1 : -1) + btns.length) % btns.length;
+        /* nav visual order is pinned (Ideas|Chat|Goals) in both languages,
+           so arrows always move in the visual direction */
+        next = (idx + (e.key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
       }
       btns[next].focus();
     });
@@ -999,6 +1105,7 @@
     else els.sidebar.removeAttribute("aria-hidden");
   }
   function openSidebar() {
+    stopDictation();
     els.sidebar.classList.add("open"); els.scrim.hidden = false;
     els.menuBtn.setAttribute("aria-expanded", "true");
     syncSidebarInert();
@@ -1017,6 +1124,7 @@
   var panelHistoryPushed = false;
   var suppressNextPop = false;
   function openPanel(id) {
+    stopDictation();
     var backdrop = $(id);
     if (!backdrop) return;
     var wasOpen = !!openPanelId;
@@ -1090,6 +1198,7 @@
   els.scrim.addEventListener("click", closeSidebar);
   function newChat() {
     if (generating) return;
+    stopDictation();
     setView("chat");
     activeChatId = null; pendingAttachments = [];
     els.composerInput.value = ""; autoResize(); showNotice("");
@@ -1127,12 +1236,16 @@
     saveChats(); savePrefs(); renderHistory(); renderMessages();
   });
 
-  els.attachBtn.addEventListener("click", function () { els.fileInput.click(); });
+  els.attachBtn.addEventListener("click", function () { stopDictation(); els.fileInput.click(); });
+  document.addEventListener("visibilitychange", function () { if (document.hidden) stopDictation(); });
+  window.addEventListener("pagehide", stopDictation);
+  if (els.micBtn) els.micBtn.addEventListener("click", startDictation);
+  if (els.voiceBtn) els.voiceBtn.addEventListener("click", startDictation);
   els.fileInput.addEventListener("change", function () {
     handleFiles(els.fileInput.files);
     els.fileInput.value = "";
   });
-  els.composerInput.addEventListener("input", function () { autoResize(); updateSendState(); });
+  els.composerInput.addEventListener("input", function () { if (listening) stopDictation(); autoResize(); updateSendState(); });
   els.composerInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -1146,6 +1259,7 @@
     if (!text.trim() && !attachments.length) return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
+    stopDictation();
     els.composerInput.value = ""; pendingAttachments = [];
     autoResize(); renderAttachPreview(); updateSendState();
     sendMessage(text, attachments);
@@ -1161,6 +1275,7 @@
     els.composerForm.addEventListener(evt, function (e) { e.preventDefault(); });
   });
   els.composerForm.addEventListener("drop", function (e) {
+    stopDictation();
     if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files);
   });
 

@@ -12,15 +12,21 @@ Premium minimal agent UI, Arabic-first RTL: Inter (Latin/digits) +
 IBM Plex Sans Arabic body text, Source Serif 4 + Noto Naskh Arabic
 display headings, via Google Fonts with a system fallback stack
 (CSP allows only `fonts.googleapis.com`/`fonts.gstatic.com` externally;
-offline visits fall back gracefully). Pure-black dark theme, dark-grey
-composer (`--composer-bg:#2a2a2a`, neutral focus, no green frame) with
-icon-only send/stop (stop is a small square glyph, labelled for
-assistive tech), assistant replies as clean plain text, user messages
-in grey bubbles, suggestion cards on the empty state, bottom-sheet
+offline visits fall back gracefully). Pure-black dark theme, Claude-style pill composer (near-black fill,
+thin neutral border, no green frame) with + attach, mic + white
+waveform voice-dictation buttons (Web Speech API speech-to-text into
+the composer, ar-SA/en-US, honest unsupported/denied notices — not a
+voice conversation; send arrow replaces the waveform once text is
+present, stop is a small square glyph while generating), large
+elegant serif message text (Noto Naskh Arabic / Source Serif 4),
+assistant replies as clean plain white text, user messages in
+dark blue-grey bubbles, suggestion cards on the empty state, bottom-sheet
 panels on mobile, `Ctrl/⌘+K` for a new chat, and
-`prefers-reduced-motion` respected throughout. A bottom navigation
-bar below the composer switches between Chat (الدردشة), Ideas
-(الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
+`prefers-reduced-motion` respected throughout. An icon-only bottom
+navigation bar below the composer (no divider line, glow on the
+active icon itself, fixed visual order Ideas-left / Chat-center /
+Goals-right in both languages, labels kept for assistive tech)
+switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
 "coming soon" views for now, and switching preserves chat draft,
 attachments, scroll and any in-flight streaming reply.
 

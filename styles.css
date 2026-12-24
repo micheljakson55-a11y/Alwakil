@@ -4,7 +4,7 @@
    loaded from Google Fonts with a refined system fallback stack. */
 :root{
   --radius:20px; --radius-sm:12px; --sidebar-w:292px; --content-w:720px;
-  --app-h:100dvh; --app-top:0px; --bottom-nav-h:69px; /* JS refines from visualViewport (keyboard) */
+  --app-h:100dvh; --app-top:0px; --bottom-nav-h:60px; /* JS refines from visualViewport (keyboard) */
   --font:"Inter","IBM Plex Sans Arabic",system-ui,-apple-system,"Segoe UI",Roboto,
          "Noto Sans Arabic","Noto Kufi Arabic",Tahoma,Arial,sans-serif;
   --font-display:"Source Serif 4","Noto Naskh Arabic",Georgia,"Times New Roman",serif;
@@ -18,7 +18,7 @@ html[data-theme="dark"]{
   --accent:#35c49e; --accent-strong:#25a583; --accent-ink:#06231b;
   --accent-soft:rgba(53,196,158,.12); --accent-ring:rgba(53,196,158,.28);
   --gold:#c9a45c; --danger:#f0857d; --danger-soft:rgba(240,133,125,.12);
-  --user-bubble:#2a2a2a; --code-bg:#000000; --composer-bg:#2a2a2a; --composer-border:#2a2a2a; --composer-focus-border:#454545; --composer-btn-bg:#f5f5f5; --composer-btn-ink:#000000;
+  --user-bubble:#1d3448; --code-bg:#000000; --composer-bg:#1f1f1f; --composer-border:#383838; --composer-focus-border:#454545; --composer-btn-bg:#f5f5f5; --composer-btn-ink:#000000;
   --shadow-sm:0 1px 2px rgba(0,0,0,.35),0 4px 16px rgba(0,0,0,.25);
   --shadow:0 24px 64px rgba(0,0,0,.55),0 4px 18px rgba(0,0,0,.35);
   --composer-shadow:0 12px 40px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);
@@ -32,7 +32,7 @@ html[data-theme="light"]{
   --accent:#09634c; --accent-strong:#07503d; --accent-ink:#ffffff;
   --accent-soft:rgba(11,122,94,.09); --accent-ring:rgba(11,122,94,.22);
   --gold:#7a5c1c; --danger:#b3372e; --danger-soft:rgba(179,55,46,.08);
-  --user-bubble:#ececec; --code-bg:#141a17; --composer-bg:#f0f0f0; --composer-border:#f0f0f0; --composer-focus-border:#d9d9d9; --composer-btn-bg:#111111; --composer-btn-ink:#ffffff;
+  --user-bubble:#dbe7f3; --code-bg:#141a17; --composer-bg:#f0f0f0; --composer-border:#f0f0f0; --composer-focus-border:#d9d9d9; --composer-btn-bg:#111111; --composer-btn-ink:#ffffff;
   --shadow-sm:0 1px 2px rgba(40,45,35,.06),0 4px 16px rgba(40,45,35,.07);
   --shadow:0 24px 64px rgba(40,45,35,.20),0 4px 18px rgba(40,45,35,.10);
   --composer-shadow:0 12px 36px rgba(40,45,35,.14),0 2px 8px rgba(40,45,35,.07);
@@ -223,15 +223,17 @@ html[dir="rtl"] .suggestion:hover .suggestion-arrow{transform:scaleX(-1) transla
 
 .messages{display:flex;flex-direction:column;gap:26px;width:100%}
 .msg{display:flex;flex-direction:column;gap:7px;animation:rise .4s var(--ease) both}
-.msg-user{align-items:flex-end}
-.msg-body{max-width:100%;overflow-wrap:break-word;font-size:18px;
-  font-weight:400;line-height:1.7}
-html[lang="ar"] .msg-body{font-size:18.5px;line-height:1.9} /* Arabic glyphs need air */
+.msg-user{align-items:stretch}
+.msg-body{max-width:100%;overflow-wrap:break-word;font-family:var(--font-display);
+  font-size:20px;font-weight:400;line-height:1.8;color:var(--text)}
+html[lang="ar"] .msg-body{font-size:21.5px;line-height:1.95} /* reference: large elegant Arabic */
+.msg-assistant .msg-body{color:#f5f5f5}
+html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
 .md strong,.md b{font-weight:600}
 .msg-user .msg-body{background:var(--user-bubble);border:0;
-  border-radius:22px;padding:11px 17px;white-space:pre-wrap;
-  max-width:min(82%,560px);box-shadow:var(--shadow-sm)}
-.msg-attachments{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+  border-radius:26px;padding:13px 22px;white-space:pre-wrap;
+  max-width:min(82%,560px);box-shadow:var(--shadow-sm);margin-left:auto} /* physical right, as reference, both languages */
+.msg-attachments{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;margin-left:auto}
 .msg-attachment{font-size:12.5px;background:var(--surface-2);border:1px solid var(--border);
   padding:5px 11px;border-radius:99px;color:var(--muted);max-width:100%;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -258,7 +260,7 @@ html[lang="ar"] .msg-body{font-size:18.5px;line-height:1.9} /* Arabic glyphs nee
 .md>:first-child{margin-top:0}.md>:last-child{margin-bottom:0}
 .md p{margin:0 0 12px}
 .md h1,.md h2,.md h3,.md h4{margin:20px 0 7px;line-height:1.45;font-weight:600}
-.md h1{font-size:26px}.md h2{font-size:22px}.md h3{font-size:19.5px}.md h4{font-size:18.5px}
+.md h1{font-size:29px}.md h2{font-size:25px}.md h3{font-size:22px}.md h4{font-size:20.5px}
 html[lang="ar"] .md h1,html[lang="ar"] .md h2,html[lang="ar"] .md h3,html[lang="ar"] .md h4{line-height:1.55}
 .md ul,.md ol{margin:0 0 13px;padding-inline-start:26px}
 .md li{margin:5px 0}
@@ -289,23 +291,41 @@ html[dir="rtl"] .code-head{padding:5px 15px 5px 8px}
 .composer-wrap{flex:none;padding:6px 14px 10px;
   background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 82%,transparent) 34%)}
 .composer-inner{max-width:var(--content-w);margin:0 auto}
-.composer{display:flex;align-items:flex-end;gap:5px;
+.composer{display:flex;align-items:center;gap:6px;
   background:var(--composer-bg);
-  border:1px solid var(--composer-border);border-radius:28px;padding:7px;
+  border:1px solid var(--composer-border);border-radius:999px;padding:6px;
   box-shadow:var(--composer-shadow);
   transition:border-color .2s ease,box-shadow .2s ease}
+.composer.is-multiline{align-items:flex-end;border-radius:28px}
 .composer:focus-within{border-color:var(--composer-focus-border);
   box-shadow:var(--composer-shadow)}
 .composer :focus-visible{outline:2px solid var(--text);outline-offset:2px}
 .composer ::selection{background:rgba(128,128,128,.35)}
 .composer textarea{flex:1;border:0;background:none;resize:none;padding:11px 8px;max-height:180px;
-  line-height:1.6;font-size:18px;min-height:48px;min-width:0}
-.composer textarea::placeholder{color:var(--faint)}
-html[lang="ar"] .composer textarea{line-height:1.75}
+  line-height:1.55;font-size:19px;min-height:48px;min-width:0}
+.composer textarea::placeholder{color:#a8a8a8}
+html[lang="ar"] .composer textarea{line-height:1.6}
 .composer textarea:focus-visible{outline:none}
-.attach-btn{width:46px;height:46px;border-radius:50%;flex:none}
-.attach-btn:hover{background:var(--surface-3)}
-.send-btn{width:46px;height:46px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
+.attach-btn{width:48px;height:48px;border-radius:50%;flex:none;background:#2b2b2b;color:#f0f0f0}
+html[data-theme="light"] .attach-btn{background:#e3e3e3;color:#222}
+.attach-btn:hover{background:#383838}
+html[data-theme="light"] .attach-btn:hover{background:#d6d6d6}
+.attach-btn svg{width:24px;height:24px;stroke-width:1.7}
+.mic-btn{width:48px;height:48px;border-radius:50%;flex:none;background:#2b2b2b;color:#e8e8e8}
+html[data-theme="light"] .mic-btn{background:#e3e3e3;color:#222}
+.mic-btn:hover{background:#383838}
+html[data-theme="light"] .mic-btn:hover{background:#d6d6d6}
+.mic-btn svg{width:23px;height:23px}
+.voice-btn{width:48px;height:48px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
+  background:#f5f5f5;color:#111;transition:transform .12s ease,filter .18s ease}
+html[data-theme="light"] .voice-btn{background:#111;color:#fff}
+.voice-btn svg{width:24px;height:24px;stroke-width:2.1}
+.voice-btn:hover{filter:brightness(.94)}
+.voice-btn:active{transform:scale(.92)}
+.mic-btn.is-listening,.voice-btn.is-listening{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #f5f5f5;animation:dictate-pulse 1.3s ease-in-out infinite}
+@keyframes dictate-pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.35)}}
+@media (prefers-reduced-motion:reduce){.mic-btn.is-listening,.voice-btn.is-listening{animation:none}}
+.send-btn{width:48px;height:48px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
   background:var(--composer-btn-bg);color:var(--composer-btn-ink);
   box-shadow:none;
   transition:filter .18s ease,transform .12s ease,opacity .18s ease,background .18s ease}
@@ -315,7 +335,7 @@ html[lang="ar"] .composer textarea{line-height:1.75}
 .send-btn:disabled{background:var(--surface-3);color:var(--faint);box-shadow:none;opacity:1}
 /* Stop: small square glyph in a compact round button at the composer's side.
    46px hit area for touch; the visible mark stays tiny and quiet. */
-.stop-btn{width:46px;height:46px;border:0;border-radius:50%;flex:none;
+.stop-btn{width:48px;height:48px;border:0;border-radius:50%;flex:none;
   display:grid;place-items:center;background:var(--surface-2);
   transition:background .18s ease,transform .12s ease}
 .stop-btn:hover{background:var(--surface-3)}
@@ -456,6 +476,8 @@ button.tool-card:active{transform:scale(.99)}
   .chat-title{font-size:14.5px}
   .chat-inner{padding-inline:14px}
   .msg-user .msg-body{max-width:88%}
+  html[lang="ar"] .msg-body{font-size:20.5px}
+  .msg-body{font-size:19px}
   .empty-mark{width:56px;height:56px;font-size:32px;border-radius:19px;margin-bottom:16px}
   .lang-btn{padding-inline:11px}
   .topbar{padding-inline:10px}
@@ -510,32 +532,38 @@ button.tool-card:active{transform:scale(.99)}
 .placeholder-inner h2{font-family:var(--font-display);font-size:clamp(25px,4.6vw,32px);font-weight:500;line-height:1.4;margin:0;outline:none}
 html[lang="ar"] .placeholder-inner h2{line-height:1.6}
 .placeholder-inner p{color:var(--muted);font-size:15.5px;line-height:1.75;margin:0;max-width:420px}
-.bottom-nav{flex:none;position:relative;z-index:10;border-top:1px solid var(--border);
-  background:color-mix(in srgb,var(--bg) 88%,transparent);
-  backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);
-  padding:6px 14px calc(6px + env(safe-area-inset-bottom));
+.bottom-nav{flex:none;position:relative;z-index:10;border-top:0;
+  background:var(--bg);
+  padding:2px 14px calc(4px + env(safe-area-inset-bottom));
   padding-left:max(14px,env(safe-area-inset-left));padding-right:max(14px,env(safe-area-inset-right))}
-.bottom-nav-inner{max-width:var(--content-w);margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.bottom-nav-item{min-height:56px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  border:0;background:none;border-radius:16px;color:var(--muted);font-size:12.5px;font-weight:500;position:relative;
-  transition:background .18s ease,color .18s ease,transform .12s ease}
-.bottom-nav-item svg{width:22px;height:22px}
-.bottom-nav-item:hover{background:var(--surface-2);color:var(--text)}
-.bottom-nav-item:active{transform:scale(.98)}
-.bottom-nav-item.is-active{color:var(--text);background:var(--surface-2);font-weight:600}
-.bottom-nav-item.is-active::before{content:"";position:absolute;top:0;inset-inline:24%;height:3px;border-radius:0 0 99px 99px;background:var(--text)}
+/* direction:ltr pins visual order in both languages: Ideas left, Chat center, Goals right */
+.bottom-nav-inner{direction:ltr;max-width:var(--content-w);margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.bottom-nav-item{min-height:52px;display:flex;align-items:center;justify-content:center;
+  border:0;background:none;border-radius:50%;color:var(--faint);position:relative;
+  transition:color .18s ease,transform .12s ease}
+.bottom-nav-item svg{width:25px;height:25px;transition:filter .25s ease,opacity .18s ease;opacity:.75}
+.bottom-nav-item:hover{color:var(--text)}
+.bottom-nav-item:hover svg{opacity:1}
+.bottom-nav-item:active{transform:scale(.94)}
+/* glow lives on the icon itself only — no box, pill, or bar behind it */
+.bottom-nav-item.is-active{color:var(--text)}
+.bottom-nav-item.is-active svg{opacity:1;filter:drop-shadow(0 0 6px rgba(255,255,255,.85)) drop-shadow(0 0 16px rgba(255,255,255,.45))}
+.bottom-nav-item.is-active::after{content:"";position:absolute;bottom:3px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--text)}
+html[data-theme="light"] .bottom-nav-item.is-active svg{filter:drop-shadow(0 0 6px rgba(0,0,0,.35)) drop-shadow(0 0 14px rgba(0,0,0,.2))}
 .bottom-nav-icon{position:relative;display:grid;place-items:center}
 .nav-dot{display:none;position:absolute;top:-2px;inset-inline-end:-7px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
 .bottom-nav-item.is-generating .nav-dot{display:block;animation:stop-pulse 1.4s ease-in-out infinite}
 .bottom-nav-item.is-unread .nav-dot{display:block}
 @media (max-height:520px){
-  :root{--bottom-nav-h:57px}
+  :root{--bottom-nav-h:54px}
   .bottom-nav{padding-block:4px}
-  .bottom-nav-item{min-height:48px;font-size:11.5px}
-  .bottom-nav-item svg{width:20px;height:20px}
+  .bottom-nav-item{min-height:46px}
+  .bottom-nav-item svg{width:23px;height:23px}
   .placeholder-mark{width:50px;height:50px;border-radius:17px}
 }
 @media (forced-colors:active){
   .bottom-nav-item.is-active{outline:2px solid Highlight}
   .composer{border:1px solid ButtonText}
 }
+
+html[dir="rtl"] #navChatBtn svg{transform:scaleX(-1)} /* mirror chat tail in Arabic */
