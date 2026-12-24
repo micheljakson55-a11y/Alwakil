@@ -114,6 +114,7 @@ import { composeAgentSystemPrompt, FINAL_ANSWER_NUDGES } from "./prompt.js";
 import { compactContents, contentsSize, prepareHistory, toolDigest } from "./context.js";
 import { sourceRecords, mergeSources, sanitizeFinalText, verifyArtifact, verifyResearch, deliveryFooter } from "./quality.js";
 import { normalizeProjectContext } from "../_security/project-context.js";
+import { normalizeConnectorContext } from "../_connectors/google.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -336,6 +337,10 @@ export async function runAgent(opts = {}) {
   // threaded to every tool call; deliberately absent from task
   // state, events and logs. Null when unverified/foreground-unbound.
   const projectContext = normalizeProjectContext(opts.projectContext);
+  // Trusted connector context (verified account + explicit service
+  // approval), server-side only like projectContext: never in task
+  // state, events, logs, manifest, or model payloads.
+  const connectorContext = normalizeConnectorContext(opts.connectorContext);
   // Write-ahead manifest: background context (stable owner/task/step
   // scope) + KV only. Foreground context is owner-only — inspected:
   // no task/step/scopeKey is available — so it gets no manifest.
@@ -541,6 +546,7 @@ export async function runAgent(opts = {}) {
         origin,
         projectStore,
         projectContext,
+        connectorContext,
       });
       if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
         throw new AgentError(
@@ -905,6 +911,7 @@ export async function runAgent(opts = {}) {
               origin,
               projectStore,
               projectContext,
+              connectorContext,
             });
         record.status = "completed";
         delete record.error;

@@ -380,5 +380,5 @@ test("legal pages: bilingual, free beta, Gemini, no sale, deletion limits", () =
   assert.match(privacy, /do not sell your data/i);
   assert.match(privacy, /180/);
   assert.match(terms, /cannot currently place orders/i);
-  assert.match(terms, /Ideas, Goals and Connectors are not available yet/);
+  assert.match(terms, /Google connectors are enabled and you connect them yourself, they are read-only/);
 });

@@ -11,6 +11,7 @@
 import { envString, flagOn, errorResponse, jsonResponse } from "../_security/flags.js";
 import { quotaLimits } from "../_security/quota.js";
 import { supabaseConfig } from "../_security/supabase.js";
+import { publicGoogleConfig } from "../_connectors/google.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
@@ -23,6 +24,8 @@ export function publicConfig(env) {
     accounts: sb.configured
       ? { enabled: true, supabaseUrl: sb.url, supabaseAnonKey: sb.anonKey }
       : { enabled: false },
+    // No client id/secret: OAuth starts server-side after sign-in.
+    connectors: { google: publicGoogleConfig(env) },
   };
 }
 

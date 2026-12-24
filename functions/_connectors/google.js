@@ -1,0 +1,447 @@
+// Google connectors (Gmail / Calendar / Drive), read-only first.
+//
+// Security contract:
+// - OAuth authorization-code flow with PKCE (S256) + single-use state.
+// - Each service is a separate grant/row, so disconnecting one never
+//   silently keeps or kills another service's consent.
+// - Refresh tokens are AES-256-GCM encrypted server-side (AAD binds
+//   user + service) and stored in a service-role-only Supabase table.
+//   Access tokens are minted on demand and never persisted.
+// - Tokens never reach the frontend, logs, model args, or tool output.
+// - Dormant until Supabase accounts + Google client + encryption key
+//   + KV (state store) are all configured; UI must say so honestly.
+import { envString } from "../_security/flags.js";
+import { supabaseConfig, supabaseRest } from "../_security/supabase.js";
+
+export const GOOGLE_SERVICES = Object.freeze({
+  gmail: Object.freeze({
+    scope: "https://www.googleapis.com/auth/gmail.readonly",
+    label: "Gmail",
+  }),
+  calendar: Object.freeze({
+    // Narrower than calendar.readonly: events only, no calendar
+    // settings/list management.
+    scope: "https://www.googleapis.com/auth/calendar.events.readonly",
+    label: "Google Calendar",
+  }),
+  drive: Object.freeze({
+    scope: "https://www.googleapis.com/auth/drive.readonly",
+    label: "Google Drive",
+  }),
+});
+export const GOOGLE_SERVICE_IDS = Object.freeze(Object.keys(GOOGLE_SERVICES));
+const IDENTITY_SCOPES = ["openid", "email"];
+const STATE_TTL_SECONDS = 600;
+const TABLE = "fateen_google_connections";
+
+export function isGoogleService(value) {
+  return typeof value === "string" &&
+    Object.prototype.hasOwnProperty.call(GOOGLE_SERVICES, value);
+}
+
+function decodeKey(raw) {
+  if (!raw) return null;
+  try {
+    const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    if (bin.length !== 32) return null;
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  } catch { return null; }
+}
+
+export function googleConfig(env, requestUrl = "") {
+  const clientId = envString(env, "GOOGLE_OAUTH_CLIENT_ID");
+  const clientSecret = envString(env, "GOOGLE_OAUTH_CLIENT_SECRET");
+  const keyBytes = decodeKey(envString(env, "GOOGLE_CONNECTOR_ENCRYPTION_KEY"));
+  const sb = supabaseConfig(env);
+  const kv = env?.FATEEN_KV;
+  const kvOk = kv && typeof kv.get === "function" &&
+    typeof kv.put === "function" && typeof kv.delete === "function";
+  let redirectUri = envString(env, "GOOGLE_OAUTH_REDIRECT_URI");
+  if (!redirectUri && requestUrl) {
+    try {
+      redirectUri = `${new URL(requestUrl).origin}/api/connectors/google/callback`;
+    } catch { redirectUri = ""; }
+  }
+  let redirectOk = false;
+  try {
+    const u = new URL(redirectUri);
+    redirectOk = u.protocol === "https:" ||
+      (u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname));
+  } catch { redirectOk = false; }
+  const configured = Boolean(clientId && clientSecret && keyBytes &&
+    sb.configured && sb.serviceKey && kvOk && redirectOk);
+  return {
+    configured, clientId, clientSecret, keyBytes, redirectUri,
+    accountsConfigured: sb.configured,
+    missing: [
+      ...(!sb.configured ? ["supabase_accounts"] : []),
+      ...(sb.configured && !sb.serviceKey ? ["supabase_service_key"] : []),
+      ...(!clientId || !clientSecret ? ["google_oauth_client"] : []),
+      ...(!keyBytes ? ["encryption_key"] : []),
+      ...(!kvOk ? ["kv_state_store"] : []),
+      ...(!redirectOk ? ["redirect_uri"] : []),
+    ],
+  };
+}
+
+export function publicGoogleConfig(env) {
+  const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  return cfg.configured
+    ? { enabled: true, services: [...GOOGLE_SERVICE_IDS], readOnly: true }
+    : { enabled: false, services: [...GOOGLE_SERVICE_IDS], readOnly: true,
+        accountsConfigured: cfg.accountsConfigured };
+}
+
+// ------------------------------------------------------------ crypto
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function b64url(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64url(text) {
+  const b64 = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+async function aesKey(cfg) {
+  return crypto.subtle.importKey("raw", cfg.keyBytes, "AES-GCM", false,
+    ["encrypt", "decrypt"]);
+}
+export async function encryptSecret(cfg, plaintext, aad) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(aad) },
+    await aesKey(cfg), enc.encode(plaintext));
+  return `v1.${b64url(iv)}.${b64url(new Uint8Array(ct))}`;
+}
+export async function decryptSecret(cfg, packed, aad) {
+  const parts = String(packed || "").split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") throw new Error("bad_ciphertext");
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: unb64url(parts[1]),
+      additionalData: enc.encode(aad) },
+    await aesKey(cfg), unb64url(parts[2]));
+  return dec.decode(pt);
+}
+const tokenAad = (userId, service) => `fateen-google:${userId}:${service}`;
+const stateAad = (stateHash) => `fateen-google-state:${stateHash}`;
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function randomToken(bytes = 32) {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+// ------------------------------------------------------------ OAuth
+export async function beginGoogleConnect(env, { userId, service, requestUrl }) {
+  const cfg = googleConfig(env, requestUrl);
+  if (!cfg.configured) throw Object.assign(
+    new Error("connectors_not_configured"), { code: "connectors_not_configured" });
+  if (!isGoogleService(service) || !userId) throw Object.assign(
+    new Error("invalid_service"), { code: "invalid_service" });
+  const state = randomToken(32);
+  const verifier = randomToken(48);
+  const challenge = b64url(new Uint8Array(
+    await crypto.subtle.digest("SHA-256", enc.encode(verifier))));
+  const stateHash = await sha256Hex(state);
+  const payload = JSON.stringify({
+    userId, service, verifier,
+    exp: Date.now() + STATE_TTL_SECONDS * 1000,
+  });
+  await env.FATEEN_KV.put(
+    `google-oauth-state:${stateHash}`,
+    await encryptSecret(cfg, payload, stateAad(stateHash)),
+    { expirationTtl: STATE_TTL_SECONDS });
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.searchParams.set("client_id", cfg.clientId);
+  url.searchParams.set("redirect_uri", cfg.redirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope",
+    [...IDENTITY_SCOPES, GOOGLE_SERVICES[service].scope].join(" "));
+  url.searchParams.set("access_type", "offline");
+  url.searchParams.set("prompt", "consent");
+  url.searchParams.set("include_granted_scopes", "false");
+  url.searchParams.set("state", state);
+  url.searchParams.set("code_challenge", challenge);
+  url.searchParams.set("code_challenge_method", "S256");
+  return { authorizationUrl: url.toString(), service };
+}
+
+async function consumeState(env, cfg, state) {
+  if (!state || state.length > 200) return null;
+  const stateHash = await sha256Hex(state);
+  const key = `google-oauth-state:${stateHash}`;
+  const packed = await env.FATEEN_KV.get(key);
+  if (!packed) return null;
+  // Single-use even when exchange later fails.
+  await env.FATEEN_KV.delete(key);
+  try {
+    const payload = JSON.parse(
+      await decryptSecret(cfg, packed, stateAad(stateHash)));
+    if (!payload.userId || !isGoogleService(payload.service) ||
+        !payload.verifier || !(payload.exp > Date.now())) return null;
+    return payload;
+  } catch { return null; }
+}
+
+async function googleFetch(fetchImpl, url, init = {}, signal) {
+  const timeout = AbortSignal.timeout(15_000);
+  const res = await fetchImpl(url, {
+    ...init,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  return res;
+}
+
+async function exchangeCode(cfg, { code, verifier }, fetchImpl) {
+  const body = new URLSearchParams({
+    code, client_id: cfg.clientId, client_secret: cfg.clientSecret,
+    redirect_uri: cfg.redirectUri, grant_type: "authorization_code",
+    code_verifier: verifier,
+  });
+  const res = await googleFetch(fetchImpl, "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  if (!res.ok) throw new Error("token_exchange_failed");
+  return res.json();
+}
+
+async function fetchGoogleIdentity(accessToken, fetchImpl) {
+  const res = await googleFetch(fetchImpl,
+    "https://openidconnect.googleapis.com/v1/userinfo",
+    { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (!res.ok) throw new Error("identity_failed");
+  const me = await res.json();
+  if (!me?.sub) throw new Error("identity_failed");
+  return { sub: String(me.sub),
+    email: typeof me.email === "string" ? me.email.slice(0, 320) : "" };
+}
+
+export async function completeGoogleConnect(env, { code, state, requestUrl },
+  fetchImpl = fetch) {
+  const cfg = googleConfig(env, requestUrl);
+  if (!cfg.configured) throw Object.assign(
+    new Error("connectors_not_configured"), { code: "connectors_not_configured" });
+  const pending = await consumeState(env, cfg, state);
+  if (!pending || !code) throw Object.assign(
+    new Error("invalid_oauth_state"), { code: "invalid_oauth_state" });
+  const tokens = await exchangeCode(cfg,
+    { code, verifier: pending.verifier }, fetchImpl);
+  const granted = new Set(String(tokens.scope || "").split(/\s+/).filter(Boolean));
+  if (!tokens.access_token || !tokens.refresh_token ||
+      !granted.has(GOOGLE_SERVICES[pending.service].scope)) {
+    // Partial consent / no offline grant: store nothing.
+    if (tokens.refresh_token || tokens.access_token) {
+      await revokeGoogleToken(tokens.refresh_token || tokens.access_token,
+        fetchImpl).catch(() => {});
+    }
+    throw Object.assign(new Error("scope_not_granted"),
+      { code: "scope_not_granted", service: pending.service });
+  }
+  const identity = await fetchGoogleIdentity(tokens.access_token, fetchImpl);
+  const row = {
+    user_id: pending.userId,
+    service: pending.service,
+    google_sub: identity.sub,
+    google_email: identity.email,
+    scopes: [...granted].sort(),
+    refresh_token_ciphertext: await encryptSecret(cfg, tokens.refresh_token,
+      tokenAad(pending.userId, pending.service)),
+    connected_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    last_error: null,
+  };
+  const res = await supabaseRest(env, "", `/rest/v1/${TABLE}`, {
+    method: "POST", service: true,
+    headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+    body: JSON.stringify(row),
+  }, fetchImpl);
+  if (!res.ok) {
+    await revokeGoogleToken(tokens.refresh_token, fetchImpl).catch(() => {});
+    throw new Error("connection_store_failed");
+  }
+  return { service: pending.service, email: identity.email };
+}
+
+// ------------------------------------------------------------ store
+async function readRows(env, userId, fetchImpl, service = "") {
+  const filter = service ? `&service=eq.${encodeURIComponent(service)}` : "";
+  const res = await supabaseRest(env, "",
+    `/rest/v1/${TABLE}?user_id=eq.${encodeURIComponent(userId)}${filter}` +
+    "&select=user_id,service,google_sub,google_email,scopes," +
+    "refresh_token_ciphertext,connected_at,updated_at,last_error",
+    { service: true }, fetchImpl);
+  if (!res.ok) throw new Error("connection_read_failed");
+  const rows = await res.json();
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function googleConnectionStatus(env, userId, fetchImpl = fetch) {
+  const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  if (!cfg.configured) {
+    return { enabled: false, accountsConfigured: cfg.accountsConfigured,
+      connections: GOOGLE_SERVICE_IDS.map((service) =>
+        ({ service, connected: false })) };
+  }
+  const rows = await readRows(env, userId, fetchImpl);
+  const byService = new Map(rows.map((r) => [r.service, r]));
+  return {
+    enabled: true, readOnly: true,
+    connections: GOOGLE_SERVICE_IDS.map((service) => {
+      const row = byService.get(service);
+      return row
+        ? { service, connected: true, email: row.google_email || "",
+            scopes: row.scopes || [], connectedAt: row.connected_at,
+            needsReconnect: row.last_error === "invalid_grant" }
+        : { service, connected: false };
+    }),
+  };
+}
+
+export async function revokeGoogleToken(token, fetchImpl = fetch) {
+  if (!token) return false;
+  const res = await googleFetch(fetchImpl, "https://oauth2.googleapis.com/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }).toString(),
+  });
+  return res.ok;
+}
+
+export async function disconnectGoogle(env, { userId, service },
+  fetchImpl = fetch) {
+  const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  if (!cfg.configured) throw Object.assign(
+    new Error("connectors_not_configured"), { code: "connectors_not_configured" });
+  if (!isGoogleService(service)) throw Object.assign(
+    new Error("invalid_service"), { code: "invalid_service" });
+  const [row] = await readRows(env, userId, fetchImpl, service);
+  let revoked = false;
+  if (row?.refresh_token_ciphertext) {
+    try {
+      const refresh = await decryptSecret(cfg, row.refresh_token_ciphertext,
+        tokenAad(userId, service));
+      revoked = await revokeGoogleToken(refresh, fetchImpl);
+    } catch { revoked = false; }
+  }
+  const res = await supabaseRest(env, "",
+    `/rest/v1/${TABLE}?user_id=eq.${encodeURIComponent(userId)}` +
+    `&service=eq.${encodeURIComponent(service)}`,
+    { method: "DELETE", service: true }, fetchImpl);
+  if (!res.ok) throw new Error("connection_delete_failed");
+  // Local deletion always happens; Google-side revoke is reported
+  // honestly (user can also revoke in their Google Account).
+  return { service, disconnected: true, revokedAtGoogle: revoked };
+}
+
+export async function deleteAllGoogleConnections(env, userId,
+  fetchImpl = fetch) {
+  const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  if (!cfg.configured) return { deleted: 0, skipped: true };
+  const rows = await readRows(env, userId, fetchImpl);
+  for (const row of rows) {
+    if (!isGoogleService(row.service)) continue;
+    try {
+      const refresh = await decryptSecret(cfg, row.refresh_token_ciphertext,
+        tokenAad(userId, row.service));
+      await revokeGoogleToken(refresh, fetchImpl);
+    } catch { /* deletion below still proceeds */ }
+  }
+  const res = await supabaseRest(env, "",
+    `/rest/v1/${TABLE}?user_id=eq.${encodeURIComponent(userId)}`,
+    { method: "DELETE", service: true }, fetchImpl);
+  if (!res.ok) throw new Error("connection_delete_failed");
+  return { deleted: rows.length };
+}
+
+// Mint a short-lived access token for one connected service.
+// Throws coded errors the tool layer turns into honest messages.
+export async function googleAccessToken(env, { userId, service, signal },
+  fetchImpl = fetch) {
+  const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  if (!cfg.configured) throw Object.assign(
+    new Error("connectors_not_configured"), { code: "connectors_not_configured" });
+  const [row] = await readRows(env, userId, fetchImpl, service);
+  if (!row) throw Object.assign(new Error("not_connected"),
+    { code: "not_connected", service });
+  if (!(row.scopes || []).includes(GOOGLE_SERVICES[service].scope)) {
+    throw Object.assign(new Error("scope_not_granted"),
+      { code: "scope_not_granted", service });
+  }
+  let refresh;
+  try {
+    refresh = await decryptSecret(cfg, row.refresh_token_ciphertext,
+      tokenAad(userId, service));
+  } catch {
+    throw Object.assign(new Error("needs_reconnect"),
+      { code: "needs_reconnect", service });
+  }
+  const res = await googleFetch(fetchImpl, "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: cfg.clientId, client_secret: cfg.clientSecret,
+      refresh_token: refresh, grant_type: "refresh_token",
+    }).toString(),
+  }, signal);
+  if (!res.ok) {
+    let code = "google_token_failed";
+    try {
+      const body = await res.json();
+      if (body?.error === "invalid_grant") code = "needs_reconnect";
+    } catch { /* keep generic */ }
+    if (code === "needs_reconnect") {
+      await supabaseRest(env, "",
+        `/rest/v1/${TABLE}?user_id=eq.${encodeURIComponent(userId)}` +
+        `&service=eq.${encodeURIComponent(service)}`,
+        { method: "PATCH", service: true,
+          body: JSON.stringify({ last_error: "invalid_grant",
+            updated_at: new Date().toISOString() }) },
+        fetchImpl).catch(() => {});
+    }
+    throw Object.assign(new Error(code), { code, service,
+      retryable: res.status >= 500 || res.status === 429 });
+  }
+  const tokens = await res.json();
+  if (!tokens.access_token) throw Object.assign(
+    new Error("google_token_failed"), { code: "google_token_failed" });
+  return tokens.access_token;
+}
+
+// ------------------------------------------------- approval context
+// A connector read runs only when the user's own latest request (or
+// the background task objective they wrote) explicitly names that
+// service/data. OAuth consent is standing permission to connect;
+// this is per-request approval to read. Negations fail closed.
+const SERVICE_SIGNALS = {
+  gmail: /\b(gmail|inbox|e-?mail|mail)\b|بريد|إيميل|ايميل|رسائل(?:ي)?\s*(?:في\s*)?(?:البريد|الجيميل)|جيميل/i,
+  calendar: /\b(calendar|schedule|appointments?|meetings?|events?)\b|تقويم|مواعيد|موعدي|اجتماعات|جدول(?:ي)?\s*(?:اليوم|الأسبوع|الاسبوع)?/i,
+  drive: /\b(google\s+drive|drive|my\s+(?:files?|documents?|docs?))\b|درايف|ملفاتي|مستنداتي|ملف(?:ات)?\s+(?:في\s+)?(?:درايف|Drive)/i,
+};
+const READ_NEGATION =
+  /\b(?:don'?t|do not|never|without)\b[^.\n]{0,40}\b(?:read|check|open|search|access|look)\b|(?:لا|بدون)\s*(?:تقرأ|تفحص|تفتح|تبحث|تصل|تشيك|تطّلع|تطلع)/i;
+
+export function approvedGoogleServices(text) {
+  const value = String(text || "").slice(0, 20_000);
+  if (!value.trim() || READ_NEGATION.test(value)) return [];
+  return GOOGLE_SERVICE_IDS.filter((s) => SERVICE_SIGNALS[s].test(value));
+}
+
+export function normalizeConnectorContext(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (typeof value.userId !== "string" || !value.userId ||
+      value.userId.length > 200) return null;
+  const approved = Array.isArray(value.approvedServices)
+    ? [...new Set(value.approvedServices.filter(isGoogleService))] : [];
+  if (!approved.length) return null;
+  return Object.freeze({ userId: value.userId,
+    approvedServices: Object.freeze(approved) });
+}

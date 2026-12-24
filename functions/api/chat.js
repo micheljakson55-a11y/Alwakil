@@ -137,6 +137,9 @@ import {
 import { resolveGeminiModel } from "../_providers/gemini.js";
 import { classifyRequest } from "../_agent/unified.js";
 import { specialistPrompt } from "../_agent/specialists.js";
+import { bearerToken, verifySupabaseUser } from "../_security/supabase.js";
+import { approvedGoogleServices, googleConfig }
+  from "../_connectors/google.js";
 import {
   createArtifact as storeArtifact,
   createCheckpoint as storeCheckpoint,
@@ -1116,7 +1119,7 @@ export function createTaskEventTranslator() {
 // reported in-band with task state and artifacts.
 async function agentStreamingResponse({
   env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
-  onAgentSuccess, projectContext = null,
+  onAgentSuccess, projectContext = null, connectorContext = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1137,6 +1140,7 @@ async function agentStreamingResponse({
     env,
     origin,
     projectContext,
+    connectorContext,
     model: parsed.model,
     systemPrompt: adapterOpts.systemPrompt,
     messages: parsed.messages,
@@ -1522,6 +1526,35 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     projectContext = foregroundProjectContext(session);
   }
 
+  // Connector approval context: verified Fateen account (foreground
+  // JWT, or background task owner -> account link in KV) + services
+  // explicitly named in the user's own request/objective. Body/model
+  // fields cannot create it; absent approval means no connector read.
+  let connectorContext = null;
+  if (googleConfig(env, request.url).configured) {
+    const rawRequest = lastUserMessage(parsed.messages);
+    const objective = parsed.background
+      ? (rawRequest.match(/Objective:\n([\s\S]*?)(?:\n\nUser clarifications|\n\nPlan:|$)/)?.[1] || "")
+      : rawRequest;
+    const approvedServices = approvedGoogleServices(objective);
+    if (approvedServices.length) {
+      let accountUserId = "";
+      if (parsed.background && worker && projectContext?.ownerId) {
+        try {
+          accountUserId = await env.FATEEN_KV?.get(
+            `account-owner:${projectContext.ownerId}`) || "";
+        } catch { accountUserId = ""; }
+      } else if (!worker) {
+        const account = await verifySupabaseUser(
+          env, bearerToken(request)).catch(() => null);
+        accountUserId = account?.id || "";
+      }
+      if (accountUserId) {
+        connectorContext = { userId: accountUserId, approvedServices };
+      }
+    }
+  }
+
   const hasAttachments = parsed.attachments.length > 0;
   // V5 routing. A background step message names its specialist
   // explicitly ("Specialist: research. …"); honour that over keywords.
@@ -1626,6 +1659,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
       origin: new URL(request.url).origin,
       env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, log,
       projectContext,
+      connectorContext,
       onAgentSuccess: (result) => persistAgentSuccess(env, parsed, result),
     });
   }
@@ -1637,6 +1671,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
         env,
         origin: new URL(request.url).origin,
         projectContext,
+        connectorContext,
         model: parsed.model,
         systemPrompt: adapterOpts.systemPrompt,
         messages: parsed.messages,

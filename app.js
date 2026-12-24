@@ -351,6 +351,7 @@
     renderCompanion(); renderMemories(); renderMemorySyncNote();
     renderTaskHistory(); renderServerTasks(true);
     renderIdeas(); renderGoals();
+    document.dispatchEvent(new CustomEvent("fateen:lang"));
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -3449,9 +3450,14 @@
   }
   function postChat(payload, signal) {
     function send() {
+      var acct = loadJSON("fateen_account_v1", null);
+      var headers = { "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json" };
+      if (acct && acct.accessToken && acct.expiresAt > Date.now())
+        headers.Authorization = "Bearer " + acct.accessToken;
       return fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
+        headers: headers,
         body: JSON.stringify(payload),
         credentials: "same-origin",
         signal: signal
@@ -3717,19 +3723,29 @@
     start.appendChild(grid); box.appendChild(start);
     var connect = productSection("ideasConnect");
     var list = document.createElement("div"); list.className = "connector-list";
-    [["ideaGmailTitle","ideaGmailDesc"],["ideaCalendarTitle","ideaCalendarDesc"],["ideaDriveTitle","ideaDriveDesc"]]
+    [["gmail","ideaGmailTitle","ideaGmailDesc"],
+     ["calendar","ideaCalendarTitle","ideaCalendarDesc"],
+     ["drive","ideaDriveTitle","ideaDriveDesc"]]
     .forEach(function (keys) {
       var row = document.createElement("div"); row.className = "connector-row";
-      var meta = document.createElement("div");
-      var strong = document.createElement("strong"); strong.textContent = t(keys[0]);
-      var span = document.createElement("span"); span.textContent = t(keys[1]);
-      meta.append(strong, span);
+      row.dataset.connector = keys[0];
+      var meta = document.createElement("div"); meta.className = "connector-meta";
+      var strong = document.createElement("strong"); strong.textContent = t(keys[1]);
+      var span = document.createElement("span"); span.textContent = t(keys[2]);
+      var email = document.createElement("span");
+      email.className = "connector-email"; email.dir = "ltr"; email.hidden = true;
+      meta.append(strong, span, email);
+      var actions = document.createElement("div");
+      actions.className = "connector-actions";
       var badge = document.createElement("span"); badge.className = "connector-state";
       badge.textContent = t("connectorNotConnected");
-      row.append(meta, badge); list.appendChild(row);
+      actions.appendChild(badge);
+      row.append(meta, actions); list.appendChild(row);
     });
-    var note = document.createElement("p"); note.className = "product-note";
+    var note = document.createElement("p");
+    note.className = "product-note connector-note";
     note.textContent = t("connectorSoonNote");
+    if (window.FATEEN_CONNECTORS) window.FATEEN_CONNECTORS.hydrate(list, note);
     connect.append(list, note); box.appendChild(connect);
     var saved = productSection("ideasSaved");
     var form = document.createElement("form"); form.className = "product-add";

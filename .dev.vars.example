@@ -70,3 +70,12 @@ LOG_CHAT=                        # 0 = turn off the one-line JSON request logs f
 # --- browser-worker/ (separate Worker; set with wrangler, not in Pages) --
 # BROWSER_RUNTIME_TOKEN [secret], MAX_SESSIONS, MAX_ACTIONS_PER_SESSION,
 # SESSION_INACTIVITY_MS, SESSION_TTL_MS (legacy); binding BROWSER (Browser Run)
+
+# --- Accounts + Google connectors (dormant until all set) -------------
+SUPABASE_URL=                    # https://<project>.supabase.co
+SUPABASE_ANON_KEY=               # public by design (RLS)
+SUPABASE_SERVICE_ROLE_KEY=       # [secret] server-only
+GOOGLE_OAUTH_CLIENT_ID=          # [secret] Web application client
+GOOGLE_OAUTH_CLIENT_SECRET=      # [secret]
+GOOGLE_CONNECTOR_ENCRYPTION_KEY= # [secret] base64 32 random bytes
+GOOGLE_OAUTH_REDIRECT_URI=       # optional; default <origin>/api/connectors/google/callback

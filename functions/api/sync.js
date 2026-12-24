@@ -26,6 +26,8 @@ import { bearerToken, supabaseConfig, supabaseRest, verifySupabaseUser }
   from "../_security/supabase.js";
 import { sessionFromRequest } from "../_security/session.js";
 import { isValidGuestId } from "../_db.js";
+import { deleteAllGoogleConnections, googleConnectionStatus }
+  from "../_connectors/google.js";
 
 const MAX_STATE_BYTES = 900_000;
 
@@ -142,9 +144,12 @@ export async function handleSync(context, fetchImpl = fetch) {
 
     if (body.action === "export") {
       const row = await readRow(env, token, user.id, fetchImpl);
+      // Connector metadata only — tokens are never exported.
+      const google = await googleConnectionStatus(env, user.id, fetchImpl)
+        .catch(() => ({ enabled: false, connections: [] }));
       return jsonResponse({ exportedAt: new Date().toISOString(), user,
         revision: row?.revision ?? 0, state: row?.state ?? null,
-        linkedGuestId: row?.guest_id ?? null });
+        linkedGuestId: row?.guest_id ?? null, googleConnectors: google });
     }
 
     if (body.action === "delete-account") {
@@ -156,6 +161,14 @@ export async function handleSync(context, fetchImpl = fetch) {
           "Account deletion is not configured on the server yet. Nothing was deleted.");
       }
       const row = await readRow(env, token, user.id, fetchImpl);
+      // 0) revoke + delete Google connector grants first; failure
+      //    here deletes nothing else and is reported honestly.
+      try {
+        await deleteAllGoogleConnections(env, user.id, fetchImpl);
+      } catch {
+        return errorResponse(502, "connector_delete_failed",
+          "Google connections could not be removed yet. Nothing else was deleted; please retry.");
+      }
       // 1) sync row (as user, RLS), 2) KV link markers, 3) auth user.
       // KV guest payload deletion stays with /api/account delete,
       // which the client calls first while its session is valid.

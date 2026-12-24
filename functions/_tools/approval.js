@@ -24,7 +24,7 @@
 // to a consequential browser click/type: it is refused with
 // approval_required, never silently performed.
 
-const ALLOWED_LEVELS = new Set(["read", "artifact", "browser", "code"]);
+const ALLOWED_LEVELS = new Set(["read", "artifact", "browser", "code", "connector_read"]);
 
 export function toolPermissionLevel(tool) {
   return tool?.permission?.level || tool?.risk || "external";
@@ -51,7 +51,7 @@ export function evaluateApproval({ tool, args, browserElement, pageUrl } = {}) {
     }
   }
   if (ALLOWED_LEVELS.has(level) && !tool.permission?.requiresApproval) {
-    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : "artifact_only" };
+    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : level === "connector_read" ? "connector_explicit_request_gate" : "artifact_only" };
   }
   return {
     decision: "needs_approval",

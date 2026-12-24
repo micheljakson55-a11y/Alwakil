@@ -1051,3 +1051,13 @@ html[lang="en"] .product-head h2{font-family:var(--font);letter-spacing:-.03em}
 .account-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
 #accountBox .ftue-auth-form{display:grid;gap:.6rem;margin-top:.75rem}
 #accountBox .ftue-auth-status:empty{display:none}
+
+.connector-actions{display:flex;gap:8px;align-items:center;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.connector-state.is-connected{color:var(--text)!important;border-color:var(--border-strong)}
+.connector-email{overflow-wrap:anywhere}
+#googleConnectorsBox .connector-row{padding:14px 2px}
+@media(max-width:700px){.connector-row{flex-wrap:wrap}.connector-actions{width:100%;justify-content:flex-start}}
+.connector-row>.connector-meta{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.connector-row>.connector-actions{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:8px;flex:none}
+.connector-state{white-space:nowrap}
+@media(max-width:700px){.connector-row>.connector-actions{width:auto;justify-content:flex-start}}

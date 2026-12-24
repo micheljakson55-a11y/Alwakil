@@ -41,9 +41,11 @@ import { disabledTools } from "./disabled.js";
 import { browserTools } from "./browser.js";
 import { codeTools, createProjectStore } from "./code.js";
 import { normalizeProjectContext } from "../_security/project-context.js";
+import { googleConnectorTools } from "./google-connectors.js";
+import { normalizeConnectorContext } from "../_connectors/google.js";
 
 export { ToolError, isRetryableToolError, evaluateApproval };
-export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore };
+export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -75,6 +77,7 @@ export const toolRegistry = createToolRegistry([
   createFileTool,
   ...browserTools,
   ...codeTools,
+  ...googleConnectorTools,
   ...disabledTools,
 ]);
 
@@ -145,7 +148,7 @@ export function prepareToolCall(registry, { name, args, env } = {}) {
 // args } with no tool ref) resolves the handler by name and does NOT
 // re-run schema/validate/approval — that decision was made and
 // persisted before the original execution attempt.
-export async function executePreparedTool(registry, prepared, { env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
+export async function executePreparedTool(registry, prepared, { env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext } = {}) {
   if (!prepared?.ok) {
     throw prepared?.error ||
       new ToolError(400, "unknown_tool", `Unknown tool "${prepared?.name}".`);
@@ -157,13 +160,14 @@ export async function executePreparedTool(registry, prepared, { env, signal, fet
   return tool.handler(prepared.args, {
     env, signal, fetchImpl, origin, projectStore,
     projectContext: normalizeProjectContext(projectContext),
+    connectorContext: normalizeConnectorContext(connectorContext),
   });
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext } = {}) {
   const prepared = prepareToolCall(registry, { name, args, env });
   return executePreparedTool(registry, prepared, {
-    env, signal, fetchImpl, origin, projectStore, projectContext,
+    env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext,
   });
 }
 
@@ -187,7 +191,7 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
   }
   if (off.length > 0) {
     parts.push(
-      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending, no actions in the user's accounts; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
+      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending and no write actions in the user's accounts; Google connector reads only when listed above, connected, and explicitly requested; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
     );
   }
   parts.push(
