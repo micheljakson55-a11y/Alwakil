@@ -183,13 +183,14 @@ test("fixed app shell: page never scrolls, only messages do", () => {
   assert.match(css, /--content-w:720px/);
 });
 
-test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
+test("pure black, lighter bubble, English sans/Arabic serif, fading typewriter", () => {
   const css = read("styles.css");
   assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
-  assert.match(css, /--user-bubble:#1d3448/);
+  assert.match(css, /--user-bubble:#213c53/); /* 15% lighter */
+  assert.match(css, /--user-bubble:#e0ebf5/);
   assert.match(css, /--glow:none/);
-  assert.match(css, /\.msg-body\{[^}]*font-size:19px/);
-  assert.match(css, /\.msg-body:dir\(rtl\)\{font-size:20\.5px/);
+  assert.match(css, /\.msg-body\{[^}]*font-family:var\(--font\);[^}]*font-size:19\.5px/);
+  assert.match(css, /\.msg-body:dir\(rtl\)\{font-family:var\(--font-display\);font-size:20\.5px/);
   const app = read("app.js");
   assert.match(app, /function pushDelta/);
   assert.match(app, /prefers-reduced-motion: reduce/);
@@ -226,7 +227,7 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v8/);
+  assert.match(read("sw.js"), /alwakil-shell-v9/);
   // icon-only nav: DOM Ideas,Chat,Goals + direction:ltr pins visual
   // Ideas-left, Chat-center, Goals-right in Arabic AND English
   const navStart = html.indexOf('id="bottomNav"');
@@ -242,10 +243,21 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
   assert.ok(!/border-top:1px/.test(navCss), "no divider above bottom nav");
   assert.match(css, /\.bottom-nav-item\.is-active svg\{[^}]*drop-shadow/);
   assert.ok(!/\.bottom-nav-item\.is-active\{[^}]*background/.test(css), "glow on icon only, no box");
-  // composer like reference: pill, + / mic / white waveform, send on text, stop square
-  for (const id of ["micBtn", "voiceBtn"]) assert.ok(html.includes(`id="${id}"`), id);
+  // composer: exactly + / mic / send (mic beside send, + opposite), no waveform
+  for (const gone of ["voiceBtn", "voice-btn", "nav-dot", "is-generating", "is-unread"]) {
+    assert.ok(!(html + css + app).includes(gone), `obsolete ${gone} still present`);
+  }
+  assert.ok(!/\.bottom-nav-item\.is-active::after/.test(css), "no active nav dot");
+  const order = ["attachBtn", "composerInput", "micBtn", "sendBtn"].map((id) => html.indexOf(`id="${id}"`));
+  assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])), "composer order + input mic send");
   assert.match(css, /\.composer\{[^}]*border-radius:999px/);
-  assert.match(css, /\.voice-btn\{[^}]*background:#f5f5f5/);
+  assert.match(css, /\.composer\{[^}]*padding:5px 6px/); /* slimmer vertically */
+  assert.match(css, /\.attach-btn\{width:44px;height:44px/);
+  assert.match(css, /\.bottom-nav-item\.is-active svg\{[^}]*drop-shadow\(0 0 3px[^}]*drop-shadow\(0 0 22px/);
+  // streaming fade tail: word-boundary chunks, negative delay, opacity only
+  assert.match(css, /\.stream-fade\{animation:stream-fade-in \.45s/);
+  assert.match(app, /function updateFadeLedger/);
+  assert.match(app, /animationDelay = \(-\(now - seg\.born\)\)/);
   assert.match(app, /SpeechRecognition \|\| window\.webkitSpeechRecognition/);
   assert.match(app, /ar-SA/); assert.match(app, /en-US/);
   assert.match(app, /dictateUnsupported/); assert.match(app, /dictateDenied/);

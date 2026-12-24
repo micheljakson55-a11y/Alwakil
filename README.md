@@ -13,12 +13,13 @@ IBM Plex Sans Arabic body text, Source Serif 4 + Noto Naskh Arabic
 display headings, via Google Fonts with a system fallback stack
 (CSP allows only `fonts.googleapis.com`/`fonts.gstatic.com` externally;
 offline visits fall back gracefully). Pure-black dark theme, Claude-style pill composer (near-black fill,
-thin neutral border, no green frame) with + attach, mic + white
-waveform voice-dictation buttons (Web Speech API speech-to-text into
-the composer, ar-SA/en-US, honest unsupported/denied notices — not a
-voice conversation; send arrow replaces the waveform once text is
-present, stop is a small square glyph while generating), large
-elegant serif message text (Noto Naskh Arabic / Source Serif 4),
+thin neutral border, no green frame) with exactly three actions —
++ attach on one side, mic dictation beside the send arrow on the
+other (Web Speech API speech-to-text into the composer, ar-SA/en-US,
+honest unsupported/denied notices — not a voice conversation; stop
+is a small square glyph while generating), message text in clean
+Inter sans for English and elegant Noto Naskh serif for Arabic,
+streamed replies typing continuously with a fading word tail,
 assistant replies as clean plain white text, user messages in
 dark blue-grey bubbles, suggestion cards on the empty state, bottom-sheet
 panels on mobile, `Ctrl/⌘+K` for a new chat, and

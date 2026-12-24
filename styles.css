@@ -18,7 +18,7 @@ html[data-theme="dark"]{
   --accent:#f5f5f5; --accent-strong:#d9d9d9; --accent-ink:#000000;
   --accent-soft:rgba(255,255,255,.08); --accent-ring:rgba(255,255,255,.22);
   --gold:#b4b4b4; --danger:#f0857d; --danger-soft:rgba(240,133,125,.12);
-  --user-bubble:#1d3448; --code-bg:#000000; --composer-bg:#1f1f1f; --composer-border:#383838; --composer-focus-border:#454545; --composer-btn-bg:#f5f5f5; --composer-btn-ink:#000000;
+  --user-bubble:#213c53; --code-bg:#000000; --composer-bg:#1f1f1f; --composer-border:#383838; --composer-focus-border:#454545; --composer-btn-bg:#f5f5f5; --composer-btn-ink:#000000;
   --shadow-sm:0 1px 2px rgba(0,0,0,.35),0 4px 16px rgba(0,0,0,.25);
   --shadow:0 24px 64px rgba(0,0,0,.55),0 4px 18px rgba(0,0,0,.35);
   --composer-shadow:0 12px 40px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.3);
@@ -32,7 +32,7 @@ html[data-theme="light"]{
   --accent:#171717; --accent-strong:#000000; --accent-ink:#ffffff;
   --accent-soft:rgba(0,0,0,.06); --accent-ring:rgba(0,0,0,.18);
   --gold:#5c5c5c; --danger:#b3372e; --danger-soft:rgba(179,55,46,.08);
-  --user-bubble:#dbe7f3; --code-bg:#171717; --composer-bg:#f0f0f0; --composer-border:#f0f0f0; --composer-focus-border:#d9d9d9; --composer-btn-bg:#111111; --composer-btn-ink:#ffffff;
+  --user-bubble:#e0ebf5; --code-bg:#171717; --composer-bg:#f0f0f0; --composer-border:#f0f0f0; --composer-focus-border:#d9d9d9; --composer-btn-bg:#111111; --composer-btn-ink:#ffffff;
   --shadow-sm:0 1px 2px rgba(40,45,35,.06),0 4px 16px rgba(40,45,35,.07);
   --shadow:0 24px 64px rgba(40,45,35,.20),0 4px 18px rgba(40,45,35,.10);
   --composer-shadow:0 12px 36px rgba(40,45,35,.14),0 2px 8px rgba(40,45,35,.07);
@@ -219,9 +219,9 @@ html[dir="rtl"] .suggestion:hover .suggestion-arrow{transform:scaleX(-1) transla
 .messages{display:flex;flex-direction:column;gap:26px;width:100%}
 .msg{display:flex;flex-direction:column;gap:7px;animation:rise .4s var(--ease) both}
 .msg-user{align-items:stretch}
-.msg-body{max-width:100%;min-width:0;overflow-wrap:break-word;font-family:var(--font-display);
-  font-size:19px;font-weight:400;line-height:1.75;color:var(--text)}
-.msg-body:dir(rtl){font-size:20.5px;line-height:1.9}
+.msg-body{max-width:100%;min-width:0;overflow-wrap:break-word;font-family:var(--font);
+  font-size:19.5px;font-weight:400;line-height:1.65;letter-spacing:-.011em;color:var(--text)}
+.msg-body:dir(rtl){font-family:var(--font-display);font-size:20.5px;line-height:1.9;letter-spacing:normal}
 .msg-assistant{align-items:flex-start}
 .msg-assistant .msg-body{color:#f5f5f5;max-width:94%;margin-right:auto;text-align:start}
 html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
@@ -245,6 +245,8 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
   border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);
   border-radius:16px;padding:13px 16px;font-size:14.5px}
 .msg-error strong{color:var(--danger);display:block;margin-bottom:2px}
+.stream-fade{animation:stream-fade-in .45s ease-out both}
+@keyframes stream-fade-in{from{opacity:0}to{opacity:1}}
 .typing{display:inline-flex;align-items:center;gap:10px;padding:6px 0}
 .typing-dots{display:inline-flex;gap:5px}
 .typing-dots i{width:7px;height:7px;border-radius:50%;background:var(--muted);
@@ -283,9 +285,9 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
 .composer-wrap{flex:none;padding:6px 14px 10px;
   background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 82%,transparent) 34%)}
 .composer-inner{max-width:var(--content-w);margin:0 auto}
-.composer{display:flex;align-items:center;gap:6px;
+.composer{display:flex;align-items:center;gap:5px;
   background:var(--composer-bg);
-  border:1px solid var(--composer-border);border-radius:999px;padding:6px;
+  border:1px solid var(--composer-border);border-radius:999px;padding:5px 6px;
   box-shadow:var(--composer-shadow);
   transition:border-color .2s ease,box-shadow .2s ease}
 .composer.is-multiline{align-items:flex-end;border-radius:28px}
@@ -293,31 +295,25 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
   box-shadow:var(--composer-shadow)}
 .composer :focus-visible{outline:2px solid var(--text);outline-offset:2px}
 .composer ::selection{background:rgba(128,128,128,.35)}
-.composer textarea{flex:1;border:0;background:none;resize:none;padding:11px 8px;max-height:180px;
-  line-height:1.55;font-size:18px;min-height:48px;min-width:0}
+.composer textarea{flex:1;border:0;background:none;resize:none;padding:9px 8px;max-height:180px;
+  line-height:1.5;font-size:18px;min-height:44px;min-width:0}
 .composer textarea::placeholder{color:var(--faint)}
 html[lang="ar"] .composer textarea{line-height:1.6}
 .composer textarea:focus-visible{outline:none}
-.attach-btn{width:48px;height:48px;border-radius:50%;flex:none;background:#2b2b2b;color:#f0f0f0}
+.attach-btn{width:44px;height:44px;border-radius:50%;flex:none;background:#2b2b2b;color:#f0f0f0}
 html[data-theme="light"] .attach-btn{background:#e3e3e3;color:#222}
 .attach-btn:hover{background:#383838}
 html[data-theme="light"] .attach-btn:hover{background:#d6d6d6}
-.attach-btn svg{width:24px;height:24px;stroke-width:1.7}
-.mic-btn{width:48px;height:48px;border-radius:50%;flex:none;background:#2b2b2b;color:#e8e8e8}
+.attach-btn svg{width:22px;height:22px;stroke-width:1.7}
+.mic-btn{width:44px;height:44px;border-radius:50%;flex:none;background:#2b2b2b;color:#e8e8e8}
 html[data-theme="light"] .mic-btn{background:#e3e3e3;color:#222}
 .mic-btn:hover{background:#383838}
 html[data-theme="light"] .mic-btn:hover{background:#d6d6d6}
-.mic-btn svg{width:23px;height:23px}
-.voice-btn{width:48px;height:48px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
-  background:#f5f5f5;color:#111;transition:transform .12s ease,filter .18s ease}
-html[data-theme="light"] .voice-btn{background:#111;color:#fff}
-.voice-btn svg{width:24px;height:24px;stroke-width:2.1}
-.voice-btn:hover{filter:brightness(.94)}
-.voice-btn:active{transform:scale(.92)}
-.mic-btn.is-listening,.voice-btn.is-listening{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #f5f5f5;animation:dictate-pulse 1.3s ease-in-out infinite}
+.mic-btn svg{width:21px;height:21px}
+html[data-theme="light"] .mic-btn.is-listening{box-shadow:0 0 0 2px var(--bg),0 0 0 4px #f5f5f5;animation:dictate-pulse 1.3s ease-in-out infinite}
 @keyframes dictate-pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.35)}}
-@media (prefers-reduced-motion:reduce){.mic-btn.is-listening,.voice-btn.is-listening{animation:none}}
-.send-btn{width:48px;height:48px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
+@media (prefers-reduced-motion:reduce){.mic-btn.is-listening{animation:none}}
+.send-btn{width:44px;height:44px;border:0;border-radius:50%;display:grid;place-items:center;flex:none;
   background:var(--composer-btn-bg);color:var(--composer-btn-ink);
   box-shadow:none;
   transition:filter .18s ease,transform .12s ease,opacity .18s ease,background .18s ease}
@@ -327,7 +323,7 @@ html[data-theme="light"] .voice-btn{background:#111;color:#fff}
 .send-btn:disabled{background:var(--surface-3);color:var(--faint);box-shadow:none;opacity:1}
 /* Stop: small square glyph in a compact round button at the composer's side.
    46px hit area for touch; the visible mark stays tiny and quiet. */
-.stop-btn{width:48px;height:48px;border:0;border-radius:50%;flex:none;
+.stop-btn{width:44px;height:44px;border:0;border-radius:50%;flex:none;
   display:grid;place-items:center;background:var(--surface-2);
   transition:background .18s ease,transform .12s ease}
 .stop-btn:hover{background:var(--surface-3)}
@@ -469,7 +465,7 @@ button.tool-card:active{transform:scale(.99)}
   .chat-inner{padding-inline:14px}
   .msg-user .msg-body{max-width:88%}
   .msg-body:dir(rtl){font-size:19.5px}
-  .msg-body{font-size:18px}
+  .msg-body{font-size:19px}
   .empty-mark{width:56px;height:56px;font-size:32px;border-radius:19px;margin-bottom:16px}
   .lang-btn{padding-inline:11px}
   .topbar{padding-inline:10px}
@@ -539,13 +535,9 @@ html[lang="ar"] .placeholder-inner h2{line-height:1.6}
 .bottom-nav-item:active{transform:scale(.94)}
 /* glow lives on the icon itself only — no box, pill, or bar behind it */
 .bottom-nav-item.is-active{color:var(--text)}
-.bottom-nav-item.is-active svg{opacity:1;filter:drop-shadow(0 0 6px rgba(255,255,255,.85)) drop-shadow(0 0 16px rgba(255,255,255,.45))}
-.bottom-nav-item.is-active::after{content:"";position:absolute;bottom:3px;left:50%;transform:translateX(-50%);width:4px;height:4px;border-radius:50%;background:var(--text)}
-html[data-theme="light"] .bottom-nav-item.is-active svg{filter:drop-shadow(0 0 6px rgba(0,0,0,.35)) drop-shadow(0 0 14px rgba(0,0,0,.2))}
+.bottom-nav-item.is-active svg{opacity:1;stroke-width:2.1;filter:drop-shadow(0 0 3px rgba(255,255,255,.95)) drop-shadow(0 0 10px rgba(255,255,255,.55)) drop-shadow(0 0 22px rgba(255,255,255,.28))}
+html[data-theme="light"] .bottom-nav-item.is-active svg{filter:drop-shadow(0 0 3px rgba(0,0,0,.45)) drop-shadow(0 0 10px rgba(0,0,0,.28)) drop-shadow(0 0 20px rgba(0,0,0,.16))}
 .bottom-nav-icon{position:relative;display:grid;place-items:center}
-.nav-dot{display:none;position:absolute;top:-2px;inset-inline-end:-7px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
-.bottom-nav-item.is-generating .nav-dot{display:block;animation:stop-pulse 1.4s ease-in-out infinite}
-.bottom-nav-item.is-unread .nav-dot{display:block}
 @media (max-height:520px){
   :root{--bottom-nav-h:54px}
   .bottom-nav{padding-block:4px}
@@ -571,3 +563,5 @@ html[dir="rtl"] #navChatBtn svg{transform:scaleX(-1)} /* mirror chat tail in Ara
 
 .sidebar-toggle-row{display:flex;align-items:center;gap:6px}
 .chat-title{text-align:center;color:var(--muted)}
+
+html[lang="en"] .empty-state h2,html[lang="en"] .placeholder-inner h2{font-family:var(--font);font-weight:500;letter-spacing:-.02em}

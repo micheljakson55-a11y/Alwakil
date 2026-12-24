@@ -20,7 +20,7 @@
   ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
    "usageMini","chatTitle","topNewChatBtn","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
-   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","voiceBtn","toolGrid",
+   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
@@ -643,24 +643,20 @@
   function setGenerating(on) {
     generating = on;
     if (on) stopDictation();
-    if (els.navChatBtn) els.navChatBtn.classList.toggle("is-generating", on);
     updateSendState();
   }
-  /* Composer button states (Claude-like):
-     empty -> mic + white waveform; has text/files -> mic + send arrow;
-     listening -> mic + waveform (both stop dictation); generating -> stop square. */
+  /* Composer has exactly three actions: + on one side, mic beside send
+     on the other. Send stays visible (quiet/disabled when empty) so the
+     layout never jumps; while generating it becomes the stop square. */
   function updateSendState() {
     var has = els.composerInput.value.trim().length > 0 || pendingAttachments.length > 0;
     els.stopBtn.hidden = !generating;
-    els.sendBtn.hidden = generating || !has;
+    els.sendBtn.hidden = generating;
     els.sendBtn.disabled = generating || !has;
     if (els.micBtn) els.micBtn.hidden = generating;
-    if (els.voiceBtn) els.voiceBtn.hidden = generating || has;
     var ae = document.activeElement;
     if (ae && ae.hidden) {
-      var next = generating ? els.stopBtn
-        : ae === els.voiceBtn ? (has ? els.sendBtn : els.micBtn)
-        : els.composerInput;
+      var next = generating ? els.stopBtn : els.composerInput;
       if (next && !next.hidden) next.focus();
     }
   }
@@ -668,7 +664,7 @@
     els.composerInput.style.height = "auto";
     var h = els.composerInput.scrollHeight;
     els.composerInput.style.height = Math.min(h, 180) + "px";
-    els.composerForm.classList.toggle("is-multiline", h > 64);
+    els.composerForm.classList.toggle("is-multiline", h > 58);
   }
 
   /* ---------------- voice dictation (speech-to-text into composer) ----
@@ -677,7 +673,7 @@
   var recognition = null, listening = false, wantListening = false;
   var dictateBase = "", dictateFinal = "", dictateSession = 0, dictateFatal = false, dictateEmptyRestarts = 0;
   function syncDictationUI() {
-    [els.micBtn, els.voiceBtn].forEach(function (btn) {
+    [els.micBtn].forEach(function (btn) {
       if (!btn) return;
       btn.classList.toggle("is-listening", listening);
       btn.setAttribute("aria-pressed", listening ? "true" : "false");
@@ -843,16 +839,120 @@
        what is on screen; finishing reveals the exact full text. */
     var received = "", shown = 0, streamDone = false, stopRequested = false;
     var rafId = null, lastTick = 0, lastRender = 0, drainResolve = null;
-    var reducedMotion = !!(window.matchMedia &&
-      matchMedia("(prefers-reduced-motion: reduce)").matches);
+    var motionQuery = window.matchMedia ?
+      matchMedia("(prefers-reduced-motion: reduce)") : null;
+    function reducedMotion() { return !!(motionQuery && motionQuery.matches); }
+
+    /* Fading tail: newly revealed words fade in (opacity only) while the
+       writing stays continuous. renderShown replaces innerHTML, so fade
+       chunks are kept in a small ledger and re-applied after each render
+       with a negative animation-delay — recreated spans resume mid-fade
+       instead of restarting, giving a smooth gradient tail. Chunks start
+       at word boundaries (never per-char) so Arabic joining/ligatures
+       stay intact, and any chunk that no longer validates against the
+       rendered text (markdown flip, code/link/table) is dropped opaque.
+       Purely presentational: content/copy/history never touch the DOM. */
+    var FADE_MS = 450;
+    var fadeChunks = [], fadeBlockIndex = -1, fadeBlockText = "", streamNode = null;
+    function fadeTextNodes(block) {
+      var out = [], walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      var n;
+      while ((n = walker.nextNode())) {
+        var el = n.parentElement, skip = false;
+        while (el && el !== block) {
+          if (/^(A|CODE|PRE|TABLE)$/.test(el.tagName)) { skip = true; break; }
+          el = el.parentElement;
+        }
+        if (!skip && n.nodeValue) out.push(n);
+      }
+      return out;
+    }
+    function wrapFadeChunks(node) {
+      var block = node.lastElementChild;
+      if (!block || !fadeChunks.length) return;
+      var text = block.textContent;
+      var now = Date.now();
+      fadeChunks = fadeChunks.filter(function (c) {
+        return now - c.born < FADE_MS && text.slice(c.start, c.end) === c.text;
+      }).slice(-8);
+      if (!fadeChunks.length) return;
+      /* Partition the tail into non-overlapping segments; each segment's
+         fade age is the newest chunk covering it (gradient tail). */
+      var bounds = {};
+      fadeChunks.forEach(function (c) { bounds[c.start] = 1; bounds[c.end] = 1; });
+      var points = Object.keys(bounds).map(Number).sort(function (a, b) { return a - b; });
+      var segments = [];
+      for (var i = 0; i + 1 < points.length; i++) {
+        var born = 0;
+        fadeChunks.forEach(function (c) {
+          if (c.start <= points[i] && c.end >= points[i + 1]) born = Math.max(born, c.born);
+        });
+        if (born) segments.push({ start: points[i], end: points[i + 1], born: born });
+      }
+      /* Wrap back-to-front so earlier offsets stay valid. */
+      for (var s = segments.length - 1; s >= 0; s--) {
+        var seg = segments[s], offset = 0, nodes = fadeTextNodes(block), done = false;
+        for (var j = 0; j < nodes.length && !done; j++) {
+          var len = nodes[j].nodeValue.length;
+          if (seg.start >= offset && seg.end <= offset + len) {
+            var target = nodes[j];
+            if (seg.end - offset < len) target.splitText(seg.end - offset);
+            if (seg.start - offset > 0) target = target.splitText(seg.start - offset);
+            var span = document.createElement("span");
+            span.className = "stream-fade";
+            span.style.animationDelay = (-(now - seg.born)) + "ms";
+            target.parentNode.insertBefore(span, target);
+            span.appendChild(target);
+            done = true;
+          }
+          offset += len;
+        }
+      }
+    }
+    function updateFadeLedger(node) {
+      var block = node.lastElementChild;
+      if (!block) { fadeChunks = []; fadeBlockText = ""; return; }
+      var blockIndex = node.children.length - 1, text = block.textContent;
+      if (blockIndex !== fadeBlockIndex) {
+        fadeChunks = []; fadeBlockIndex = blockIndex; fadeBlockText = "";
+      }
+      var start = 0, maxCommon = Math.min(fadeBlockText.length, text.length);
+      while (start < maxCommon && fadeBlockText[start] === text[start]) start++;
+      if (text.length > start) {
+        var chunkStart = start;
+        while (chunkStart > 0 && !/\s/.test(text[chunkStart - 1])) chunkStart--;
+        if (text.length - chunkStart > 100) { /* bulk delta: fade only the tail */
+          chunkStart = text.length - 40;
+          while (chunkStart < text.length && !/\s/.test(text[chunkStart - 1])) chunkStart++;
+        }
+        if (chunkStart < text.length) {
+          fadeChunks.push({ start: chunkStart, end: text.length,
+            text: text.slice(chunkStart), born: Date.now() });
+        }
+      }
+      fadeBlockText = text;
+      wrapFadeChunks(node);
+    }
+    function unwrapStreamFade(node) {
+      if (!node || !node.isConnected) return;
+      node.querySelectorAll(".stream-fade").forEach(function (span) {
+        span.replaceWith.apply(span, Array.prototype.slice.call(span.childNodes));
+      });
+      node.normalize();
+    }
     function renderShown() {
       assistant.content = received.slice(0, shown);
-      var node = els.messages.querySelector('[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
-      if (node && assistant.content) {
-        node.className = "msg-body md"; node.dir = "auto";
-        node.innerHTML = renderMarkdown(assistant.content);
+      if (!streamNode || !streamNode.isConnected) {
+        streamNode = els.messages.querySelector(
+          '[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
       }
-      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight < 240;
+      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop -
+        els.chatScroll.clientHeight < 240;
+      if (streamNode && assistant.content) {
+        streamNode.className = "msg-body md"; streamNode.dir = "auto";
+        streamNode.innerHTML = renderMarkdown(assistant.content);
+        if (!reducedMotion()) updateFadeLedger(streamNode);
+      }
       if (nearBottom) els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
     }
     function finishDrain() {
@@ -871,9 +971,12 @@
          is waiting: backlog drains in well under a second, never a jump. */
       var rate = Math.max(110, Math.min(2600, backlog * 2.4));
       shown = Math.min(received.length, shown + Math.max(1, Math.round(rate * dt / 1000)));
-      if (shown < received.length) { /* never split a surrogate pair */
+      if (shown < received.length) { /* never split surrogate/grapheme */
         var c = received.charCodeAt(shown - 1);
         if (c >= 0xd800 && c <= 0xdbff) shown++;
+        while (shown < received.length &&
+               /[\u0300-\u036f\u064b-\u065f\u0670\u20d0-\u20ff\ufe00-\ufe0f\u200d]/.test(received[shown])) shown++;
+        if (shown < received.length && received[shown - 1] === "\u200d") shown++;
       }
       if (now - lastRender >= 28 || shown >= received.length) {
         lastRender = now; renderShown();
@@ -882,18 +985,18 @@
       else finishDrain();
     }
     function startTicker() {
-      if (!rafId && !reducedMotion && !stopRequested) {
+      if (!rafId && !reducedMotion() && !stopRequested) {
         lastTick = 0; rafId = requestAnimationFrame(tick);
       }
     }
     function pushDelta(delta) {
       received += delta;
-      if (reducedMotion) { shown = received.length; renderShown(); }
+      if (reducedMotion()) { shown = received.length; renderShown(); }
       else startTicker();
     }
     function waitDrain() {
       streamDone = true;
-      if (reducedMotion || stopRequested || shown >= received.length) {
+      if (reducedMotion() || stopRequested || shown >= received.length) {
         if (!stopRequested) { shown = received.length; renderShown(); }
         return Promise.resolve();
       }
@@ -945,9 +1048,16 @@
       setGenerating(false);
       chat.updatedAt = Date.now();
       saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
+      if (assistant.status === "done" && !reducedMotion() && fadeChunks.length) {
+        var finalNode = els.messages.querySelector(
+          '[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
+        if (finalNode) {
+          wrapFadeChunks(finalNode);
+          setTimeout(function () { unwrapStreamFade(finalNode); }, FADE_MS + 60);
+        }
+      }
       els.liveStatus.textContent = assistant.status === "error" ? t("errorTitle") : t("assistant");
       if (currentView !== "chat") {
-        if (els.navChatBtn) els.navChatBtn.classList.add("is-unread");
         if (els.viewAnnouncer) els.viewAnnouncer.textContent =
           assistant.status === "error" ? t("errorTitle") : t("replyReady");
         chatWasNearBottom = true;
@@ -1061,7 +1171,6 @@
     if (els.viewAnnouncer) els.viewAnnouncer.textContent =
       t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : "navGoals");
     if (view === "chat") {
-      if (els.navChatBtn) els.navChatBtn.classList.remove("is-unread");
       requestAnimationFrame(function () {
         els.chatScroll.scrollTop = chatWasNearBottom
           ? els.chatScroll.scrollHeight : savedChatScrollTop;
@@ -1241,7 +1350,6 @@
   document.addEventListener("visibilitychange", function () { if (document.hidden) stopDictation(); });
   window.addEventListener("pagehide", stopDictation);
   if (els.micBtn) els.micBtn.addEventListener("click", startDictation);
-  if (els.voiceBtn) els.voiceBtn.addEventListener("click", startDictation);
   els.fileInput.addEventListener("change", function () {
     handleFiles(els.fileInput.files);
     els.fileInput.value = "";
