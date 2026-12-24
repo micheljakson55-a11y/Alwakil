@@ -8,11 +8,13 @@
 // functionCall parts and rejects histories that drop them.
 
 import { buildGeminiPayload, extractGeminiText, resolveGeminiModel } from "../_providers/gemini.js";
+import { sanitizeContents } from "./context.js";
 import {
   ProviderError,
   combinedSignal,
   isAbortError,
   mapHttpError,
+  upstreamStatusOf,
 } from "../_providers/shared.js";
 
 export { ProviderError };
@@ -32,7 +34,9 @@ export function buildAgentPayload({
 }) {
   const payload = contents
     ? {
-        contents,
+        // Alternating turns, paired function calls/responses, no
+        // empty parts — invalid shapes are a deterministic 400.
+        contents: sanitizeContents(contents),
         generationConfig: { temperature: 0.7, maxOutputTokens: 4096 },
         ...(systemPrompt
           ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
@@ -123,12 +127,13 @@ export async function callGeminiAgent({
   }
 
   if (!response.ok) {
+    const upstreamStatus = await upstreamStatusOf(response);
     try {
       await response.body?.cancel();
     } catch {
       /* ignore */
     }
-    throw mapHttpError(response.status);
+    throw mapHttpError(response.status, upstreamStatus);
   }
 
   let json;

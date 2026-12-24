@@ -25,7 +25,9 @@ import {
   combinedSignal,
   isAbortError,
   mapHttpError,
+  sanitizeChatMessages,
   sseData,
+  upstreamStatusOf,
   sseEvents,
 } from "./shared.js";
 
@@ -66,7 +68,9 @@ export { ProviderError };
 // Build the Gemini request payload from the provider-neutral inputs.
 // Exported for tests.
 export function buildGeminiPayload({ systemPrompt, messages, attachments = [] }) {
-  const contents = messages.map((m) => ({
+  // Alternating user/model turns starting with user, no empty turns:
+  // anything else is a deterministic Gemini 400.
+  const contents = sanitizeChatMessages(messages).map((m) => ({
     role: m.role === "assistant" ? "model" : "user",
     parts: [{ text: m.content }],
   }));
@@ -189,14 +193,15 @@ async function callGemini({ env, model, payload, stream, signal, fetchImpl }) {
   }
 
   if (!response.ok) {
-    // Drain/cancel the body so the connection can be reused; never
-    // forward its contents to the client.
+    // Read only the machine-readable status token for logs; the body
+    // itself is never forwarded to the client.
+    const upstreamStatus = await upstreamStatusOf(response);
     try {
       await response.body?.cancel();
     } catch {
       /* ignore */
     }
-    throw mapGeminiHttpError(response.status);
+    throw mapGeminiHttpError(response.status, upstreamStatus);
   }
   return response;
 }

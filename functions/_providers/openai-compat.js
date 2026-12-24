@@ -20,7 +20,9 @@ import {
   combinedSignal,
   isAbortError,
   mapHttpError,
+  sanitizeChatMessages,
   sseData,
+  upstreamStatusOf,
   sseEvents,
 } from "./shared.js";
 
@@ -29,7 +31,9 @@ export function buildCompatPayload({ model, systemPrompt, messages, stream, maxT
     model,
     messages: [
       ...(systemPrompt ? [{ role: "system", content: systemPrompt }] : []),
-      ...messages.map((m) => ({ role: m.role, content: m.content })),
+      // Some free-tier models reject consecutive same-role turns or a
+      // leading assistant turn with a 400; normalise like Gemini.
+      ...sanitizeChatMessages(messages).map((m) => ({ role: m.role, content: m.content })),
     ],
     stream: Boolean(stream),
     temperature: 0.7,
@@ -156,12 +160,13 @@ export function createOpenAiCompatProvider({
       );
     }
     if (!response.ok) {
+      const upstreamStatus = await upstreamStatusOf(response);
       try {
         await response.body?.cancel();
       } catch {
         /* ignore */
       }
-      throw mapHttpError(response.status);
+      throw mapHttpError(response.status, upstreamStatus);
     }
     return response;
   }

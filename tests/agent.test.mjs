@@ -1337,7 +1337,10 @@ test("brain v2: stalled loop ends early with a tools-off final answer", async ()
     const mode = body.toolConfig.functionCallingConfig.mode;
     modes.push(mode);
     if (mode === "NONE") {
-      finalTexts.push(body.contents.at(-1).parts[0].text);
+      // Phase 0: the nudge merges into the preceding user
+      // (functionResponse) turn — consecutive user turns are a
+      // provider 400 — so it is a later part, not parts[0].
+      finalTexts.push(body.contents.at(-1).parts.map((p) => p.text || "").join("\n"));
       return geminiReply([{ text: "Here is what I found." }]);
     }
     return geminiFunctionCall("create_file", { filename: "same.txt", format: "txt", content: "x" });
