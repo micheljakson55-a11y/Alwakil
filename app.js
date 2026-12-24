@@ -219,6 +219,9 @@
     [els.ftueLegalText, els.landingLegalText].forEach(function (el) {
       if (el && !el.hidden) el.textContent = t(el.dataset.legalKey || "ftuePrivacyText");
     });
+    document.querySelectorAll(".ftue-auth-status").forEach(function (el) {
+      if (!el.hidden) el.textContent = t("ftueAuthStatus");
+    });
     renderSuggestions();
     renderTools();
     renderHistory();
@@ -250,7 +253,7 @@
     els.themeSelect.value = prefs.theme;
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
       m.removeAttribute("media");
-      m.setAttribute("content", prefs.theme === "dark" ? "#000000" : "#f7f6f2");
+      m.setAttribute("content", prefs.theme === "dark" ? "#000000" : "#fafafa");
     });
   }
   function setLang(lang) { stopDictation(); prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
@@ -1761,7 +1764,16 @@
      visitor — including the owner on a fresh device — always sees the
      introduction first. ?welcome=1 and Settings replay preview it.
      Internal storage keys keep their alwakil_* names to preserve data. */
+  function clearAuthFields() {
+    document.querySelectorAll(".ftue-auth-form input").forEach(function (el) { el.value = ""; });
+  }
+  function showAuthSoon(statusId) {
+    clearAuthFields();
+    var status = $(statusId);
+    if (status) { status.hidden = false; status.textContent = t("ftueAuthStatus"); }
+  }
   function ftueScreen(name) {
+    clearAuthFields();
     document.querySelectorAll("[data-ftue-screen]").forEach(function (el) {
       el.hidden = el.getAttribute("data-ftue-screen") !== name;
     });
@@ -1804,9 +1816,17 @@
   function bindFtue() {
     if (!els.ftue) return;
     var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
-    on("ftueStartBtn", function () { ftueScreen("auth"); });
     on("ftueHeaderStartBtn", function () { ftueScreen("auth"); });
     on("ftueFinalStartBtn", function () { ftueScreen("auth"); });
+    on("landingGuestBtn", function () { ftueScreen("personal"); });
+    on("landingGoogleBtn", function () { showAuthSoon("landingAuthStatus"); });
+    on("ftueGoogleBtn", function () { showAuthSoon("ftueAuthStatus"); });
+    [["landingAuthForm", "landingAuthStatus"], ["ftueAuthForm", "ftueAuthStatus"]].forEach(function (pair) {
+      var form = $(pair[0]);
+      if (form) form.addEventListener("submit", function (e) { e.preventDefault(); showAuthSoon(pair[1]); });
+    });
+    window.addEventListener("pagehide", clearAuthFields);
+    window.addEventListener("pageshow", function (e) { if (e.persisted) clearAuthFields(); });
     on("ftueReturnBtn", finishFtue);
     on("ftueDiscoverBtn", function () { scrollLandingTo("landingDiscover"); });
     document.querySelectorAll("[data-landing-scroll]").forEach(function (btn) {

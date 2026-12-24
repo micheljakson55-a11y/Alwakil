@@ -6,7 +6,7 @@
 <meta name="description" content="فطين — مساعدك الذكي بالعربية أولاً: محادثة، كتابة، برمجة، وتحليل صور وملفات. FATEEN, an Arabic-first AI assistant for chat, writing, coding and file analysis.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f7f6f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -67,6 +67,7 @@
       <span class="ftue-brand"><span class="brand-mark" aria-hidden="true">ف</span><strong data-i18n="appName">فطين</strong></span>
       <nav class="ftue-top-actions" data-i18n-aria="landingNav" aria-label="روابط الصفحة التعريفية">
         <button type="button" class="ftue-nav-link" data-landing-scroll="landingFeatures" data-i18n="landingNavFeatures">المزايا</button>
+        <button type="button" class="ftue-nav-link" data-landing-scroll="landingCompare" data-i18n="landingNavCompare">المقارنة</button>
         <button type="button" class="ftue-nav-link" data-landing-scroll="landingHow" data-i18n="landingNavHow">كيف يعمل</button>
         <button type="button" class="ftue-nav-link" data-landing-scroll="landingFaq" data-i18n="landingNavFaq">الأسئلة</button>
         <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
@@ -76,21 +77,28 @@
     <section class="ftue-screen ftue-landing" data-ftue-screen="welcome">
       <div class="landing-hero">
         <div class="landing-hero-copy">
-          <p class="landing-eyebrow"><span class="landing-eyebrow-dot" aria-hidden="true"></span><span data-i18n="landingEyebrow">مساعد ذكي بالعربية أولاً</span></p>
+          <p class="landing-eyebrow"><span class="landing-eyebrow-dot" aria-hidden="true"></span><span data-i18n="landingWelcomeKicker">أهلاً بك في فطين</span></p>
           <h1 class="ftue-title landing-title" data-i18n="ftueWelcomeTitle">ذكاء يفهمك، ويساعدك على إنجاز المزيد.</h1>
           <p class="ftue-desc landing-desc" data-i18n="ftueWelcomeDesc">فطين مساعدك الذكي للتفكير، والتعلم، والإبداع، وتحويل أفكارك إلى إنجازات.</p>
-          <div class="landing-actions">
-            <button type="button" class="btn btn-primary ftue-cta landing-cta" id="ftueStartBtn" data-i18n="ftueStart">ابدأ الآن</button>
-            <button type="button" class="btn btn-ghost ftue-cta landing-cta" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين</button>
-          </div>
+          <button type="button" class="ftue-link landing-discover-link" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين</button>
           <button type="button" class="ftue-link landing-return" id="ftueReturnBtn" hidden data-i18n="landingReturn">العودة إلى مساحة العمل</button>
           <p class="landing-note" data-i18n="landingGuestNote">ابدأ كضيف بدون حساب. محادثاتك تبقى على جهازك.</p>
         </div>
-        <div class="landing-preview" aria-hidden="true">
-          <div class="landing-preview-head"><span class="brand-mark">ف</span><span data-i18n="appName">فطين</span><span class="landing-preview-live" data-i18n="available">متاح</span></div>
-          <div class="landing-msg landing-msg-user" data-i18n="landingExampleUser">ساعدني أحوّل فكرتي إلى خطة واضحة</div>
-          <div class="landing-msg landing-msg-assistant" data-i18n="landingExampleAssistant">بكل سرور. نبدأ بالهدف، ثم نقسمه إلى خطوات صغيرة قابلة للتنفيذ اليوم.</div>
-          <div class="landing-preview-composer"><span data-i18n="composerPlaceholder">اسأل فطين</span><span class="landing-send">↑</span></div>
+        <div class="landing-auth">
+          <h2 class="landing-auth-title" data-i18n="landingAuthTitle">ابدأ مع فطين</h2>
+          <p class="landing-auth-desc" data-i18n="landingAuthDesc">تابع كضيف الآن، أو اطّلع على خيارات الحساب القادمة.</p>
+          <button type="button" class="btn btn-primary ftue-cta" id="landingGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
+          <button type="button" class="btn btn-ghost ftue-cta" id="landingGoogleBtn" data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</button>
+          <div class="landing-auth-divider" aria-hidden="true"><span data-i18n="landingOr">أو</span></div>
+          <p class="ftue-note landing-auth-warning" data-i18n="ftueAuthPreviewNote">معاينة فقط: الحسابات غير مفعّلة بعد. لا تُدخل كلمة مرور حقيقية أو مستخدمة في مكان آخر — ما تكتبه هنا لا يُرسل ولا يُحفظ.</p>
+          <form class="ftue-auth-form" id="landingAuthForm" novalidate autocomplete="off">
+            <div class="field"><label for="landingEmailInput" data-i18n="ftueEmailLabel">البريد الإلكتروني</label>
+            <input id="landingEmailInput" class="input" type="email" dir="ltr" autocomplete="off" inputmode="email" spellcheck="false" data-i18n-placeholder="ftueEmailPlaceholder" placeholder="name@example.com"></div>
+            <div class="field"><label for="landingPassword" data-i18n="ftuePasswordLabel">كلمة المرور</label>
+            <input id="landingPassword" class="input" type="password" dir="ltr" autocomplete="off" data-i18n-placeholder="ftuePasswordPlaceholder" placeholder="كلمة المرور"></div>
+            <button type="submit" class="btn btn-ghost ftue-cta" data-i18n="ftueEmailSubmit">تسجيل الدخول بالبريد — قريباً</button>
+          </form>
+          <p class="ftue-auth-status" id="landingAuthStatus" role="status" aria-live="polite" hidden></p>
         </div>
       </div>
 
@@ -116,6 +124,32 @@
           <article class="landing-card"><span class="badge badge-soon" data-i18n="soon">قريباً</span><h3 data-i18n="landingFeatureIdeasTitle">الأفكار والأهداف</h3><p data-i18n="landingFeatureIdeasDesc">مساحات مخصصة لحفظ أفكارك ومتابعة أهدافك — لم تُطلق بعد.</p></article>
           <article class="landing-card"><span class="badge badge-soon" data-i18n="soon">قريباً</span><h3 data-i18n="landingFeatureAccountTitle">حسابات ومزامنة</h3><p data-i18n="landingFeatureAccountDesc">تسجيل الدخول والمزامنة بين الأجهزة قادمان لاحقاً.</p></article>
         </div>
+      </section>
+
+      <section class="landing-section" id="landingCompare" aria-labelledby="landingCompareTitle">
+        <p class="landing-kicker" data-i18n="landingCompareKicker">المقارنة بصدق</p>
+        <h2 class="landing-heading" id="landingCompareTitle" data-i18n="landingCompareTitle">الفرق بين فطين وChatGPT وClaude</h2>
+        <p class="landing-section-desc" data-i18n="landingCompareDesc"></p>
+        <div class="landing-agent-box">
+          <h3 data-i18n="landingAgentTitle">ما الوكيل الذكي؟</h3>
+          <p data-i18n="landingAgentDesc"></p>
+        </div>
+        <div class="landing-compare-wrap">
+          <table class="landing-compare">
+            <caption class="visually-hidden" data-i18n="landingCompareTitle">الفرق بين فطين وChatGPT وClaude</caption>
+            <thead><tr><th scope="col" data-i18n="landingCompareColAspect">وجه المقارنة</th><th scope="col" class="compare-fateen" data-i18n="appName">فطين</th><th scope="col" data-i18n="landingCompareColChatgpt">ChatGPT</th><th scope="col" data-i18n="landingCompareColClaude">Claude</th></tr></thead>
+            <tbody>
+            <tr><th scope="row" data-i18n="landingCompareR1Label">التركيز</th><td class="compare-fateen" data-i18n="landingCompareR1Fateen"></td><td data-i18n="landingCompareR1Chatgpt"></td><td data-i18n="landingCompareR1Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR2Label">البدء والحساب</th><td class="compare-fateen" data-i18n="landingCompareR2Fateen"></td><td data-i18n="landingCompareR2Chatgpt"></td><td data-i18n="landingCompareR2Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR3Label">ما يعمل اليوم</th><td class="compare-fateen" data-i18n="landingCompareR3Fateen"></td><td data-i18n="landingCompareR3Chatgpt"></td><td data-i18n="landingCompareR3Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR4Label">المهام والأهداف والأفكار</th><td class="compare-fateen" data-i18n="landingCompareR4Fateen"></td><td data-i18n="landingCompareR4Chatgpt"></td><td data-i18n="landingCompareR4Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR5Label">تنفيذ مهام متعددة الخطوات</th><td class="compare-fateen" data-i18n="landingCompareR5Fateen"></td><td data-i18n="landingCompareR5Chatgpt"></td><td data-i18n="landingCompareR5Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR6Label">بياناتك</th><td class="compare-fateen" data-i18n="landingCompareR6Fateen"></td><td data-i18n="landingCompareR6Chatgpt"></td><td data-i18n="landingCompareR6Claude"></td></tr>
+            <tr><th scope="row" data-i18n="landingCompareR7Label">النموذج خلف المنتج</th><td class="compare-fateen" data-i18n="landingCompareR7Fateen"></td><td data-i18n="landingCompareR7Chatgpt"></td><td data-i18n="landingCompareR7Claude"></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="ftue-note" data-i18n="landingCompareNote"></p>
       </section>
 
       <section class="landing-section" id="landingHow" aria-labelledby="landingHowTitle">
@@ -169,8 +203,16 @@
       <h1 class="ftue-title ftue-title-sm" data-i18n="ftueAuthTitle">كيف تريد المتابعة؟</h1>
       <p class="ftue-desc" data-i18n="ftueAuthDesc"></p>
       <button type="button" class="btn btn-primary ftue-cta" id="ftueGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
-      <button type="button" class="btn btn-ghost ftue-cta" disabled data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</button>
-      <button type="button" class="btn btn-ghost ftue-cta" disabled data-i18n="ftueEmail">المتابعة بالبريد الإلكتروني — قريباً</button>
+      <button type="button" class="btn btn-ghost ftue-cta" id="ftueGoogleBtn" data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</button>
+      <p class="ftue-note landing-auth-warning" data-i18n="ftueAuthPreviewNote"></p>
+      <form class="ftue-auth-form" id="ftueAuthForm" novalidate autocomplete="off">
+        <div class="field"><label for="ftueEmailInput" data-i18n="ftueEmailLabel">البريد الإلكتروني</label>
+        <input id="ftueEmailInput" class="input" type="email" dir="ltr" autocomplete="off" inputmode="email" spellcheck="false" data-i18n-placeholder="ftueEmailPlaceholder" placeholder="name@example.com"></div>
+        <div class="field"><label for="ftuePassword" data-i18n="ftuePasswordLabel">كلمة المرور</label>
+        <input id="ftuePassword" class="input" type="password" dir="ltr" autocomplete="off" data-i18n-placeholder="ftuePasswordPlaceholder" placeholder="كلمة المرور"></div>
+        <button type="submit" class="btn btn-ghost ftue-cta" data-i18n="ftueEmailSubmit">تسجيل الدخول بالبريد — قريباً</button>
+      </form>
+      <p class="ftue-auth-status" id="ftueAuthStatus" role="status" aria-live="polite" hidden></p>
       <p class="ftue-note" data-i18n="ftueAuthSoon"></p>
       <div class="ftue-legal">
         <button type="button" class="ftue-link" id="ftuePrivacyBtn" data-i18n="ftuePrivacy">الخصوصية</button>
@@ -468,7 +510,7 @@
     </div>
     <div class="honest-box">
       <strong data-i18n="accountSoon">الحسابات قادمة قريباً</strong>
-      <p data-i18n="accountSoonDesc">ستُفعَّل الحسابات لاحقاً عبر Supabase Auth للمزامنة بين الأجهزة. لا يوجد تسجيل دخول متاح حالياً، ولن نطلب منك كلمة مرور هنا.</p>
+      <p data-i18n="accountSoonDesc">ستُفعَّل الحسابات لاحقاً عبر Supabase Auth للمزامنة بين الأجهزة. لا يوجد تسجيل دخول متاح حالياً؛ خانات الدخول في الصفحة التعريفية معاينة فقط ولا تُرسل أو تُحفظ.</p>
       <button type="button" class="btn btn-ghost" disabled data-i18n="signInSoon">تسجيل الدخول — قريباً</button>
     </div>
     <div class="honest-box">

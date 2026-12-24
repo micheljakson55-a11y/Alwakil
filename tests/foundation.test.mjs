@@ -183,11 +183,11 @@ test("fixed app shell: page never scrolls, only messages do", () => {
   assert.match(css, /--content-w:720px/);
 });
 
-test("pure black, lighter bubble, English sans/Arabic serif, fading typewriter", () => {
+test("layered grey, grey bubble, English sans/Arabic serif, fading typewriter", () => {
   const css = read("styles.css");
-  assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
-  assert.match(css, /--user-bubble:#213c53/); /* 15% lighter */
-  assert.match(css, /--user-bubble:#e0ebf5/);
+  assert.match(css, /--bg:#000000; --bg-soft:#111111; --surface:#111111/);
+  assert.match(css, /--user-bubble:#242424/); /* layered grey */
+  assert.match(css, /--user-bubble:#e8e8e8/);
   assert.match(css, /--glow:none/);
   assert.match(css, /\.msg-body\{[^}]*font-family:var\(--font\);[^}]*font-size:19\.5px/);
   assert.match(css, /\.msg-body:dir\(rtl\)\{font-family:var\(--font-display\);font-size:20\.5px/);
@@ -219,7 +219,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(app, /function syncViewChrome\(\)/);
   assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 3);
   // composer dark grey fill, neutral focus, no green accent in composer rules
-  assert.match(css, /--composer-bg:#1f1f1f/);
+  assert.match(css, /--composer-bg:#1a1a1a/);
   assert.match(css, /\.composer\{[^}]*background:var\(--composer-bg\)/);
   const composerCss = css.slice(css.indexOf(".composer{"), css.indexOf(".notice{"));
   assert.ok(!/var\(--accent/.test(composerCss), "green accent leaked into composer");
@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v13/);
+  assert.match(read("sw.js"), /alwakil-shell-v14/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -378,4 +378,28 @@ test("rich landing: first-time always, returning direct, preview/replay/logout/c
   assert.match(themeInit, /ftue-pending/);
   assert.match(css, /html\.ftue-pending #ftue\{display:block!important\}/);
   assert.match(app, /ftueDiscoverBtn[\s\S]*scrollLandingTo\("landingDiscover"\)/);
+});
+
+test("layered greys, landing sign-in preview, honest comparison", () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
+  assert.match(css, /--bg:#000000; --bg-soft:#111111; --surface:#111111; --surface-2:#1a1a1a;\s+--surface-3:#242424; --border:#2a2a2a/);
+  assert.match(css, /--user-bubble:#242424/);
+  assert.match(css, /\.landing-auth\{background:var\(--surface\)/);
+  assert.match(css, /\.landing-compare\{/);
+  // sign-in visible on first screen, before definitions
+  assert.ok(html.indexOf('id="landingAuthForm"') < html.indexOf('id="landingDiscover"'));
+  assert.ok(html.indexOf('id="landingCompare"') > html.indexOf('id="landingFeatures"'));
+  assert.ok(html.indexOf('id="landingCompare"') < html.indexOf('id="landingHow"'));
+  for (const id of ["landingGuestBtn","landingGoogleBtn","landingEmailInput","landingPassword","landingAuthStatus","ftueGoogleBtn","ftueEmailInput","ftuePassword","ftueAuthStatus"])
+    assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  assert.equal((html.match(/type="password"/g) || []).length, 2);
+  assert.equal((html.match(/type="email"/g) || []).length, 2);
+  assert.match(html, /<form class="ftue-auth-form" id="landingAuthForm" novalidate autocomplete="off">/);
+  assert.ok(!/<input id="(landing|ftue)(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name");
+  assert.match(app, /function clearAuthFields/);
+  assert.match(app, /e\.preventDefault\(\); showAuthSoon/);
+  assert.match(i18n, /الفرق بين فطين وChatGPT وClaude/);
+  assert.match(i18n, /How Fateen differs from ChatGPT and Claude/);
+  assert.match(i18n, /ما الوكيل الذكي؟/);
+  assert.match(read("sw.js"), /alwakil-shell-v14/);
 });
