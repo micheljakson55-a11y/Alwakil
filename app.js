@@ -27,6 +27,31 @@
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince"].forEach(function (id) { els[id] = $(id); });
 
+  /* ---------------- app shell height (keyboard-safe) ----------------
+     The page never scrolls; only the messages area does. Track the visual
+     viewport so the fixed shell (and composer) shrink above the on-screen
+     keyboard on iOS/Android instead of being pushed off or leaving a long
+     empty scroll region behind. */
+  (function trackViewport() {
+    var root = document.documentElement;
+    function apply() {
+      var vv = window.visualViewport;
+      var h = vv ? vv.height : window.innerHeight;
+      var top = vv ? vv.offsetTop : 0;
+      if (h > 0) root.style.setProperty("--app-h", Math.round(h) + "px");
+      root.style.setProperty("--app-top", Math.round(top) + "px");
+    }
+    apply();
+    if (window.visualViewport) {
+      visualViewport.addEventListener("resize", apply);
+      visualViewport.addEventListener("scroll", apply);
+    }
+    window.addEventListener("resize", apply);
+    window.addEventListener("orientationchange", function () {
+      setTimeout(apply, 60); setTimeout(apply, 300);
+    });
+  })();
+
   /* ---------------- state ---------------- */
   function loadJSON(key, fallback) {
     try { var v = JSON.parse(localStorage.getItem(key) || "null"); return v == null ? fallback : v; }

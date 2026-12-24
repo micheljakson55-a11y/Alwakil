@@ -157,3 +157,28 @@ test("redesign: stop is icon-only, fonts + CSP aligned", () => {
     assert.ok(!css.includes(gone), `obsolete ${gone} still in css`);
   }
 });
+
+test("fixed app shell: page never scrolls, only messages do", () => {
+  const css = read("styles.css");
+  const app = read("app.js");
+  const html = read("index.html");
+  assert.match(css, /html,body\{[^}]*overflow:hidden/);
+  assert.match(css, /\.app\{position:fixed;[^}]*height:var\(--app-h\)/);
+  assert.match(css, /\.main\{[^}]*min-height:0/);
+  assert.match(css, /\.chat-scroll\{[^}]*min-height:0;[^}]*overflow-y:auto/);
+  assert.match(css, /\.composer-wrap\{flex:none/);
+  assert.match(css, /\.empty-state\{[^}]*margin:auto/);
+  assert.ok(!/padding:9vh|11vh|6vh/.test(css), "vh empty-state padding caused extra scroll");
+  // keyboard-safe viewport tracking + Android resize behaviour
+  assert.match(app, /visualViewport/);
+  assert.match(app, /--app-h/);
+  assert.match(html, /interactive-widget=resizes-content/);
+  // responsive tiers: desktop, tablet/iPad, phone, small phone, short landscape
+  for (const q of ["min-width:1280px", "min-width:900px", "min-width:640px) and (max-width:899px",
+                   "max-width:639px", "max-width:400px", "max-height:520px"]) {
+    assert.ok(css.includes(q), `missing breakpoint ${q}`);
+  }
+  // lighter, simpler text
+  assert.match(css, /\.msg-body\{[^}]*font-weight:400/);
+  assert.match(css, /--content-w:720px/);
+});
