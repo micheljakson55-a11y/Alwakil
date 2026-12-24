@@ -893,7 +893,7 @@ body.ftue-open .skip-link{display:none}
 .turnstile-box{position:fixed;inset-block-end:96px;inset-inline-start:50%;transform:translateX(-50%);z-index:1000}
 [dir="rtl"] .turnstile-box{transform:translateX(50%)}
 
-/* ---------- Task center (background server tasks) + memory sync ---------- */
+/* ---------- Optional task history (background tasks) + memory sync ---------- */
 .bg-task-form{display:flex;flex-direction:column;gap:10px}
 .bg-task-input{resize:vertical;min-height:76px;line-height:1.6}
 .bg-task-form .btn{align-self:flex-start;min-width:148px}
@@ -910,6 +910,10 @@ body.ftue-open .skip-link{display:none}
 .server-task-result p{margin:7px 0 0;color:var(--text);font-size:14.5px;line-height:1.75;
   white-space:pre-wrap;overflow-wrap:anywhere}
 .server-task-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+/* Inline in the main conversation: same card, aligned like other
+   assistant content, actions directly under it. */
+.msg .server-task.is-inline{width:min(94%,580px);margin-inline-start:auto}
+.msg .server-task.is-inline .server-task-actions{margin-top:10px}
 .server-task-when{color:var(--faint);font-size:12.5px;margin:9px 2px 0}
 @media (forced-colors:active){.server-task-result{border:1px solid ButtonText}
   .server-task-bar>i{background:Highlight}}

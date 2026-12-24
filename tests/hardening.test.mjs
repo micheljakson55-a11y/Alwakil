@@ -635,3 +635,24 @@ test("v4 worker: background token exempts the worker's /api/chat call from origi
     assert.equal(res.status, 403, "a cross-origin Origin is refused even for the worker");
   }));
 });
+
+test("v5 quota: an auto-created background task cannot bypass the daily quota", async () => {
+  const env = { GEMINI_API_KEY: "k", FATEEN_KV: storeKv(), RATE_LIMIT: fakeKv(), DAILY_IP_LIMIT: "1" };
+  const ip = "198.51.100.88";
+  const send = () => chat({ env, request: new Request(`${ORIGIN}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: ORIGIN, "cf-connecting-ip": ip },
+    body: JSON.stringify({ guestId: V4_GUEST, messages: [{ role: "user",
+      content: "Research the best laptops, compare prices from several sources, and create a detailed report" }] }),
+  }) });
+  await withLogs(async () => {
+    let res = await send();
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.ok(data.backgroundTask?.id, "became a background task");
+    assert.equal(data.backgroundTask.userId, undefined, "stored-record internals stripped");
+    res = await send();
+    assert.equal(res.status, 429);
+    assert.equal((await res.json()).error.code, "daily_limit_reached");
+  });
+});

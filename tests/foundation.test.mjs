@@ -230,7 +230,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -408,7 +408,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -455,7 +455,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v33/);
+  assert.match(sw, /alwakil-shell-v34/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -531,7 +531,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -553,7 +553,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.match(chat, /function toFrontendArtifact\(artifact\)/);
   assert.match(chat, /if \(state\.seenTool\) payload\.task = snapshot\(\)/);
   assert.match(app, /readStream\(res\.body\.getReader\(\), onDelta, handlers\)/);
-  assert.match(app, /\{ onTask: onTaskEvent, onArtifact: onArtifactEvent \}/);
+  assert.match(app, /\{ onTask: onTaskEvent,\s*onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask \}/);
   assert.match(app, /if \(delta\) onDelta\(delta\)/); // text chunks unchanged
   // ordinary chat stays simple: card only when a task exists
   assert.match(app, /if \(msg\.role === "assistant" && msg\.task\) \{\s+wrap\.appendChild\(buildTaskCard/);
@@ -588,7 +588,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -644,7 +644,7 @@ test("browser usage dashboard: local history only, no worker secret", async () =
     assert.ok(html.includes(`data-i18n="${k}"`) || app.includes(`"${k}"`), `${k} used`);
   }
   assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
 });
 
 test("V4 task center + memory sync + guestId in chat", async () => {
@@ -660,20 +660,20 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "server tasks above local history");
   assert.match(panel, /data-i18n="taskCenter"/);
   // server list fetch keyed by the existing guest identity + polling
-  // only while the panel is open
+  // while nonterminal even with the panel closed (V5)
   assert.match(app, /apiJsonRetry\("\/api\/tasks\?" \+ guestQuery\(\), \{\}, 3\)/);
   assert.match(app, /function guestQuery\(\) \{ return "guestId=" \+ encodeURIComponent\(guest\.id\); \}/);
   assert.match(app, /id === "tasksPanel"\) startServerTaskPolling\(\);/);
   assert.match(app, /else stopServerTaskPolling\(\);/);
   assert.match(app, /function closePanels\(keepFocus, viaPopstate\) \{\s*stopServerTaskPolling\(\);/);
-  assert.match(app, /openPanelId === "tasksPanel"\) fetchServerTasks\(\);/);
+  assert.match(app, /openPanelId === "tasksPanel" \|\| hasNonterminalServerTask\(\)\)\s*fetchServerTasks\(\);/);
   assert.match(app, /setInterval\(function \(\) \{[\s\S]*?\}, 5000\)/);
   // create + cancel/resume/approve actions, status-driven
   assert.match(app, /body: \{ guestId: guest\.id, prompt: prompt, lang: prefs\.lang,/);
   assert.match(app, /action: action, taskId: task\.id/);
   for (const a of ['"approve"', '"resume"', '"cancel"'])
     assert.ok(app.includes(`actions.push(${a})`), `action ${a}`);
-  assert.match(app, /task\.status === "waiting"\) actions\.push\("approve"\)/);
+  assert.match(app, /task\.status === "waiting" \|\| \(task\.needsApproval && !isTerminalTask\(task\.status\)\)\)\s*actions\.push\("approve"\)/);
   assert.match(app, /"paused" \|\| task\.status === "error" \|\| task\.status === "cancelled"/);
   // status/progress/result/artifacts rendered, server strings textContent
   for (const needle of ["sanitizeServerTask", "taskProgressPct", "server-task-result",
@@ -714,5 +714,62 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "memorySyncing", "memorySynced", "memoryLocalOnly"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.match(tr.en.memoryLocalOnly, /this device only/i);
-  assert.match(read("sw.js"), /alwakil-shell-v33/);
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
+});
+
+test("V5 main conversation central: background tasks inline", async () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js");
+  // send payload carries the main conversation + idempotency key
+  assert.match(app, /conversationId: MAIN_CHAT_ID,\s*clientRequestId: clientRequestId/);
+  assert.match(app, /var MAIN_CHAT_ID = "main";/);
+  // backgroundTask response (object/id/SSE) becomes an in-conversation card
+  for (const needle of ["onBackgroundTask", "data.backgroundTask", "data.backgroundTaskId",
+    "assistant.backgroundTaskId = task.id", "dataset.backgroundTaskId",
+    "buildServerTask(Object.assign({}, msg.task", "{ inline: true }"])
+    assert.ok(app.includes(needle), `missing ${needle}`);
+  // inline cancel/approve/resume actions on the card
+  for (const a of ['"approve"', '"resume"', '"cancel"'])
+    assert.ok(app.includes(`actions.push(${a})`), `inline action ${a}`);
+  assert.match(app, /btn\.dataset\.taskAction = action;/);
+  // fetch merges chat/main/legacy tasks into main, keyed + in place
+  assert.match(app, /function syncBackgroundTasksToConversation\(opts\)/);
+  assert.match(app, /task\.conversationId === MAIN_CHAT_ID \|\| task\.source === "chat"/);
+  assert.match(app, /return !task\.conversationId && !task\.source; \/\* legacy \*\//);
+  assert.match(app, /m\.backgroundTaskId === task\.id/);
+  assert.match(app, /content = task\.result \|\|/);
+  assert.match(app, /mergeArtifact\(artifacts, a\)/);
+  const fetchBody = app.slice(app.indexOf("function fetchServerTasks()"),
+    app.indexOf("function upsertServerTask"));
+  assert.match(fetchBody, /syncBackgroundTasksToConversation\(\);/);
+  // restore on reopen: cache sync before first render, then fetch+poll
+  assert.match(app, /syncBackgroundTasksToConversation\(\{ skipRender: true \}\); \/\* cache restore \*\//);
+  assert.match(app, /startServerTaskPolling\(\); \/\* fetch \+ 5s poll while nonterminal, panel or not \*\//);
+  assert.match(app, /function ensureServerTaskPolling\(\) \{[\s\S]*?\}, 5000\);/);
+  assert.match(app, /hasNonterminalServerTask\(\)/);
+  // interrupted streaming with a background task: never error/cancelled
+  assert.match(app, /if \(assistant\.backgroundTaskId\) return;\s*if \(!assistant\.task\) return;/);
+  assert.match(app, /Interrupted stream, live background task: not an error/);
+  const load = app.slice(app.indexOf("var bgId ="), app.indexOf("var MAIN_CHAT_ID"));
+  assert.match(load, /if \(bgId\) \{\s*m\.status = "done";/);
+  // clarify/cancel/etc intercept while a bg task is active, ack in chat
+  for (const needle of ["parseBackgroundTaskCommand", "activeBackgroundTask",
+    "handleBackgroundTaskCommand", "taskAckClarify", "taskAckCancel"])
+    assert.ok(app.includes(needle), `missing ${needle}`);
+  assert.ok(app.includes("توضيح"), "arabic clarify prefix");
+  assert.match(app, /action: "clarify", message:/);
+  assert.match(app, /body\.clarification = message;/);
+  // task center demoted to optional history, panel kept
+  assert.ok(html.includes('id="tasksPanel"'), "panel kept");
+  await import("../i18n.js");
+  const tr = globalThis.ALWAKIL_I18N;
+  assert.match(tr.en.taskCenter, /history.*optional/i);
+  assert.match(tr.ar.taskCenter, /اختياري/);
+  assert.match(tr.en.taskCenterDesc, /main conversation/);
+  for (const k of ["taskPause", "taskAckCancel", "taskAckPause", "taskAckResume",
+    "taskAckApprove", "taskAckClarify"])
+    assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
+  // compact progress label on the existing card + inline alignment
+  assert.match(app, /parts\.push\(task\.progressPct \+ "%"\)/);
+  assert.ok(css.includes(".msg .server-task.is-inline{"), "inline card css");
+  assert.match(read("sw.js"), /alwakil-shell-v34/);
 });

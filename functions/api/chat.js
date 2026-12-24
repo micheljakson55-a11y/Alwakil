@@ -19,7 +19,21 @@
 //                    task/artifact/checkpoint records are saved)
 //     "background":  true (optional; background-task execution — skips
 //                    memory retrieval and saving entirely)
+//     "conversationId": "chat-<id>" (optional; links an auto-created
+//                    background task to this conversation)
+//     "clientRequestId": "req-<id>" (optional; idempotency key for an
+//                    auto-created background task, so a retried send
+//                    does not create/enqueue it twice)
 //   }
+//
+// V5 unified agent: a non-background guest request classified complex
+// or consequential (see _agent/unified.js) is auto-created as a KV
+// background task (metadata: conversationId, specialist,
+// source:"chat"), enqueued on TASK_QUEUE unless it is
+// awaiting_approval, and answered immediately with JSON
+// { text: <ack>, task: <snapshot>, backgroundTask: <task record> }.
+// Simple requests, attachments, background steps, and any request
+// when KV is unavailable stay foreground exactly as before.
 //
 // Agent mode: when Gemini is configured (and "agent" is not false),
 // the request runs through the agent orchestrator (_agent): Gemini
@@ -113,8 +127,10 @@ import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
 import { checkDailyQuota } from "../_security/quota.js";
 import { createChatLog, logOnComplete } from "../_security/log.js";
-import { isBackgroundWorker } from "../_security/gate.js";
+import { isBackgroundWorker, toPublicStoredTask } from "../_security/gate.js";
 import { resolveGeminiModel } from "../_providers/gemini.js";
+import { classifyRequest } from "../_agent/unified.js";
+import { specialistPrompt } from "../_agent/specialists.js";
 import {
   createArtifact as storeArtifact,
   createCheckpoint as storeCheckpoint,
@@ -383,6 +399,15 @@ function validateBody(body) {
   if (body.background !== undefined && typeof body.background !== "boolean") {
     throw new ValidationError('"background" must be a boolean when provided.');
   }
+  for (const field of ["conversationId", "clientRequestId"]) {
+    const value = body[field];
+    if (value !== undefined && value !== null &&
+        (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value))) {
+      throw new ValidationError(
+        `"${field}" must be 1-128 characters of letters, digits, "-" or "_".`
+      );
+    }
+  }
 
   return {
     model,
@@ -393,11 +418,15 @@ function validateBody(body) {
     agent: body.agent !== false,
     guestId: body.guestId || null,
     background: body.background === true,
+    conversationId: body.conversationId || null,
+    clientRequestId: body.clientRequestId || null,
   };
 }
 
-function buildSystemPrompt(memory, env, agentEnabled, savedMemories = []) {
-  const base = systemPrompt(env, agentEnabled);
+function buildSystemPrompt(memory, env, agentEnabled, savedMemories = [], classification = null) {
+  const base = classification
+    ? `${systemPrompt(env, agentEnabled)}\n- ${specialistPrompt(classification.specialist)}`
+    : systemPrompt(env, agentEnabled);
   const parts = [];
   if (memory) parts.push(memory);
   if (savedMemories.length) {
@@ -497,6 +526,95 @@ async function persistAgentSuccess(env, parsed, result) {
   } catch {
     return { saved: false, reason: "storage_failed" };
   }
+}
+
+// ------------------------------------------------- V5 background tasks
+// Snapshot shape the frontend task card renders, plus the routing
+// fields; the full stored record rides along as backgroundTask.
+function backgroundTaskSnapshot(task, classification, ackText) {
+  const steps = (Array.isArray(task.steps) ? task.steps : []).map((step) => ({
+    label: step.label,
+    status: step.status || "pending",
+    ...(step.requiresApproval ? { requiresApproval: true } : {}),
+  }));
+  const current = steps.find((step) => step.status === "running") || steps[0];
+  return {
+    id: task.id,
+    status: task.status,
+    step: current ? current.label : "",
+    tool: "",
+    message: ackText,
+    steps,
+    background: true,
+    specialist: classification.specialist,
+    requiresApproval: classification.requiresApproval,
+    ...(task.conversationId ? { conversationId: task.conversationId } : {}),
+  };
+}
+
+// Returns a JSON ack Response when the request became a background
+// task, or null to fall through to the foreground path (simple
+// request, attachments, background step, no guestId, agent opted
+// out, or KV unavailable/failed — foreground is always the fallback,
+// never an error for a request chat could have answered directly).
+async function maybeCreateBackgroundTask(env, parsed, classification) {
+  if (!classification.background || !parsed.guestId || !parsed.agent) return null;
+  if (!isStorageConfigured(env)) return null;
+  const request = lastUserMessage(parsed.messages);
+  const lastUserIndex = parsed.messages.map((m) => m.role).lastIndexOf("user");
+  const context = parsed.messages.slice(0, lastUserIndex).slice(-6)
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
+    .join("\n");
+  const prompt = (context
+    ? `Conversation context:\n${context}\n\nCurrent request:\n${request}`
+    : request).slice(0, 4000);
+  let task;
+  try {
+    task = await storeTask(env, parsed.guestId, {
+      title: request.replace(/\s+/g, " ").trim().slice(0, 200),
+      prompt,
+      status: classification.requiresApproval ? "awaiting_approval" : "pending",
+      background: true,
+      steps: classification.plan,
+      ...(parsed.clientRequestId ? { clientRequestId: parsed.clientRequestId } : {}),
+      ...(parsed.conversationId ? { conversationId: parsed.conversationId } : {}),
+      specialist: classification.specialist,
+      metadata: {
+        source: "chat",
+        specialist: classification.specialist,
+        ...(parsed.conversationId ? { conversationId: parsed.conversationId } : {}),
+        complexity: classification.complexity,
+        language: classification.language,
+        requiresApproval: classification.requiresApproval,
+        consequentialActions: classification.consequentialActions,
+      },
+    });
+  } catch {
+    return null; // KV failed mid-create: answer foreground instead
+  }
+  let queued = false;
+  if (!task.deduped && task.status !== "awaiting_approval") {
+    try {
+      await env.TASK_QUEUE?.send({ taskId: task.id, guestId: parsed.guestId });
+      queued = !!env.TASK_QUEUE;
+    } catch { /* cron tick is the backstop */ }
+  }
+  const ackText = classification.ackText;
+  return jsonResponse({
+    text: ackText,
+    task: backgroundTaskSnapshot(task, classification, ackText),
+    backgroundTask: toPublicStoredTask(task, env),
+    artifacts: [],
+    queued,
+    deduped: !!task.deduped,
+    classification: {
+      complexity: classification.complexity,
+      specialist: classification.specialist,
+      language: classification.language,
+      requiresApproval: classification.requiresApproval,
+      consequentialActions: classification.consequentialActions,
+    },
+  });
 }
 
 function agentTimeoutMs(env) {
@@ -1331,6 +1449,39 @@ async function handleChat(context, log) {
   }
 
   const hasAttachments = parsed.attachments.length > 0;
+  // V5 routing. A background step message names its specialist
+  // explicitly ("Specialist: research. …"); honour that over keywords.
+  const specialistOverride = parsed.background
+    ? lastUserMessage(parsed.messages).match(/Specialist:\s*(research|coding|browser|analysis|general)\b/)?.[1]
+    : undefined;
+  const classification = classifyRequest({
+    messages: parsed.messages,
+    attachments: parsed.attachments,
+    background: parsed.background,
+    ...(specialistOverride ? { specialist: specialistOverride } : {}),
+  });
+  // Daily quota (Phase 1, RATE_LIMIT KV only) is charged before V5 may
+  // turn the request into a background task, so auto-created tasks
+  // cannot bypass it; the worker's own step calls are exempt.
+  const quota = worker
+    ? { enforced: false, allowed: true }
+    : await checkDailyQuota(env, { ip: clientIp(request), sid: session?.sid });
+  if (quota.enforced) log.set({ quota: true });
+  if (!quota.allowed) {
+    return errorResponse(
+      429,
+      "daily_limit_reached",
+      "You have reached today's message limit. Please come back tomorrow.",
+      { "Retry-After": String(quota.retryAfterSeconds) }
+    );
+  }
+
+  const backgroundAck = await maybeCreateBackgroundTask(env, parsed, classification);
+  if (backgroundAck) {
+    log.set({ mode: "background_task", stream: false });
+    return backgroundAck;
+  }
+
   const chain = buildProviderChain(env, {
     primaryModel: parsed.model,
     hasAttachments,
@@ -1350,19 +1501,6 @@ async function handleChat(context, log) {
     );
   }
 
-  const quota = worker
-    ? { enforced: false, allowed: true }
-    : await checkDailyQuota(env, { ip: clientIp(request), sid: session?.sid });
-  if (quota.enforced) log.set({ quota: true });
-  if (!quota.allowed) {
-    return errorResponse(
-      429,
-      "daily_limit_reached",
-      "You have reached today's message limit. Please come back tomorrow.",
-      { "Retry-After": String(quota.retryAfterSeconds) }
-    );
-  }
-
   // Agent mode needs Gemini function calling; without a Gemini key
   // the plain provider chain (Groq/OpenRouter) answers as before.
   const geminiConfigured = chain.some((entry) => entry.provider.id === "gemini");
@@ -1378,7 +1516,7 @@ async function handleChat(context, log) {
   const savedMemories = await fetchSavedMemories(env, parsed);
   const adapterOpts = {
     env,
-    systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories),
+    systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories, classification),
     messages: parsed.messages,
     attachments: parsed.attachments,
     signal: request.signal,
@@ -1387,7 +1525,7 @@ async function handleChat(context, log) {
   // the fallback provider does not have.
   const plainOpts = {
     ...adapterOpts,
-    systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories),
+    systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories, classification),
   };
 
   // With attachments there is no fallback provider, so a retryable

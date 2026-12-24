@@ -449,7 +449,22 @@ function cleanSteps(steps) {
     if (!["pending", "running", "completed", "failed", "skipped"].includes(status)) {
       throw validation(`steps[${i}].status is not a valid step status.`);
     }
-    return { id: `step-${i + 1}`, label: redactSecrets(label.trim()), status };
+    const stepId = typeof step === "object" && step !== null &&
+      typeof step.id === "string" && ID_RE.test(step.id) ? step.id : `step-${i + 1}`;
+    return {
+      id: stepId,
+      label: redactSecrets(label.trim()),
+      status,
+      // V5 approval gate must survive storage: the worker holds a
+      // requiresApproval step until the task itself is approved.
+      ...(typeof step === "object" && step !== null &&
+        (step.requiresApproval === true || step.approvalRequired === true)
+        ? { requiresApproval: true }
+        : {}),
+      ...(typeof step === "object" && step !== null && step.approved === true
+        ? { approved: true }
+        : {}),
+    };
   });
 }
 
@@ -463,6 +478,21 @@ function cleanShortText(value, field, max, { required = false } = {}) {
   if (required && !cleaned) throw validation(`"${field}" is required.`);
   if (cleaned.length > max) throw validation(`"${field}" is too long (max ${max} characters).`);
   return redactSecrets(cleaned);
+}
+
+// User clarifications appended to a task (V5): short notes, secrets
+// redacted, newest last so the worker reads them in order.
+export function cleanClarifications(value) {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw validation('"clarifications" must be an array.');
+  return value.slice(-20).map((item) => {
+    const text = typeof item === "string" ? item : item?.text ?? item?.note;
+    return {
+      text: cleanShortText(String(text ?? ""), "clarification", 1000, { required: true }),
+      at: typeof item === "object" && item !== null && typeof item.at === "string"
+        ? item.at : nowIso(),
+    };
+  });
 }
 
 // Create a task record. This only *records* the task as pending —
@@ -508,6 +538,12 @@ export async function createTask(env, user, input = {}) {
       ? { metadata: redactSecretsDeep(input.metadata) }
       : {}),
     ...(clientRequestId ? { clientRequestId } : {}),
+    ...(input.conversationId !== undefined && input.conversationId !== null
+      ? { conversationId: requireId(input.conversationId, "conversationId") } : {}),
+    ...(input.specialist !== undefined && input.specialist !== null
+      ? { specialist: cleanShortText(String(input.specialist), "specialist", 40, { required: true }) } : {}),
+    ...(input.clarifications !== undefined
+      ? { clarifications: cleanClarifications(input.clarifications) } : {}),
     createdAt: ts,
     updatedAt: ts,
   };
@@ -566,6 +602,9 @@ export async function updateTask(env, user, id, patch = {}) {
         };
   }
   if (patch.metadata !== undefined) next.metadata = redactSecretsDeep(patch.metadata);
+  if (patch.clarifications !== undefined) {
+    next.clarifications = cleanClarifications(patch.clarifications);
+  }
   await kvPutJson(kv, taskKey(user, id), next);
   return next;
 }
@@ -609,9 +648,41 @@ const TRANSITIONS = {
     }),
   },
 };
-export const TASK_ACTIONS = Object.keys(TRANSITIONS);
+export const TASK_ACTIONS = [...Object.keys(TRANSITIONS), "clarify"];
 
-export async function transitionTask(env, user, id, action) {
+// Append a user clarification without changing status: an
+// awaiting_approval task stays gated, a pending/approved task keeps
+// running with the extra context. Terminal tasks reject it (409).
+export async function clarifyTask(env, user, id, note) {
+  const kv = requireKv(env);
+  const text = cleanShortText(
+    typeof note === "string" ? note : note?.text ?? note?.note ?? "",
+    "clarification", 1000, { required: true });
+  const current = await getTask(env, user, id);
+  if (!current) throw notFound("Task");
+  if (TERMINAL.has(current.status)) {
+    throw new DbError(409, "invalid_transition",
+      `Cannot clarify a task that is "${current.status}".`);
+  }
+  const clarifications = [
+    ...(Array.isArray(current.clarifications) ? current.clarifications : []),
+    { text, at: nowIso() },
+  ].slice(-20);
+  const next = {
+    ...current,
+    clarifications,
+    metadata: {
+      ...(current.metadata && typeof current.metadata === "object" ? current.metadata : {}),
+      clarifications,
+    },
+    updatedAt: nowIso(),
+  };
+  await kvPutJson(kv, taskKey(user, id), next);
+  return next;
+}
+
+export async function transitionTask(env, user, id, action, note) {
+  if (action === "clarify") return clarifyTask(env, user, id, note);
   const kv = requireKv(env);
   if (!TRANSITIONS[action]) {
     throw validation(`"action" must be one of: ${TASK_ACTIONS.join(", ")}.`);
@@ -749,7 +820,7 @@ export async function createArtifact(env, user, input = {}) {
   const id = input.id !== undefined ? requireId(input.id)
     : clientRequestId || newId();
   if (input.id !== undefined || clientRequestId) {
-    const existing = await kvGetJson(kv, taskKey(user, id));
+    const existing = await kvGetJson(kv, artifactKey(user, id));
     if (existing) return { ...existing, deduped: true };
   }
   const downloadPath = cleanDownloadPath(input.downloadUrl ?? input.downloadPath);

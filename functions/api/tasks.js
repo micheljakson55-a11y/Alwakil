@@ -8,7 +8,8 @@
 //         (a default 4-step plan when none is supplied). Honest
 //         limit: no background runner is wired yet, so a pending
 //         task does not execute by itself — the response says so.
-//   PATCH { guestId, id, action: "cancel"|"resume"|"approve"|"pause" }
+//   PATCH { guestId, id, action: "cancel"|"resume"|"approve"|"pause"|"clarify",
+//           note?/clarification? (required for clarify) }
 //         -> { task } | 409 invalid_transition (with current status
 //            in the message) | 404
 //
@@ -101,14 +102,15 @@ async function handleTasks(context, meta = {}) {
     if (request.method === "POST" && body.action) {
       const id = body.id ?? body.taskId ?? url.searchParams.get("id");
       if (!id) return errorResponse(400, "invalid_request", '"id" is required.');
-      const task = await transitionTask(env, guestId, id, body.action);
+      const task = await transitionTask(env, guestId, id, body.action,
+        body.note ?? body.clarification ?? body.text ?? body.message);
       if (body.action === "resume" || body.action === "approve") { try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {} }
       return jsonResponse({ task: pub(task) });
     }
     if (request.method === "POST") {
       const task = await createTask(env, guestId, body);
       // Deduped retry of an earlier create: do not enqueue twice.
-      if (!task.deduped) {
+      if (!task.deduped && task.status !== "awaiting_approval") {
         try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {}
       }
       return jsonResponse(
@@ -127,7 +129,12 @@ async function handleTasks(context, meta = {}) {
     if (!id) {
       return errorResponse(400, "invalid_request", '"id" is required.');
     }
-    const task = await transitionTask(env, guestId, id, body.action);
+    const task = await transitionTask(env, guestId, id, body.action,
+      body.note ?? body.clarification ?? body.text ?? body.message);
+    // Approving/resuming must wake the worker now, not on cron.
+    if (body.action === "resume" || body.action === "approve") {
+      try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {}
+    }
     return jsonResponse({ task: pub(task) });
   } catch (err) {
     return dbErrorResponse(err);
