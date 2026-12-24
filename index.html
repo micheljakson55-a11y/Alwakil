@@ -235,6 +235,10 @@
           <span data-i18n="subscription">الاشتراك</span>
           <span class="badge badge-soon" data-i18n="soon">قريباً</span>
         </button>
+        <button type="button" class="nav-item" data-open-panel="tasksPanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+          <span data-i18n="taskHistory">سجل المهام</span>
+        </button>
         <button type="button" class="nav-item profile-nav" data-open-panel="profilePanel">
           <span class="avatar avatar-sm" id="sidebarAvatar" aria-hidden="true">ض</span>
           <span class="profile-meta">
@@ -244,6 +248,9 @@
         </button>
       </nav>
 
+      <h2 class="sidebar-section" data-i18n="taskHistory">سجل المهام</h2>
+      <div class="task-history-list task-history-sidebar" id="sidebarTaskList"></div>
+      <button type="button" class="task-view-all" id="tasksViewAllBtn" data-open-panel="tasksPanel" data-i18n="taskViewAll">عرض الكل</button>
     </div>
 
     <div class="sidebar-foot">
@@ -433,6 +440,13 @@
     </div>
     <p class="saved-note" id="savedNote" role="status" aria-live="polite"></p>
 
+    <h3 class="panel-sub" data-i18n="taskHistory">سجل المهام</h3>
+    <p class="panel-desc" data-i18n="taskHistoryDesc">المهام التي نفّذها فطين، محفوظة على هذا الجهاز فقط.</p>
+    <div class="task-history-list" id="settingsTaskList"></div>
+    <div class="btn-row btn-row-spaced">
+      <button type="button" class="btn btn-ghost btn-danger-text" id="clearTasksBtn" data-i18n="taskClearHistory">مسح سجل المهام</button>
+    </div>
+
     <h3 class="panel-sub" data-i18n="usage">الاستخدام اليومي</h3>
     <div class="usage-box" id="usageBox"></div>
     <p class="panel-desc" data-i18n="usageNote">عدّاد محلي على هذا الجهاز لأغراض التجربة، وليس فاتورة أو حداً من الخادم.</p>
@@ -459,6 +473,22 @@
     <h3 class="panel-sub" data-i18n="installApp">تثبيت فطين</h3>
     <p class="panel-desc" id="installDesc" data-i18n="installDesc">ثبّت فطين على شاشتك الرئيسية لوصول أسرع وتجربة تطبيق كاملة.</p>
     <button type="button" class="btn btn-primary" id="installBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
+    <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
+  </section>
+</div>
+
+<!-- Task history panel -->
+<div class="panel-backdrop" id="tasksPanel" hidden>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="tasksTitle">
+    <header class="panel-head">
+      <h2 id="tasksTitle" data-i18n="taskHistory">سجل المهام</h2>
+      <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+    <p class="panel-desc" data-i18n="taskHistoryDesc">المهام التي نفّذها فطين، محفوظة على هذا الجهاز فقط.</p>
+    <div class="task-history-list" id="panelTaskList"></div>
+    <div id="taskDetail"></div>
     <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
   </section>
 </div>

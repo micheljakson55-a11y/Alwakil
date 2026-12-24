@@ -230,7 +230,18 @@
       memoryAddPlaceholder: "أضف معلومة ليتذكرها", memoryAdd: "إضافة", memoryDelete: "حذف الذكرى",
       statusThinking: "يفكّر", statusAnalyzing: "يحلّل", statusWriting: "يكتب",
       clearMainChat: "مسح المحادثة الرئيسية", confirmClearMainChat: "مسح كل رسائل المحادثة الرئيسية؟ لا يمكن التراجع.",
-      dataPortabilityDesc: "صدّر نسخة احتياطية من محادثاتك وتفضيلاتك، أو استورد نسخة سابقة. الملف يبقى عندك ولا يُرفع لأي خادم."
+      dataPortabilityDesc: "صدّر نسخة احتياطية من محادثاتك وتفضيلاتك، أو استورد نسخة سابقة. الملف يبقى عندك ولا يُرفع لأي خادم.",
+      taskTitle: "المهمة", taskPlanning: "يخطّط", taskPending: "بانتظار البدء", taskRunning: "قيد التنفيذ",
+      taskWaiting: "بانتظار موافقتك", taskCompleted: "اكتملت", taskError: "حدث خطأ", taskCancelled: "أُلغيت",
+      taskSkipped: "تم تخطيها", taskCurrentStep: "الخطوة الحالية", taskTool: "الأداة", taskSteps: "الخطوات",
+      taskCancel: "إلغاء المهمة", taskProgress: "من",
+      artifactsTitle: "الملفات الناتجة", downloadArtifact: "تنزيل", artifactTooLargeStored: "الملف كبير، لم يُحفظ على الجهاز",
+      taskHistory: "سجل المهام", taskHistoryDesc: "المهام التي نفّذها فطين، محفوظة على هذا الجهاز فقط.",
+      taskHistoryEmpty: "لا مهام بعد. عندما ينفّذ فطين مهمة ستظهر هنا.",
+      taskView: "عرض المهمة", taskViewAll: "عرض الكل", taskDelete: "حذف المهمة",
+      taskClearHistory: "مسح سجل المهام", confirmDeleteTask: "حذف هذه المهمة من السجل؟",
+      confirmClearTasks: "مسح كل سجل المهام من هذا الجهاز؟", taskUntitled: "مهمة بدون عنوان",
+      taskUpdated: "آخر تحديث"
     },
     en: {
       appName: "FATEEN",
@@ -460,7 +471,18 @@
       memoryAddPlaceholder: "Add something to remember", memoryAdd: "Add", memoryDelete: "Delete memory",
       statusThinking: "Thinking", statusAnalyzing: "Analyzing", statusWriting: "Writing",
       clearMainChat: "Clear main chat", confirmClearMainChat: "Clear every message in the main chat? This cannot be undone.",
-      dataPortabilityDesc: "Export a backup of your conversations and preferences, or import a previous one. The file stays with you and is never uploaded."
+      dataPortabilityDesc: "Export a backup of your conversations and preferences, or import a previous one. The file stays with you and is never uploaded.",
+      taskTitle: "Task", taskPlanning: "Planning", taskPending: "Pending", taskRunning: "Running",
+      taskWaiting: "Waiting for your approval", taskCompleted: "Completed", taskError: "Error", taskCancelled: "Cancelled",
+      taskSkipped: "Skipped", taskCurrentStep: "Current step", taskTool: "Tool", taskSteps: "Steps",
+      taskCancel: "Cancel task", taskProgress: "of",
+      artifactsTitle: "Output files", downloadArtifact: "Download", artifactTooLargeStored: "File too large to store on this device",
+      taskHistory: "Task history", taskHistoryDesc: "Tasks Fateen has run, stored on this device only.",
+      taskHistoryEmpty: "No tasks yet. When Fateen runs a task it will appear here.",
+      taskView: "View task", taskViewAll: "View all", taskDelete: "Delete task",
+      taskClearHistory: "Clear task history", confirmDeleteTask: "Delete this task from the history?",
+      confirmClearTasks: "Clear the whole task history from this device?", taskUntitled: "Untitled task",
+      taskUpdated: "Last updated"
     }
   };
 

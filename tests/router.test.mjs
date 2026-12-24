@@ -52,6 +52,10 @@ async function chat(env, body = {}) {
     },
     body: JSON.stringify({
       messages: [{ role: "user", content: "مرحباً" }],
+      // These tests cover the plain provider-routing path; agent mode
+      // (the default when Gemini is configured) is covered separately
+      // in agent.test.mjs. A test may still override with agent: true.
+      agent: false,
       ...body,
     }),
   });
@@ -119,7 +123,7 @@ test("gemini 500 + groq 429 -> openrouter fallback", async () => {
   assert.deepEqual(hosts(), [GEMINI, GROQ, OPENROUTER]);
   assert.equal(calls[2].body.model, "openrouter/free");
   assert.equal(calls[2].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
-  assert.equal(calls[2].headers["X-Title"], "Alwakil");
+  assert.equal(calls[2].headers["X-Title"], "Fateen");
 });
 
 test("absent groq key is skipped gracefully", async () => {

@@ -1,7 +1,13 @@
 /* FATEEN frontend — vanilla JS, no build step, no API keys in the browser.
    Backend contract: POST /api/chat {messages, model, attachments, memory}
-   Response: SSE (data: {"text":"<delta>"} … data: [DONE], or {"error":…})
-             or JSON fallback {text} / {error}. */
+   Response: SSE (data: {"text":"<delta>"} … data: [DONE], or {"error":…};
+             agent events {"task":{id,status,step,tool,message,steps:[{label,status}]}}
+             and {"artifact":{name,mime,content}} may interleave with text;
+             raw backend events {"type":"task","event":"plan"|"step"|"tool"|
+             "artifact"|"error"|"done",...} are also accumulated client-side
+             as a fallback, and artifact filename/mimeType aliases accepted)
+             or JSON fallback {text} / {error} (task/artifact honoured too,
+             including on error replies so created files stay downloadable). */
 (function () {
   "use strict";
 
@@ -12,6 +18,9 @@
   var USAGE_KEY = "alwakil_usage_v1";
   var PREFS_KEY = "alwakil_prefs_v1";
   var GUEST_KEY = "alwakil_guest_v1";
+  var TASKS_KEY = "alwakil_tasks_v1";
+  var MAX_TASK_HISTORY = 50;
+  var MAX_ARTIFACT_PERSIST_CHARS = 200000; /* bigger artifacts download in-session, not stored */
   var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
   var I18N = window.ALWAKIL_I18N || { ar: {}, en: {} };
 
@@ -23,7 +32,7 @@
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
+   "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
 
@@ -128,6 +137,15 @@
     }).map(function (m) {
       if (m.status === "streaming") m.status = m.content ? "stopped" : "error";
       if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
+      if (m.role === "assistant" && m.task) {
+        m.task = sanitizeTask(m.task);
+        if (!m.task) delete m.task;
+        else if (!isTerminalTask(m.task.status)) m.task.status = m.status === "error" ? "error" : "cancelled";
+      } else delete m.task;
+      if (m.role === "assistant" && m.artifacts) {
+        m.artifacts = sanitizeArtifacts(m.artifacts, true);
+        if (!m.artifacts.length) delete m.artifacts;
+      } else delete m.artifacts;
       return m;
     });
     return c;
@@ -190,7 +208,15 @@
     return (I18N[prefs.lang] && I18N[prefs.lang][key]) || I18N.ar[key] || key;
   }
   function savePrefs() { prefs.activeChatId = MAIN_CHAT_ID; saveJSON(PREFS_KEY, prefs); }
-  function saveChats() { saveJSON(CHATS_KEY, chats); }
+  function saveChats() {
+    saveJSON(CHATS_KEY, chats.map(function (c) {
+      return Object.assign({}, c, { messages: c.messages.map(function (m) {
+        return m.artifacts ? Object.assign({}, m, {
+          artifacts: m.artifacts.map(function (a) { return persistedArtifact(a); })
+        }) : m;
+      }) });
+    }));
+  }
   function activeChat() {
     for (var i = 0; i < chats.length; i++) if (chats[i].id === activeChatId) return chats[i];
     return null;
@@ -263,6 +289,7 @@
     renderSuggestions();
     renderTools();
     renderCompanion(); renderMemories();
+    renderTaskHistory();
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -596,6 +623,411 @@
     restoringScroll = false;
   }
 
+  /* ---------------- agent tasks + artifacts ----------------
+     Server contract (SSE or JSON): {"task":{id,status,step,tool,message,
+     steps:[{label,status}]}} and {"artifact":{name,mime,content}}.
+     Raw backend task events ({type:"task",event:plan|step|tool|artifact|
+     error|done}) and backend task/artifact objects (steps:[{step,tools}],
+     filename/mimeType) are normalised here too, so either shape renders
+     the same card and downloads the same file. A card appears only once
+     a tool or artifact is involved; ordinary chat renders as before.
+     All server strings reach the DOM via textContent only. */
+  function normTaskStatus(v) {
+    var k = String(v || "").toLowerCase().replace(/[\s-]+/g, "_");
+    var map = { planning: "planning", plan: "planning", queued: "pending", pending: "pending",
+      waiting: "waiting", needs_approval: "waiting", awaiting_approval: "waiting",
+      running: "running", in_progress: "running", working: "running", executing: "running",
+      tool: "running", active: "running", started: "running",
+      completed: "completed", complete: "completed", done: "completed", success: "completed",
+      succeeded: "completed", finished: "completed",
+      error: "error", failed: "error", failure: "error",
+      cancelled: "cancelled", canceled: "cancelled", stopped: "cancelled", aborted: "cancelled",
+      skipped: "skipped" };
+    return map[k] || "running";
+  }
+  function isTerminalTask(status) {
+    return status === "completed" || status === "error" || status === "cancelled" || status === "skipped";
+  }
+  function taskStatusKey(status) {
+    return { planning: "taskPlanning", pending: "taskPending", running: "taskRunning",
+      waiting: "taskWaiting", completed: "taskCompleted", error: "taskError",
+      cancelled: "taskCancelled", skipped: "taskSkipped" }[status] || "taskRunning";
+  }
+  function cleanTaskStr(v, max) {
+    return typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, max) : "";
+  }
+  function sanitizeTask(raw, fallbackId) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var steps = [];
+    var lastTool = "";
+    if (Array.isArray(raw.steps)) raw.steps.slice(0, 30).forEach(function (st) {
+      if (!st || typeof st !== "object") return;
+      /* Frontend steps carry label; backend steps carry a number/phase
+         plus nested tool records — flatten both into one checklist. */
+      var label = cleanTaskStr(st.label || st.title || st.name, 300) ||
+        (st.phase === "verify" ? "Verify result"
+          : st.phase === "final" ? "Final answer"
+          : typeof st.step === "number" && isFinite(st.step) ? "Step " + st.step
+          : cleanTaskStr(st.step, 300));
+      if (label) steps.push({ label: label, status: normTaskStatus(st.status || "pending") });
+      if (Array.isArray(st.tools)) st.tools.slice(0, 12).forEach(function (tool) {
+        if (!tool || !cleanTaskStr(tool.name, 120)) return;
+        lastTool = cleanTaskStr(tool.name, 120);
+        steps.push({ label: lastTool, status: normTaskStatus(tool.status || "pending") });
+      });
+    });
+    var step = null;
+    if (typeof raw.step === "number" && isFinite(raw.step)) step = Math.max(0, Math.floor(raw.step));
+    else if (typeof raw.step === "string" && cleanTaskStr(raw.step, 300)) step = cleanTaskStr(raw.step, 300);
+    var status = normTaskStatus(raw.status || "planning");
+    return {
+      id: cleanTaskStr(raw.id, 120) || fallbackId || ("task-" + uid()),
+      status: status,
+      step: step,
+      tool: cleanTaskStr(raw.tool, 120) || (isTerminalTask(status) ? "" : lastTool),
+      message: cleanTaskStr(raw.message, 500) ||
+        cleanTaskStr(raw.error && raw.error.message, 500),
+      title: cleanTaskStr(raw.title, 200),
+      steps: steps.slice(0, 30)
+    };
+  }
+  function sanitizeArtifactName(name) {
+    var n = cleanTaskStr(name, 160).replace(/[\\/:*?"<>|]/g, "-").replace(/^\.+/, "").trim();
+    return n || "fateen-artifact.txt";
+  }
+  function sanitizeArtifact(raw, forStorage) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var content = "";
+    if (typeof raw.content === "string") content = raw.content;
+    else if (raw.content != null && typeof raw.content === "object") {
+      try { content = JSON.stringify(raw.content, null, 2); } catch (e) { return null; }
+    } else if (raw.content != null) content = String(raw.content);
+    if (!content && !raw.contentOmitted) return null;
+    var mime = cleanTaskStr(raw.mime || raw.mimeType, 100).toLowerCase();
+    if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(;.*)?$/.test(mime)) mime = "text/plain";
+    /* Frontend name/mime, backend filename/mimeType: accept both so a
+       created file always downloads under its real name and type. */
+    var out = { name: sanitizeArtifactName(raw.name || raw.filename), mime: mime, content: content };
+    if (raw.encoding === "base64") out.encoding = "base64";
+    if (forStorage && (raw.contentOmitted || content.length > MAX_ARTIFACT_PERSIST_CHARS)) {
+      out.content = ""; out.contentOmitted = true;
+      out.size = typeof raw.size === "number" ? raw.size
+        : typeof raw.sizeBytes === "number" ? raw.sizeBytes : content.length;
+    }
+    return out;
+  }
+  function sanitizeArtifacts(raw, forStorage) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    raw.slice(0, 10).forEach(function (a) {
+      var clean = sanitizeArtifact(a, forStorage);
+      if (clean) out.push(clean);
+    });
+    return out;
+  }
+  function persistedArtifact(a) { return sanitizeArtifact(a, true) || a; }
+  function formatBytes(n) {
+    if (!n) return "";
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  function downloadArtifact(artifact) {
+    if (!artifact || artifact.contentOmitted || !artifact.content) return;
+    var parts = [artifact.content];
+    if (artifact.encoding === "base64") {
+      try {
+        var bin = atob(artifact.content.replace(/\s/g, ""));
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        parts = [bytes];
+      } catch (e) { /* fall back to the raw string */ }
+    }
+    var type = artifact.mime;
+    if (/^text\//.test(type) && type.indexOf("charset") === -1) type += ";charset=utf-8";
+    var url = URL.createObjectURL(new Blob(parts, { type: type }));
+    var a = document.createElement("a");
+    a.href = url; a.download = artifact.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+  }
+  function artifactButton(artifact) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "task-artifact-btn";
+    var icon = document.createElement("span"); icon.className = "task-artifact-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>';
+    var meta = document.createElement("span"); meta.className = "task-artifact-meta";
+    var name = document.createElement("strong"); name.textContent = artifact.name; name.dir = "auto";
+    var sub = document.createElement("small");
+    sub.textContent = artifact.contentOmitted ? t("artifactTooLargeStored")
+      : t("downloadArtifact") + (formatBytes(artifact.content.length)
+          ? " · " + formatBytes(artifact.content.length) : "");
+    meta.append(name, sub);
+    b.append(icon, meta);
+    if (artifact.contentOmitted) { b.disabled = true; b.title = t("artifactTooLargeStored"); }
+    else {
+      b.setAttribute("aria-label", t("downloadArtifact") + ": " + artifact.name);
+      b.addEventListener("click", function () { downloadArtifact(artifact); });
+    }
+    return b;
+  }
+  function buildArtifactList(artifacts) {
+    var wrap = document.createElement("div"); wrap.className = "artifact-list";
+    var head = document.createElement("div"); head.className = "task-artifacts-title";
+    head.textContent = t("artifactsTitle"); wrap.appendChild(head);
+    (artifacts || []).forEach(function (a) { wrap.appendChild(artifactButton(a)); });
+    return wrap;
+  }
+  function taskCurrentStepLabel(task) {
+    if (typeof task.step === "number" && task.steps[task.step]) return task.steps[task.step].label;
+    if (typeof task.step === "string") return task.step;
+    for (var i = 0; i < task.steps.length; i++)
+      if (task.steps[i].status === "running" || task.steps[i].status === "waiting") return task.steps[i].label;
+    return "";
+  }
+  function taskStepIcon(status) {
+    var span = document.createElement("span");
+    span.className = "task-step-icon is-" + status;
+    span.setAttribute("aria-hidden", "true");
+    if (status === "completed")
+      span.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    else if (status === "error")
+      span.innerHTML = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    else if (status === "cancelled" || status === "skipped")
+      span.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>';
+    return span; /* running = CSS spinner, pending/planning = CSS dot */
+  }
+  function buildTaskCard(task, artifacts, opts) {
+    var card = document.createElement("section");
+    card.className = "task-card is-" + task.status;
+    card.dataset.taskId = task.id;
+    card.setAttribute("aria-label", t("taskTitle") + ": " + t(taskStatusKey(task.status)));
+
+    var head = document.createElement("div"); head.className = "task-card-head";
+    var pill = document.createElement("span"); pill.className = "task-status-pill is-" + task.status;
+    var dot = document.createElement("span"); dot.className = "task-status-dot"; dot.setAttribute("aria-hidden", "true");
+    var pillText = document.createElement("span"); pillText.textContent = t(taskStatusKey(task.status));
+    pill.append(dot, pillText); head.appendChild(pill);
+    if (task.steps.length) {
+      var doneCount = task.steps.filter(function (st) { return st.status === "completed"; }).length;
+      var prog = document.createElement("span"); prog.className = "task-progress";
+      prog.textContent = doneCount + " " + t("taskProgress") + " " + task.steps.length;
+      head.appendChild(prog);
+    }
+    if (opts && opts.streaming && !isTerminalTask(task.status)) {
+      var cancel = document.createElement("button");
+      cancel.type = "button"; cancel.className = "task-cancel-btn";
+      cancel.textContent = t("taskCancel");
+      cancel.addEventListener("click", function () { stopGeneration(); });
+      head.appendChild(cancel);
+    }
+    card.appendChild(head);
+
+    var current = taskCurrentStepLabel(task);
+    if (task.title) {
+      var title = document.createElement("div"); title.className = "task-card-title";
+      title.textContent = task.title; title.dir = "auto"; card.appendChild(title);
+    }
+    if (task.message && task.message !== current && task.message !== task.title) {
+      var msg = document.createElement("div");
+      msg.className = "task-card-message" + (task.status === "error" ? " is-error" : "");
+      if (task.status === "error") msg.setAttribute("role", "alert");
+      msg.textContent = task.message; msg.dir = "auto"; card.appendChild(msg);
+    }
+    if (current && !isTerminalTask(task.status)) {
+      var cur = document.createElement("div"); cur.className = "task-current";
+      var curLabel = document.createElement("span"); curLabel.className = "task-current-label";
+      curLabel.textContent = t("taskCurrentStep");
+      var curVal = document.createElement("span"); curVal.textContent = current; curVal.dir = "auto";
+      cur.append(curLabel, curVal); card.appendChild(cur);
+    }
+    if (task.tool) {
+      var tool = document.createElement("div"); tool.className = "task-tool";
+      var toolLabel = document.createElement("span"); toolLabel.className = "task-current-label";
+      toolLabel.textContent = t("taskTool");
+      var toolVal = document.createElement("code"); toolVal.textContent = task.tool; toolVal.dir = "ltr";
+      tool.append(toolLabel, toolVal); card.appendChild(tool);
+    }
+    if (task.steps.length) {
+      var list = document.createElement("ol"); list.className = "task-steps";
+      list.setAttribute("aria-label", t("taskSteps"));
+      task.steps.forEach(function (st) {
+        var li = document.createElement("li");
+        li.className = "task-step is-" + st.status;
+        if (st.status === "running" || st.status === "waiting") li.setAttribute("aria-current", "step");
+        var label = document.createElement("span"); label.className = "task-step-label";
+        label.textContent = st.label; label.dir = "auto";
+        var sr = document.createElement("span"); sr.className = "visually-hidden";
+        sr.textContent = t(taskStatusKey(st.status));
+        li.append(taskStepIcon(st.status), label, sr);
+        list.appendChild(li);
+      });
+      card.appendChild(list);
+    }
+    if (artifacts && artifacts.length) card.appendChild(buildArtifactList(artifacts));
+    return card;
+  }
+  /* Live card update without touching the streaming text node. */
+  function updateStreamingTaskDom(chat, assistant) {
+    var idx = chat.messages.indexOf(assistant);
+    if (idx === -1) return;
+    var wrap = els.messages.querySelector('[data-msg-index="' + idx + '"]');
+    if (!wrap) return;
+    var cancelFocused = !!(document.activeElement && wrap.contains(document.activeElement) &&
+      document.activeElement.classList.contains("task-cancel-btn"));
+    wrap.querySelectorAll(".task-card,.artifact-list").forEach(function (n) { n.remove(); });
+    var node = assistant.task
+      ? buildTaskCard(assistant.task, assistant.artifacts || [], { streaming: true })
+      : (assistant.artifacts && assistant.artifacts.length ? buildArtifactList(assistant.artifacts) : null);
+    if (!node) return;
+    var body = wrap.querySelector(".msg-body");
+    if (body) wrap.insertBefore(node, body); else wrap.appendChild(node);
+    if (cancelFocused) {
+      var nextCancel = node.querySelector(".task-cancel-btn");
+      if (nextCancel) nextCancel.focus();
+    }
+    if (stickToBottom && currentView === "chat") {
+      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      savedChatScrollTop = els.chatScroll.scrollTop;
+    }
+  }
+  function stopGeneration() {
+    if (activeStreamStop) activeStreamStop();
+    else if (abortController) abortController.abort();
+  }
+
+  /* Task history: persisted on this device, newest first, capped. */
+  var selectedTaskId = null;
+  var taskHistory = (function () {
+    var raw = loadJSON(TASKS_KEY, []);
+    if (!Array.isArray(raw)) return [];
+    return raw.map(function (e) { return sanitizeTaskEntry(e); })
+      .filter(Boolean)
+      .sort(function (a, b) { return b.updatedAt - a.updatedAt; })
+      .slice(0, MAX_TASK_HISTORY);
+  })();
+  function sanitizeTaskEntry(raw) {
+    var task = sanitizeTask(raw);
+    if (!task) return null;
+    task.prompt = cleanTaskStr(raw.prompt, 300);
+    task.createdAt = typeof raw.createdAt === "number" && isFinite(raw.createdAt) ? raw.createdAt : Date.now();
+    task.updatedAt = typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : task.createdAt;
+    task.artifacts = sanitizeArtifacts(raw.artifacts, true);
+    return task;
+  }
+  function saveTaskHistory() { saveJSON(TASKS_KEY, taskHistory); }
+  function upsertTaskHistory(task, artifacts, prompt) {
+    if (!task) return;
+    var now = Date.now(), existing = null;
+    taskHistory.forEach(function (e) { if (e.id === task.id) existing = e; });
+    var merged = existing ? existing.artifacts.slice() : [];
+    (artifacts || []).forEach(function (a) {
+      var clean = persistedArtifact(a);
+      if (!clean) return;
+      merged = merged.filter(function (x) { return x.name !== clean.name; });
+      merged.push(clean);
+    });
+    var entry = Object.assign({}, task, {
+      prompt: (existing && existing.prompt) || cleanTaskStr(prompt, 300),
+      createdAt: existing ? existing.createdAt : now,
+      updatedAt: now,
+      artifacts: merged.slice(0, 10)
+    });
+    taskHistory = taskHistory.filter(function (e) { return e.id !== task.id; });
+    taskHistory.unshift(entry);
+    taskHistory = taskHistory.slice(0, MAX_TASK_HISTORY);
+    saveTaskHistory(); renderTaskHistory();
+  }
+  function deleteTaskHistory(id) {
+    taskHistory = taskHistory.filter(function (e) { return e.id !== id; });
+    if (selectedTaskId === id) selectedTaskId = null;
+    saveTaskHistory(); renderTaskHistory();
+  }
+  function taskEntryTitle(entry) {
+    return entry.title || entry.prompt || entry.message ||
+      taskCurrentStepLabel(entry) || t("taskUntitled");
+  }
+  function taskDateLabel(ts) {
+    try {
+      return new Intl.DateTimeFormat(prefs.lang === "ar" ? "ar" : "en",
+        { dateStyle: "medium", timeStyle: "short" }).format(new Date(ts));
+    } catch (e) { return new Date(ts).toLocaleString(); }
+  }
+  function buildTaskHistoryRow(entry) {
+    var row = document.createElement("div");
+    row.className = "task-history-item is-" + entry.status +
+      (entry.id === selectedTaskId ? " is-selected" : "");
+    var open = document.createElement("button");
+    open.type = "button"; open.className = "task-history-open";
+    open.setAttribute("aria-label", t("taskView") + ": " + taskEntryTitle(entry));
+    var dot = document.createElement("span");
+    dot.className = "task-status-dot is-" + entry.status; dot.setAttribute("aria-hidden", "true");
+    var meta = document.createElement("span"); meta.className = "task-history-meta";
+    var title = document.createElement("strong"); title.textContent = taskEntryTitle(entry); title.dir = "auto";
+    var sub = document.createElement("small");
+    sub.textContent = t(taskStatusKey(entry.status)) + " · " + taskDateLabel(entry.updatedAt);
+    meta.append(title, sub);
+    open.append(dot, meta);
+    open.addEventListener("click", function () {
+      selectedTaskId = entry.id;
+      renderTaskHistory();
+      if (openPanelId !== "tasksPanel") openPanel("tasksPanel");
+      else if (els.taskDetail) els.taskDetail.scrollIntoView({ block: "nearest" });
+    });
+    var del = document.createElement("button");
+    del.type = "button"; del.className = "task-history-del";
+    del.setAttribute("aria-label", t("taskDelete") + ": " + taskEntryTitle(entry));
+    del.title = t("taskDelete");
+    del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
+    del.addEventListener("click", function () {
+      if (window.confirm(t("confirmDeleteTask"))) deleteTaskHistory(entry.id);
+    });
+    row.append(open, del);
+    return row;
+  }
+  function renderTaskHistory() {
+    [[els.sidebarTaskList, 5], [els.settingsTaskList, MAX_TASK_HISTORY],
+     [els.panelTaskList, MAX_TASK_HISTORY]].forEach(function (pair) {
+      var box = pair[0];
+      if (!box) return;
+      box.textContent = "";
+      if (!taskHistory.length) {
+        var empty = document.createElement("p"); empty.className = "task-history-empty";
+        empty.textContent = t("taskHistoryEmpty"); box.appendChild(empty);
+        return;
+      }
+      taskHistory.slice(0, pair[1]).forEach(function (entry) {
+        box.appendChild(buildTaskHistoryRow(entry));
+      });
+    });
+    if (els.tasksViewAllBtn) els.tasksViewAllBtn.hidden = taskHistory.length <= 5;
+    if (els.clearTasksBtn) els.clearTasksBtn.disabled = !taskHistory.length;
+    if (!els.taskDetail) return;
+    els.taskDetail.textContent = "";
+    var selected = null;
+    taskHistory.forEach(function (e) { if (e.id === selectedTaskId) selected = e; });
+    if (!selected) return;
+    var detail = document.createElement("div"); detail.className = "task-detail";
+    if (selected.prompt) {
+      var prompt = document.createElement("p"); prompt.className = "task-detail-prompt";
+      prompt.textContent = selected.prompt; prompt.dir = "auto"; detail.appendChild(prompt);
+    }
+    detail.appendChild(buildTaskCard(selected, selected.artifacts, { streaming: false }));
+    var foot = document.createElement("div"); foot.className = "task-detail-foot";
+    var when = document.createElement("span");
+    when.textContent = t("taskUpdated") + ": " + taskDateLabel(selected.updatedAt);
+    var del = document.createElement("button");
+    del.type = "button"; del.className = "btn btn-ghost btn-danger-text btn-small";
+    del.textContent = t("taskDelete");
+    del.addEventListener("click", function () {
+      if (window.confirm(t("confirmDeleteTask"))) deleteTaskHistory(selected.id);
+    });
+    foot.append(when, del);
+    detail.appendChild(foot);
+    els.taskDetail.appendChild(detail);
+  }
+
   function buildMessage(chat, msg, idx) {
     var wrap = document.createElement("article");
     wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
@@ -620,15 +1052,23 @@
       var cimg = document.createElement("img"); cimg.src = "/character.png"; cimg.alt = ""; cimg.width = 30; cimg.height = 32;
       var cname = document.createElement("strong"); cname.textContent = companionName();
       var cstatus = document.createElement("span"); cstatus.className = "thinking-status";
-      cstatus.textContent = t(msg.content ? "statusWriting" : "statusThinking");
+      cstatus.textContent = msg.task && !isTerminalTask(msg.task.status)
+        ? t(taskStatusKey(msg.task.status))
+        : t(msg.content ? "statusWriting" : "statusThinking");
       head.append(cimg, cname, cstatus); wrap.appendChild(head);
+    }
+    if (msg.role === "assistant" && msg.task) {
+      wrap.appendChild(buildTaskCard(msg.task, msg.artifacts || [],
+        { streaming: msg.status === "streaming" }));
+    } else if (msg.role === "assistant" && msg.artifacts && msg.artifacts.length) {
+      wrap.appendChild(buildArtifactList(msg.artifacts));
     }
     var body = document.createElement("div");
     body.className = "msg-body";
     body.dir = "auto";
     if (msg.role === "user") {
       body.textContent = msg.content;
-    } else if (msg.status === "streaming" && !msg.content) {
+    } else if (msg.status === "streaming" && !msg.content && !msg.task) {
       body.innerHTML = '<span class="typing" role="status" aria-label="' + escapeHtml(t("thinking")) + '">' +
         '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span></span>';
     } else if (msg.content) {
@@ -898,8 +1338,10 @@
         thinkingPhase++;
         var chat = activeChat(), last = chat && chat.messages[chat.messages.length - 1];
         var key = last && last.content ? "statusWriting" : (thinkingPhase % 2 ? "statusAnalyzing" : "statusThinking");
-        document.querySelectorAll(".thinking-status").forEach(function (el) { el.textContent = t(key); });
-        if (els.liveStatus) els.liveStatus.textContent = companionName() + " " + t(key) + "…";
+        var label = last && last.task && !isTerminalTask(last.task.status)
+          ? t(taskStatusKey(last.task.status)) : t(key);
+        document.querySelectorAll(".thinking-status").forEach(function (el) { el.textContent = label; });
+        if (els.liveStatus) els.liveStatus.textContent = companionName() + " " + label + "…";
       }, 1600);
     } else { clearInterval(thinkingTimer); thinkingTimer = null; }
     updateSendState();
@@ -1280,38 +1722,88 @@
       finishDrain();
     };
 
+    /* Agent task/artifact events (optional; ordinary chat sends none). */
+    var promptText = "";
+    for (var pi = chat.messages.length - 2; pi >= 0; pi--) {
+      if (chat.messages[pi].role === "user") { promptText = chat.messages[pi].content; break; }
+    }
+    function onTaskEvent(rawTask) {
+      var task = sanitizeTask(rawTask, assistant.task && assistant.task.id);
+      if (!task) return;
+      assistant.task = task;
+      upsertTaskHistory(task, assistant.artifacts || [], promptText);
+      updateStreamingTaskDom(chat, assistant);
+      saveChats();
+      var announce = task.message || taskCurrentStepLabel(task) || t(taskStatusKey(task.status));
+      if (els.liveStatus) els.liveStatus.textContent = announce;
+    }
+    function onArtifactEvent(rawArtifact) {
+      var artifact = sanitizeArtifact(rawArtifact, false);
+      if (!artifact) return;
+      assistant.artifacts = assistant.artifacts || [];
+      assistant.artifacts = assistant.artifacts.filter(function (a) { return a.name !== artifact.name; });
+      assistant.artifacts.push(artifact);
+      assistant.artifacts = assistant.artifacts.slice(0, 10);
+      if (assistant.task) upsertTaskHistory(assistant.task, assistant.artifacts, promptText);
+      updateStreamingTaskDom(chat, assistant);
+      saveChats();
+    }
+    function finalizeTask(finalStatus, errorMessage) {
+      if (!assistant.task) return;
+      if (!isTerminalTask(assistant.task.status)) {
+        assistant.task.status = finalStatus;
+        assistant.task.steps.forEach(function (st) {
+          if (st.status === "running" || st.status === "waiting") {
+            st.status = finalStatus === "completed" ? "completed"
+              : finalStatus === "error" ? "error" : "cancelled";
+          }
+        });
+        if (finalStatus === "error" && errorMessage && !assistant.task.message)
+          assistant.task.message = cleanTaskStr(errorMessage, 500);
+      }
+      upsertTaskHistory(assistant.task, assistant.artifacts || [], promptText);
+    }
+
     fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
       body: JSON.stringify(payload),
       signal: abortController ? abortController.signal : undefined
     }).then(function (res) {
-      return readResponse(res, pushDelta);
+      return readResponse(res, pushDelta, { onTask: onTaskEvent, onArtifact: onArtifactEvent });
     }).then(function (fullText) {
       if (fullText != null && fullText) pushDelta(fullText); /* JSON reply types out too */
       return waitDrain();
     }).then(function () {
       if (stopRequested) {
         assistant.content = received.slice(0, shown);
-        assistant.status = assistant.content ? "stopped" : "error";
-        if (!assistant.content) assistant.errorMessage = t("stopped");
-      } else if (!received.trim()) {
+        finalizeTask("cancelled");
+        assistant.status = (assistant.content || assistant.task ||
+          (assistant.artifacts && assistant.artifacts.length)) ? "stopped" : "error";
+        if (assistant.status === "error") assistant.errorMessage = t("stopped");
+      } else if (!received.trim() && !(assistant.artifacts && assistant.artifacts.length) &&
+                 !(assistant.task && assistant.task.status === "completed")) {
         assistant.content = ""; assistant.status = "error";
         assistant.errorMessage = t("emptyResponse");
+        finalizeTask("error", assistant.errorMessage);
       } else {
         assistant.content = received; /* exact final text for copy/history */
         assistant.status = "done";
+        finalizeTask("completed");
       }
     }).catch(function (err) {
       if (rafId) cancelAnimationFrame(rafId); rafId = null;
       if ((err && err.name === "AbortError") || stopRequested) {
         assistant.content = received.slice(0, shown);
-        assistant.status = assistant.content ? "stopped" : "error";
-        if (!assistant.content) assistant.errorMessage = t("stopped");
+        finalizeTask("cancelled");
+        assistant.status = (assistant.content || assistant.task ||
+          (assistant.artifacts && assistant.artifacts.length)) ? "stopped" : "error";
+        if (assistant.status === "error") assistant.errorMessage = t("stopped");
       } else {
         assistant.content = received; /* keep whatever partial answer arrived */
         assistant.status = "error";
         assistant.errorMessage = (err && err.userMessage) || t("errorGeneric");
+        finalizeTask("error", assistant.errorMessage);
       }
     }).then(function () {
       abortController = null;
@@ -1349,15 +1841,122 @@
     return err;
   }
 
-  function readResponse(res, onDelta) {
+  /* Fallback accumulator for raw backend events
+     {type:"task",event:plan|step|tool|artifact|error|done}: chat.js
+     normally sends the accumulated {task:{...}} snapshot itself, but
+     if only raw events arrive they are folded into the same snapshot
+     shape here, per request (keyed by the handlers object). No card
+     is emitted until a tool or artifact is involved. */
+  var rawTaskStates = typeof WeakMap !== "undefined" ? new WeakMap() : null;
+  function accumulateRawTaskEvent(data, handlers) {
+    if (!rawTaskStates) return null;
+    var st = rawTaskStates.get(handlers);
+    if (!st) {
+      st = { id: "", status: "planning", tool: "", message: "",
+        steps: [], seenTool: false, seq: 0 };
+      rawTaskStates.set(handlers, st);
+    }
+    if (data.taskId) st.id = cleanTaskStr(data.taskId, 120);
+    function upsert(key, label, status) {
+      for (var i = 0; i < st.steps.length; i++) {
+        if (st.steps[i].key === key) {
+          if (label) st.steps[i].label = label;
+          st.steps[i].status = status;
+          return st.steps[i];
+        }
+      }
+      var entry = { key: key, label: label, status: status };
+      st.steps.push(entry);
+      return entry;
+    }
+    function settle(status) {
+      st.steps.forEach(function (s) { if (s.status === "running") s.status = status; });
+    }
+    if (data.event === "plan") {
+      st.status = "planning";
+    } else if (data.event === "step" && data.phase === "verify") {
+      upsert("verify", "Verify result", data.status === "failed" ? "error" : "completed");
+    } else if (data.event === "step" && typeof data.step === "number") {
+      var stepLabel = data.phase === "final" ? "Final answer" : "Step " + data.step;
+      if (data.status === "started") { st.status = "running"; st.tool = ""; }
+      upsert("step:" + data.step, stepLabel,
+        data.status === "started" ? "running" : normTaskStatus(data.status));
+    } else if (data.event === "tool") {
+      st.seenTool = true; st.status = "running";
+      st.tool = cleanTaskStr(data.tool, 120) || st.tool;
+      var entry = null;
+      for (var i = st.steps.length - 1; i >= 0; i--) {
+        if (st.steps[i].toolName === data.tool && st.steps[i].stepNo === data.step &&
+            st.steps[i].status === "running") { entry = st.steps[i]; break; }
+      }
+      if (!entry || data.status === "started") {
+        st.seq += 1;
+        entry = upsert("tool:" + st.seq, st.tool || "tool", "running");
+        entry.toolName = data.tool; entry.stepNo = data.step;
+      }
+      if (data.status === "started") {
+        entry.status = "running";
+        if (data.argsPreview) st.message = cleanTaskStr(data.argsPreview, 500);
+      } else if (data.status === "retrying") {
+        entry.status = "running"; st.message = "Retrying " + (st.tool || "tool") + "…";
+      } else if (data.status === "completed") {
+        entry.status = "completed";
+        if (data.summary) st.message = cleanTaskStr(data.summary, 500);
+      } else if (data.status === "failed") {
+        entry.status = "error";
+        if (data.error && data.error.message) st.message = cleanTaskStr(data.error.message, 500);
+      }
+    } else if (data.event === "artifact") {
+      st.seenTool = true;
+      var artName = sanitizeArtifactName(data.artifact &&
+        (data.artifact.name || data.artifact.filename));
+      upsert("artifact:" + artName, artName, "completed");
+      st.message = "Created " + artName;
+    } else if (data.event === "done") {
+      st.status = "completed"; st.tool = ""; st.message = ""; settle("completed");
+    } else if (data.event === "error" && data.status === "fallback") {
+      /* Pre-tool failure answered by plain providers: not a failed
+         task, it continues without tools. */
+      st.status = "running"; st.tool = ""; st.message = ""; settle("completed");
+      upsert("fallback", "Answer without tools", "running");
+    } else if (data.event === "error") {
+      st.status = normTaskStatus(data.status || "error"); st.tool = "";
+      if (data.error && data.error.message) st.message = cleanTaskStr(data.error.message, 500);
+      settle(st.status === "cancelled" ? "cancelled" : "error");
+    }
+    if (!st.seenTool) return null;
+    var current = null;
+    st.steps.forEach(function (s) { if (!current && s.status === "running") current = s; });
+    if (!current) current = st.steps[st.steps.length - 1];
+    return {
+      id: st.id, status: st.status, step: current ? current.label : "",
+      tool: st.tool, message: st.message,
+      steps: st.steps.map(function (s) { return { label: s.label, status: s.status }; })
+    };
+  }
+  function dispatchAgentEvents(data, handlers) {
+    if (!data || !handlers) return;
+    if (data.task && handlers.onTask) handlers.onTask(data.task);
+    else if (data.type === "task" && data.event && handlers.onTask) {
+      var accumulated = accumulateRawTaskEvent(data, handlers);
+      if (accumulated) handlers.onTask(accumulated);
+    }
+    if (data.artifact && handlers.onArtifact) handlers.onArtifact(data.artifact);
+    if (Array.isArray(data.artifacts) && handlers.onArtifact)
+      data.artifacts.forEach(function (a) { handlers.onArtifact(a); });
+  }
+  function readResponse(res, onDelta, handlers) {
     var type = (res.headers.get("content-type") || "").toLowerCase();
     if (type.indexOf("text/event-stream") !== -1 && res.body && res.body.getReader) {
       if (!res.ok) return res.text().then(function () { throw serverError(res.status, null); });
-      return readStream(res.body.getReader(), onDelta).then(function () { return null; });
+      return readStream(res.body.getReader(), onDelta, handlers).then(function () { return null; });
     }
     return res.text().then(function (raw) {
       var data = null;
       try { data = JSON.parse(raw); } catch (e) { /* non-JSON body */ }
+      /* Dispatch even on error replies: a post-tool failure can still
+         carry the task state and downloadable artifacts. */
+      if (data) dispatchAgentEvents(data, handlers);
       if (!res.ok || (data && data.error)) throw serverError(res.status, data);
       if (data && typeof data.text === "string") return data.text;
       if (data && typeof data.content === "string") return data.content;
@@ -1366,7 +1965,7 @@
     });
   }
 
-  function readStream(reader, onDelta) {
+  function readStream(reader, onDelta, handlers) {
     var decoder = new TextDecoder();
     var buffer = "";
     function handleEvent(block) {
@@ -1379,7 +1978,15 @@
       if (!data || data === "[DONE]") return;
       var parsed;
       try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
-      if (parsed && parsed.error) throw serverError(500, parsed);
+      if (parsed && (parsed.task || parsed.artifact || parsed.artifacts ||
+          parsed.type === "task"))
+        dispatchAgentEvents(parsed, handlers);
+      /* A task-event error is progress, not the reply failing: the
+         pre-tool fallback error is followed by plain-provider text,
+         and a post-tool failure is re-sent as a plain {error} event
+         (with task/artifacts) which is the one that throws. */
+      if (parsed && parsed.error && parsed.type !== "task")
+        throw serverError(500, parsed);
       var delta = parsed && (typeof parsed.text === "string" ? parsed.text
         : typeof parsed.delta === "string" ? parsed.delta
         : typeof parsed.content === "string" ? parsed.content : "");
@@ -1526,6 +2133,7 @@
     stopDictation();
     var backdrop = $(id);
     if (!backdrop) return;
+    if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
     var wasOpen = !!openPanelId;
     if (!wasOpen) lastFocused = document.activeElement;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });
@@ -1670,10 +2278,7 @@
     sendMessage(text, attachments);
   }
   els.composerForm.addEventListener("submit", function (e) { e.preventDefault(); submitComposer(); });
-  els.stopBtn.addEventListener("click", function () {
-    if (activeStreamStop) activeStreamStop();
-    else if (abortController) abortController.abort();
-  });
+  els.stopBtn.addEventListener("click", stopGeneration);
 
   /* drag & drop attachments onto the composer */
   ["dragover", "drop"].forEach(function (evt) {
@@ -1703,12 +2308,17 @@
                memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
-          messages: c.messages.filter(function (m) { return m.content; }).map(function (m) {
+          messages: c.messages.filter(function (m) {
+            return m.content || m.task || (m.artifacts && m.artifacts.length);
+          }).map(function (m) {
             var out = { role: m.role, content: m.content };
             if (m.attachments) out.attachments = m.attachments;
+            if (m.task) out.task = m.task;
+            if (m.artifacts) out.artifacts = m.artifacts.map(function (a) { return persistedArtifact(a); });
             return out;
           }) };
-      })
+      }),
+      tasks: taskHistory
     };
     var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     var url = URL.createObjectURL(blob);
@@ -1735,9 +2345,17 @@
       var msgs = [];
       c.messages.slice(0, 500).forEach(function (m) {
         if (!m || (m.role !== "user" && m.role !== "assistant")) return;
-        if (typeof m.content !== "string" || !m.content) return;
+        if (typeof m.content !== "string") return;
+        if (!m.content && !(m.role === "assistant" && (m.task || m.artifacts))) return;
         var msg = { role: m.role, content: m.content.slice(0, 20000) };
-        if (m.role === "assistant") msg.status = "done";
+        if (m.role === "assistant") {
+          msg.status = "done";
+          if (m.task) { msg.task = sanitizeTask(m.task); if (!msg.task) delete msg.task; }
+          if (m.artifacts) {
+            msg.artifacts = sanitizeArtifacts(m.artifacts, true);
+            if (!msg.artifacts.length) delete msg.artifacts;
+          }
+        }
         if (Array.isArray(m.attachments)) {
           msg.attachments = m.attachments.slice(0, 3).filter(function (a) {
             return a && typeof a.name === "string";
@@ -1804,7 +2422,20 @@
         els.memoryName.value = prefs.memoryName;
         els.memoryStyle.value = prefs.memoryStyle;
       }
-      saveChats(); savePrefs(); renderCompanion(); renderMemories(); renderMessages(); renderProfile();
+      if (Array.isArray(data.tasks)) {
+        var byId = {};
+        taskHistory.forEach(function (e) { byId[e.id] = e; });
+        data.tasks.slice(0, MAX_TASK_HISTORY).forEach(function (rawEntry) {
+          var entry = sanitizeTaskEntry(rawEntry);
+          if (entry && (!byId[entry.id] || entry.updatedAt > byId[entry.id].updatedAt))
+            byId[entry.id] = entry;
+        });
+        taskHistory = Object.keys(byId).map(function (k) { return byId[k]; })
+          .sort(function (a, b) { return b.updatedAt - a.updatedAt; })
+          .slice(0, MAX_TASK_HISTORY);
+        saveTaskHistory();
+      }
+      saveChats(); savePrefs(); renderCompanion(); renderMemories(); renderTaskHistory(); renderMessages(); renderProfile();
       dataNote(t("importDone"));
     }, function () { dataNote(t("importFailed")); });
   }
@@ -1814,9 +2445,15 @@
     importData(els.importInput.files && els.importInput.files[0]);
     els.importInput.value = "";
   });
+  if (els.clearTasksBtn) els.clearTasksBtn.addEventListener("click", function () {
+    if (!taskHistory.length || !window.confirm(t("confirmClearTasks"))) return;
+    taskHistory = []; selectedTaskId = null;
+    saveTaskHistory(); renderTaskHistory();
+    dataNote(t("saved"));
+  });
   if (els.clearAllBtn) els.clearAllBtn.addEventListener("click", function () {
     if (!window.confirm(t("confirmClearAll"))) return;
-    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY].forEach(function (k) {
+    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY].forEach(function (k) {
       try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
     });
     window.location.reload();

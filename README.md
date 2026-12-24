@@ -4,9 +4,11 @@
 
 Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
-Functions backend proxying chat to Gemini with Groq/OpenRouter
-fallbacks, behind a provider-adapter abstraction so Claude / OpenAI
-can be added later without touching the API route.
+Functions backend. Chat runs through an agent orchestrator (Gemini
+function calling over free `web_search` / `fetch_page` / `create_file`
+tools — see **Agent Architecture V1** below) with Groq/OpenRouter
+plain-chat fallbacks, behind a provider-adapter abstraction so
+Claude / OpenAI can be added later without touching the API route.
 
 ## Design
 
@@ -34,7 +36,7 @@ Ideas-right — labels kept for assistive tech) switches between Chat (الدر�
 attachments, scroll and any in-flight streaming reply. The whole
 sidebar is Muse-style: agent name on top, Tabs (one main chat,
 Ideas, Goals), More (library & tools, connectors soon, subscription,
-profile), selectable named companions (فطين/رفيق/حكيم/مَرَح), transparent on-device memory, and a fixed bottom bar (settings / memory). The whole
+profile), a selectable companion name (COMPANION_NAME_OPTIONS), transparent on-device memory, and a fixed bottom bar (settings / memory). The whole
 chrome mirrors with UI language (sidebar side, menus, composer
 +/mic/send sides, message sides — user inline-start, assistant
 inline-end) via logical CSS properties; only code blocks stay LTR.
@@ -68,24 +70,37 @@ inline-end) via logical CSS properties; only code blocks stay LTR.
   `nosniff`, referrer/permissions policy, no-cache HTML/SW, immutable
   icons, `no-store` API. SEO/social meta + `og-image.png`, `robots.txt`,
   `sitemap.xml` included.
-- **Tests**: `npm test` — provider router mocks + foundation static
-  checks (manifest/icons, SW API exclusion, headers, i18n parity,
-  no secrets in frontend, a11y hooks).
+- **Tests**: `npm test` — agent/tool mocks, provider router mocks
+  (plain path, `agent: false`) + foundation static checks
+  (manifest/icons, SW API exclusion, headers, i18n parity,
+  no secrets in frontend, a11y hooks). `npm run check` syntax-checks
+  every backend, frontend and test file.
 
 ## Architecture
 
 ```
-Browser (future frontend, same origin)
-   │  POST /api/chat   { messages, model, memory, attachments }
+Browser (same origin)
+   │  POST /api/chat   { messages, model, memory, attachments, agent }
    ▼
 functions/api/chat.js          Cloudflare Pages Function
    │  - POST only, same-origin only (no CORS headers emitted)
    │  - validates sizes / counts / model allowlist / attachments
    │  - best-effort in-memory per-IP rate limit (see Limitations)
-   │  - owns the system prompt; injects client "memory" as context
+   │  - owns the system prompt (incl. honest tool-capability note);
+   │    injects client "memory" as context
+   │  - agent mode (default with Gemini): orchestrator below, task
+   │    events translated to the frontend {task}/{artifact} contract
+   │  - plain mode ("agent": false, or no Gemini key): provider chain
    │  - streams SSE:  data: {"text":"..."}  …  data: [DONE]
-   │  - if streaming fails before the first chunk, falls back to a
-   │    non-streaming call and replies JSON { "text": "..." }
+   ▼
+functions/_agent/              Orchestrator: Gemini function-calling
+   │                           loop (≤6 steps, ≤12 tool calls, timeout,
+   │                           cancellation), task events, verification
+functions/_tools/              Tool registry + approval gate + SSRF
+   │                           guard: web_search / fetch_page /
+   │                           create_file enabled; browser_action /
+   │                           run_code / execute_task / place_order
+   │                           disabled and never declared to the model
    ▼
 functions/_providers/index.js  Adapter registry + model allowlist
 functions/_providers/router.js Gemini → Groq → OpenRouter fallback
@@ -122,9 +137,11 @@ Key properties:
   `gemini-flash-lite-latest` (default) and `gemini-2.5-flash`.
   The Claude/OpenAI stubs expose no models and are not registered, so
   no client request can reach them.
-- **Stateless.** The backend stores nothing. Conversation history and
-  `memory` are sent by the client on each request. Persistence
-  (Supabase, below) is a later step.
+- **Stateless.** The backend stores nothing durably. Conversation
+  history and `memory` are sent by the client on each request; agent
+  task state lives in one isolate plus the client's local task
+  history. Durable persistence (D1/KV/R2, Supabase below) is a later
+  phase — see Agent Architecture V1.
 - **Honest errors.** Every failure is JSON
   `{ "error": { "code", "message" } }` with a matching HTTP status.
   Missing key → `503 provider_not_configured`. Upstream quota →
@@ -156,6 +173,7 @@ Request body (JSON):
 | `memory`      | no       | String, array of strings, or object; ≤ 4,000 chars once flattened. Injected into the system prompt as background context, explicitly labelled as data, not instructions. |
 | `attachments` | no       | ≤ 5 files, attached to the last user message as Gemini `inlineData` parts. `mimeType` ∈ `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `application/pdf`, `text/plain`. `data` is base64, ≤ 4 MiB decoded per file, ≤ 8 MiB total. `name` optional, ≤ 200 chars. |
 | `stream`      | no       | Default `true`. `false` forces a plain JSON reply. |
+| `agent`       | no       | Default `true` when Gemini is configured: tool-calling agent mode. `false` forces plain chat through the provider chain (no tools). Without a Gemini key the plain chain answers either way. |
 
 Whole request body ≤ 12 MiB. `Content-Type` must be `application/json`.
 
@@ -169,7 +187,38 @@ data: {"text":" بك!"}
 data: [DONE]
 ```
 
-If the stream fails **before** the first chunk, the router falls
+In agent mode, task events interleave with the text chunks. The
+orchestrator's `{type:"task",event:"plan"|"step"|"tool"|"artifact"|
+"error"|"done"}` events are translated by `chat.js` into an
+accumulated frontend snapshot, attached only once a tool or artifact
+is involved (an ordinary no-tool answer stays plain chat, no task
+card); created files ride inline, ready to download:
+
+```
+data: {"type":"task","event":"tool","taskId":"…","tool":"web_search",
+       "task":{"id":"…","status":"running","step":"web_search",
+               "tool":"web_search","message":"query: …",
+               "steps":[{"label":"Step 1","status":"running"},
+                        {"label":"web_search","status":"running"}]}}
+
+data: {"type":"task","event":"artifact","task":{…},
+       "artifact":{"name":"hi.txt","mime":"text/plain; charset=utf-8",
+                   "content":"hello\n"}}
+
+data: {"text":"Done — hi.txt attached."}
+
+data: [DONE]
+```
+
+Task events are buffered until the first tool call, so a Gemini
+failure **before** any tool ran still falls back to plain providers
+(or returns a proper JSON error status); after a tool has run there
+is no provider switch, and failures arrive in-band as
+`{"error":{…},"task":{…},"artifacts":[…]}` so created files stay
+downloadable. Non-streaming agent replies are JSON
+`{text, model, provider, artifacts:[{name,mime,content}], task:{…}}`.
+
+If the plain stream fails **before** the first chunk, the router falls
 back to the next configured provider (Groq, then OpenRouter) and
 keeps streaming; with a single provider configured it retries once
 with a non-streaming call and replies `200` JSON
@@ -187,8 +236,11 @@ provider unreachable / not configured / timeout.
 
 The system prompt makes Fateen Arabic-first: it replies in the user's
 language (matching Arabic dialect where reasonable), is helpful and
-concise, and is honest about limits (no browsing, no actions, no
-knowledge beyond the conversation + provided memory).
+concise, and is honest about limits — the capability note is built
+per request from the tools actually enabled, so it claims search /
+fetch / file creation only when they are on, never claims browser
+control, code execution or ordering, and treats tool output as
+untrusted data, never instructions.
 
 ## Environment variables
 
@@ -200,6 +252,8 @@ knowledge beyond the conversation + provided memory).
 | `GROQ_MODEL` | Plain env var (not secret) | Optional override, default `openai/gpt-oss-120b`. Server-side only; never client-selectable. |
 | `OPENROUTER_MODEL` | Plain env var (not secret) | Optional override, default `openrouter/free` (or a specific `:free` model). |
 | `ALWAKIL_FIRST_CHUNK_TIMEOUT_MS` | Plain env var | Optional first-chunk timeout per provider before fallback, default `30000`. |
+| `ALWAKIL_WEB_SEARCH` / `ALWAKIL_FETCH_PAGE` / `ALWAKIL_CREATE_FILE` | Plain env vars | Optional kill switches: set to `false` to disable that agent tool (it is then not declared to the model and the capability note says so). Default: enabled. |
+| `ALWAKIL_AGENT_TIMEOUT_MS` | Plain env var | Optional overall agent-task timeout, default `90000`, clamped to 5s–180s. |
 | `CLAUDE_API_KEY` | — | Reserved for the future Claude adapter. Not used today. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
@@ -216,12 +270,126 @@ Get a Gemini key from Google AI Studio (aistudio.google.com → API keys).
 Restrict the key where possible, and rotate it immediately if it ever
 appears in a commit, screenshot, or chat.
 
+## Agent Architecture V1 (audit, 2026-12-24)
+
+What is actually wired in code today — no more, no less. (This section
+describes the code in this folder; deploying it is a separate step,
+see Deployment needs.)
+
+### Live in V1
+
+- **Orchestrator** (`functions/_agent/orchestrator.js`): Gemini
+  function-calling loop, ≤6 model steps, ≤12 tool calls, 90s overall
+  timeout (`ALWAKIL_AGENT_TIMEOUT_MS`), client-disconnect cancellation,
+  one retry for retryable tool failures, tool errors reported back to
+  the model instead of killing the task, one forced final answer
+  (tools off) when the step budget runs out, and deterministic final
+  verification (non-empty answer, budgets, artifact shape) emitted as
+  a step. Verification is structural, not semantic fact-checking.
+- **Tools** (`functions/_tools/`): schema-validated arguments,
+  approval gate (only `read` / `artifact` levels auto-allowed), and an
+  honest capability note in the system prompt built from the real
+  registry. Enabled by default, each with a kill switch:
+  - `web_search` — free, no key: DuckDuckGo HTML/Lite endpoints,
+    Wikipedia (ar/en) fallback. Snippets only, cited by URL.
+  - `fetch_page` — one public http/https page as extracted text,
+    SSRF-guarded (private/local/metadata hosts and every redirect hop
+    revalidated, ports 80/443 only, size/time capped).
+  - `create_file` — md/txt/csv/json/html, returned inline as a
+    downloadable artifact (≤100k chars); JSON parse-validated, CSV
+    column counts checked, filename sanitised. HTML artifacts are
+    download-only, never injected into the app origin.
+  - Disabled, never declared to the model, handlers refuse with 503:
+    `browser_action`, `run_code`, `execute_task`, `place_order`.
+- **Prompt-injection guard**: search/fetch output is wrapped as
+  untrusted data for the model and the system prompt forbids
+  following instructions inside it. Tool results are size-capped;
+  artifact bodies are not echoed back to the model.
+- **Task visibility**: SSE `{task}` snapshots (accumulated steps /
+  status / current tool) + `{artifact}` downloads in the frontend
+  task card, with cancel via the existing stop control and on-device
+  task history (localStorage, capped; oversized artifact bodies are
+  download-in-session only). No card for ordinary no-tool answers.
+- **Fallback semantics**: Gemini failure before any tool ran →
+  plain Groq/OpenRouter (or honest JSON error); after a tool ran →
+  no provider switch, in-band error with task state + artifacts.
+  `"agent": false` forces plain chat; no Gemini key → plain chain.
+
+### Audit findings / honest limits
+
+- **No durable persistence.** Task state is isolate-local on the
+  server plus localStorage on the device; artifacts exist only
+  inline in the response and in local history. Clearing site data
+  loses them; there is no cross-device task list, audit log, or
+  server-side approval record.
+- **No auth, quotas or real rate limiting yet** (see Limitations):
+  anyone with the URL can spend Gemini quota and tool calls. Do not
+  advertise the endpoint until edge rate limiting + auth/quotas land.
+- **Search is unofficial.** DuckDuckGo HTML can change or block
+  datacenter IPs at any time (that is what the Wikipedia fallback is
+  for); results are snippets, not verified facts. A keyed search API
+  is the reliable path (Phase 3).
+- **Fetch is public-pages-only**: no JavaScript rendering, no login
+  walls, no private URLs — by design (SSRF guard).
+- **Tool calling is Gemini-only.** Groq/OpenRouter are plain-chat
+  fallbacks; they never receive tool declarations.
+- **Approvals do not exist yet**, so every side-effect tool stays
+  disabled: a client-sent `{approved:true}` would be forgeable, so
+  nothing satisfies the gate until server-issued, single-use,
+  user+tool+args-bound approvals exist (needs auth + D1).
+- **Step labels** in the task card are tool names plus short English
+  phase labels ("Step 1", "Verify result"); card chrome is localised
+  ar/en, step labels are not yet.
+- **Costs**: each agent task can make up to 7 Gemini calls plus tool
+  fetches; free-tier quota burns faster than plain chat. Watch usage
+  before promoting agent mode.
+
+### Phases
+
+1. **V1 (this code)** — search / fetch / create_file, task card,
+   artifact downloads, honest disabled adapters. Gate: `npm test` +
+   `npm run check` green, smoke-tested live (plain chat, search,
+   fetch, file download, `agent:false`, kill switches).
+2. **Durable + accountable** — Supabase Auth (or equivalent) with
+   server-verified identity; **D1** for task records, audit log and
+   single-use approvals; **KV** for hot task state / rate-limit
+   counters (never the approval source of truth); **R2** for artifact
+   bodies behind signed/authenticated downloads; per-user quotas +
+   Cloudflare Rate Limiting / Turnstile. Adapter interfaces and the
+   planned schemas already live in `functions/_agent/storage.js`;
+   bindings alone do nothing until the adapters are implemented and
+   tested.
+3. **Keyed search** — a real search API (account + server-side secret
+   key; check pricing/terms first) as primary, DuckDuckGo/Wikipedia
+   demoted to fallback; richer fetch (reader extraction) if needed.
+4. **Browser + code, sandboxed** — a real browser service and an
+   isolated code sandbox (no network/secrets, CPU/output caps),
+   each behind per-action approval. Never drive the user's own
+   logged-in browser without explicit, scoped consent.
+5. **Execute / order / spend** — only after Phases 2–4: exact-action
+   approval shown verbatim (price, address, recipient), hard spend
+   caps, payment handling, full audit trail. Money never moves on
+   model say-so.
+
+### Deployment needs
+
+Required for V1 agent mode: `GEMINI_API_KEY` as a Pages **secret**
+(Production, and Preview if previews should work). Optional:
+`GROQ_API_KEY` / `OPENROUTER_API_KEY` secrets for plain fallback, and
+the `ALWAKIL_*` kill-switch / timeout vars above. No D1/KV/R2 binding,
+browser service, code sandbox or search key is needed for V1 — and
+adding those bindings early changes nothing until Phase 2–4 code
+lands. Before advertising: Cloudflare Rate Limiting rules (and
+ideally auth + quotas), provider-terms check, and a live smoke test
+of search, fetch, file download and plain `agent:false` chat.
+Frontend shell changes require a `VERSION` bump in `sw.js`.
+
 ## Local development
 
 ```bash
 cd alwakil
 cp /dev/null .dev.vars        # then edit: GEMINI_API_KEY=your-key-here
-npx wrangler pages dev .      # serves Functions locally (no frontend yet)
+npx wrangler pages dev .      # serves frontend + Functions locally
 ```
 
 `.dev.vars` is git-ignored. Test the endpoint:
@@ -249,8 +417,8 @@ Option A — Git integration (recommended):
    Connect to Git**, pick the repo.
 3. Build settings: framework preset **None**, build command **empty**,
    build output directory **`.`** (the project root; `functions/` is
-   picked up automatically). There is no frontend yet, so the root URL
-   will 404 or show a placeholder — `/api/chat` is what matters.
+   picked up automatically). The frontend and `/api/chat` are served
+   from the same origin.
 4. **Settings → Environment variables** (or **Settings → Variables and
    Secrets**): add `GEMINI_API_KEY` as a **secret** for Production
    (and Preview if you want previews to work). Redeploy after adding it.
@@ -270,8 +438,11 @@ Notes:
 
 - A custom domain can be attached later under the Pages project's
   **Custom domains** tab; the free `*.pages.dev` address works for the MVP.
-- Keep the frontend on the **same origin** as `/api/chat` when it is
-  built — the endpoint rejects cross-origin browser requests by design.
+- Keep the frontend on the **same origin** as `/api/chat` — the
+  endpoint rejects cross-origin browser requests by design.
+- Agent V1 needs no extra bindings (see Deployment needs under Agent
+  Architecture V1); after deploying, smoke-test plain chat, a search
+  question, a file request (download works) and `"agent": false`.
 
 ## ⚠️ Provider terms — read before charging users
 
@@ -433,6 +604,8 @@ Integration rules when this is wired up:
   until auth, quotas, and edge rate limiting are in place.
 - **No persistence, no token accounting.** History/memory come from the
   client each request; provider `usageMetadata` is not yet recorded.
+  Agent task state/artifacts are likewise local-only (see Agent
+  Architecture V1 audit).
 
 ## Roadmap
 
@@ -449,27 +622,20 @@ Integration rules when this is wired up:
    monitoring, structured logging (never log keys or message content
    by default).
 
-### Future: tools registry
+### Tools registry (landed as Agent V1)
 
-When Fateen gains tools (web search, file generation, integrations),
-add a server-side registry mirroring the provider pattern — e.g.
-`functions/_tools/index.js` exporting tool definitions
-`{ name, description, inputSchema, handler, requiresConfirmation }`:
-
-- The model only ever *requests* a tool call; the server validates
-  arguments against `inputSchema`, checks the user's plan/permissions,
-  and executes the handler server-side. Tool credentials stay in
-  server env, exactly like provider keys.
-- Read-only tools may run automatically; anything with side effects
-  (sending, posting, spending) requires explicit user confirmation in
-  the UI before execution.
-- Every tool execution is written to an audit log (who, what tool,
-  arguments hash, result status) and counted in `usage`.
-- The system prompt's "honest limits" section must be updated in the
-  same change that enables a tool, so Fateen never claims abilities
-  it does not have — or denies ones it does.
+The registry described here in earlier drafts now exists —
+`functions/_tools/index.js` with `{name, description, risk,
+permission, inputSchema, isConfigured, validate, handler}` definitions,
+schema validation and the approval gate before any handler runs, and
+the capability note generated from the real registry so Fateen never
+claims abilities it does not have (or denies ones it does). Still
+outstanding from the original plan: per-user plan/permission checks,
+the audit log (who, what tool, arguments hash, result status) and
+`usage` accounting — all Phase 2 in Agent Architecture V1, since they
+need auth + D1.
 
 
 ## Companion name + agent foundation
 
-Only فطين is the brand/agent. A new user is asked inside the one main chat what to call them, then chooses a companion name from `COMPANION_NAME_OPTIONS` in `app.js` (placeholder مارس/لاري/جالي — owner replaces there only). Stored locally, changeable in Settings, returning users skip. Real-agent tools foundation: `functions/_tools/ (registry, approval gate, honest disabled search)` registry with honest `available:false` tools and approval gate; no search/execute/order is claimed until actually wired server-side.
+Only فطين is the brand/agent. A new user is asked inside the one main chat what to call them, then chooses a companion name from `COMPANION_NAME_OPTIONS` in `app.js` (placeholder مارس/لاري/جالي — owner replaces there only). Stored locally, changeable in Settings, returning users skip. The real-agent tools foundation has since landed as Agent Architecture V1 (above): `web_search` / `fetch_page` / `create_file` are wired server-side, while browser/code/execute/order remain honestly disabled until their phases land.

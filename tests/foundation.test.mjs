@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v26/);
+  assert.match(read("sw.js"), /alwakil-shell-v28/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -374,7 +374,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   assert.match(app, /replayIntroBtn[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
   assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
-  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
+  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
   assert.match(app, /on\("ftueStartBtn", finishFtue\)/); assert.match(app, /on\("landingGuestBtn", finishFtue\)/, "guest CTA straight to chat");
   const themeInit = read("theme-init.js");
   assert.match(themeInit, /ftue-pending/);
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v26/);
+  assert.match(read("sw.js"), /alwakil-shell-v28/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -452,7 +452,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v26/);
+  assert.match(sw, /alwakil-shell-v28/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -501,9 +501,15 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   assert.match(app, /prefs\.onboardingDone \|\| chats\[0\]\.messages\.length/);
   assert.ok(html.includes('id="chatIntro"') && html.includes('id="companionSelect"'));
   assert.match(app, /prefs\.companionName/);
-  /* real-agent foundation honest */
+  /* real-agent foundation honest: free search/fetch/file tools are
+     enabled (kill-switch env vars), browser/code/execute/order stay
+     disabled, approval gate refuses side effects */
   const tools = read("functions/_tools/search.js");
-  assert.match(tools, /isConfigured: \(\) => false/); assert.match(read("functions/_tools/approval.js"), /needs_approval/);
+  assert.match(tools, /isConfigured: \(env\) => env\?\.ALWAKIL_WEB_SEARCH !== "false"/);
+  assert.match(read("functions/_tools/fetch-page.js"), /ALWAKIL_FETCH_PAGE !== "false"/);
+  assert.match(read("functions/_tools/create-file.js"), /ALWAKIL_CREATE_FILE !== "false"/);
+  assert.match(read("functions/_tools/disabled.js"), /isConfigured: \(\) => false/);
+  assert.match(read("functions/_tools/approval.js"), /needs_approval/);
   assert.ok(read("functions/api/chat.js").includes("agentCapabilityNote"));
   /* memory: extraction, transparent edit/delete/add, injected context */
   assert.match(app, /function extractMemories/);
@@ -522,5 +528,70 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v26/);
+  assert.match(read("sw.js"), /alwakil-shell-v28/);
+});
+
+test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js");
+  // contract dispatch: task + artifact interleave with text, JSON fallback too
+  assert.match(app, /function dispatchAgentEvents\(data, handlers\)/);
+  assert.match(app, /data\.task && handlers\.onTask/);
+  assert.match(app, /data\.artifact && handlers\.onArtifact/);
+  // raw backend events accumulated client-side too; backend artifact
+  // filename/mimeType aliases accepted so downloads keep name/type;
+  // a task-event error (fallback) must not kill the text stream
+  assert.match(app, /function accumulateRawTaskEvent\(data, handlers\)/);
+  assert.match(app, /data\.type === "task" && data\.event/);
+  assert.match(app, /raw\.name \|\| raw\.filename/);
+  assert.match(app, /parsed\.type !== "task"/);
+  // server translates orchestrator events to the frontend snapshot
+  const chat = read("functions/api/chat.js");
+  assert.match(chat, /function createTaskEventTranslator\(\)/);
+  assert.match(chat, /function toFrontendArtifact\(artifact\)/);
+  assert.match(chat, /if \(state\.seenTool\) payload\.task = snapshot\(\)/);
+  assert.match(app, /readStream\(res\.body\.getReader\(\), onDelta, handlers\)/);
+  assert.match(app, /\{ onTask: onTaskEvent, onArtifact: onArtifactEvent \}/);
+  assert.match(app, /if \(delta\) onDelta\(delta\)/); // text chunks unchanged
+  // ordinary chat stays simple: card only when a task exists
+  assert.match(app, /if \(msg\.role === "assistant" && msg\.task\) \{\s+wrap\.appendChild\(buildTaskCard/);
+  assert.match(app, /msg\.status === "streaming" && !msg\.content && !msg\.task/);
+  // card: planning/current step/tool/steps completed-pending-error + cancel via existing stop
+  for (const needle of ["buildTaskCard", "taskCurrentStepLabel", "task-tool", "task-steps",
+    "task-cancel-btn", "stopGeneration", "els.stopBtn.addEventListener(\"click\", stopGeneration)",
+    "isTerminalTask", "finalizeTask(\"cancelled\")", "finalizeTask(\"completed\")", "finalizeTask(\"error\""])
+    assert.ok(app.includes(needle), `missing ${needle}`);
+  for (const cls of [".task-card{", ".task-step.is-running", ".task-step-icon.is-completed",
+    ".task-step-icon.is-error", ".task-cancel-btn{", ".task-artifact-btn{", ".task-history-item{"])
+    assert.ok(css.includes(cls), `missing css ${cls}`);
+  assert.match(css, /\.task-card\{[^}]*margin-inline-start:auto/); // assistant side, logical
+  // artifacts download via Blob, sanitised name/mime, oversized not persisted
+  assert.match(app, /URL\.createObjectURL\(new Blob\(parts/);
+  assert.match(app, /a\.download = artifact\.name/);
+  assert.match(app, /function sanitizeArtifactName/);
+  assert.match(app, /MAX_ARTIFACT_PERSIST_CHARS/);
+  assert.match(app, /contentOmitted/);
+  // server strings never reach innerHTML in the card builders
+  const cardSrc = app.slice(app.indexOf("function buildTaskCard"), app.indexOf("function updateStreamingTaskDom"));
+  assert.ok(!/innerHTML\s*=\s*[^'"]/.test(cardSrc), "task card must use textContent for server strings");
+  // history persisted + sidebar/settings/panel view & delete
+  assert.match(app, /TASKS_KEY = "alwakil_tasks_v1"/);
+  assert.match(app, /function upsertTaskHistory/);
+  assert.match(app, /function renderTaskHistory/);
+  assert.match(app, /function deleteTaskHistory/);
+  assert.match(app, /MAX_TASK_HISTORY = 50/);
+  for (const id of ["sidebarTaskList", "settingsTaskList", "panelTaskList", "taskDetail",
+    "clearTasksBtn", "tasksViewAllBtn", "tasksPanel"])
+    assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
+  assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
+  assert.match(app, /tasks: taskHistory/); // export carries history
+  assert.match(read("sw.js"), /alwakil-shell-v28/);
+  // i18n ar/en for every task string
+  await import("../i18n.js");
+  const t = globalThis.ALWAKIL_I18N;
+  for (const k of ["taskTitle", "taskPlanning", "taskRunning", "taskCompleted", "taskError",
+    "taskCancelled", "taskCurrentStep", "taskTool", "taskCancel", "artifactsTitle",
+    "downloadArtifact", "taskHistory", "taskHistoryEmpty", "taskView", "taskDelete",
+    "taskClearHistory", "confirmDeleteTask", "confirmClearTasks"])
+    assert.ok(t.ar[k] && t.en[k], `i18n ${k}`);
 });
