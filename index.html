@@ -62,30 +62,17 @@
 <noscript><div class="app-banner banner-error" role="alert">فطين يحتاج تفعيل JavaScript ليعمل. FATEEN needs JavaScript enabled.</div></noscript>
 
 <div class="ftue" id="ftue" hidden>
+  <div class="smart-banner" id="smartBanner" hidden>
+    <button type="button" class="smart-banner-close" id="smartBannerClose" data-i18n-aria="dismissBanner" aria-label="إغلاق"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <img class="smart-banner-icon" src="/icons/icon-192.png" alt="" width="56" height="56">
+    <div class="smart-banner-text"><strong data-i18n="appName">فطين</strong><small id="smartBannerSub"></small></div>
+    <button type="button" class="smart-banner-btn" id="smartBannerBtn" data-i18n="downloadBtnLabel" aria-expanded="false" aria-controls="smartBannerHelp">تنزيل</button>
+  </div>
+  <p class="smart-banner-help" id="smartBannerHelp" role="status" hidden></p>
   <div class="ftue-inner">
     <header class="ftue-top">
       <span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png" alt="" width="44" height="44"><strong data-i18n="appName">فطين</strong></span>
       <div class="ftue-top-actions">
-        <div class="download-menu">
-          <button type="button" class="btn btn-ghost download-btn" id="downloadBtn" aria-haspopup="true" aria-expanded="false" aria-controls="downloadPanel">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
-            <span data-i18n="downloadApp">تنزيل التطبيق</span>
-            <span class="download-chevron" aria-hidden="true">⌄</span>
-          </button>
-          <div class="download-panel" id="downloadPanel" role="region" aria-labelledby="downloadBtn" hidden>
-            <div class="download-head">
-              <img class="download-icon" src="/icons/icon-192.png" alt="" width="52" height="52">
-              <div><strong data-i18n="appName">فطين</strong><small data-i18n="downloadDesc">ثبّته على جهازك وافتحه كتطبيق.</small></div>
-            </div>
-            <button type="button" class="btn btn-primary download-install" id="downloadInstallBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
-            <p class="download-installed" id="downloadInstalled" hidden data-i18n="installed">فطين مثبّت على هذا الجهاز.</p>
-            <ul class="download-steps">
-              <li><strong>Android</strong><span data-i18n="downloadAndroid">من Chrome: قائمة ⋮ ثم «تثبيت التطبيق».</span></li>
-              <li><strong>iPhone</strong><span data-i18n="downloadIos">من Safari: زر المشاركة ثم «إضافة إلى الشاشة الرئيسية».</span></li>
-              <li><strong data-i18n="downloadDesktopTitle">الحاسوب</strong><span data-i18n="downloadDesktop">من Chrome أو Edge: أيقونة التثبيت في شريط العنوان.</span></li>
-            </ul>
-          </div>
-        </div>
         <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
       </div>
     </header>

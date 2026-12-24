@@ -228,7 +228,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v21/);
+  assert.match(read("sw.js"), /alwakil-shell-v22/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -406,34 +406,36 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v21/);
+  assert.match(read("sw.js"), /alwakil-shell-v22/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
 
-test("line-F logo everywhere, capabilities deleted, download menu", () => {
+test("black-on-white F logo everywhere, capabilities deleted, smart banner", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
-  // capabilities section gone; agent + comparison remain, discover targets agent
   for (const gone of ["landingCapsTitle","landingCap1Title","landing-cards","landing-card","ماذا يستطيع فطين أن يفعل؟"])
     assert.ok(!html.includes(gone) && !css.includes(gone) && !i18n.includes(gone), `capabilities remains ${gone}`);
   assert.ok(html.includes('id="landingDiscover" aria-labelledby="landingAgentTitle"'), "discover -> agent section");
   assert.ok(html.indexOf('id="landingDiscover"') < html.indexOf('id="landingCompare"'), "agent before comparison");
-  // logo in header + sidebar + download panel, no text F mark
-  assert.equal((html.match(/src="\/icons\/icon-192\.png"/g) || []).length, 3, "logo header/sidebar/download");
+  // logo in smart banner + header + sidebar, no text F mark, white icon bg
+  assert.equal((html.match(/src="\/icons\/icon-192\.png"/g) || []).length, 3, "logo banner/header/sidebar");
   assert.ok(!html.includes('class="brand-mark" aria-hidden="true">F<'), "old text F mark gone");
-  assert.match(css, /\.brand-mark\{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;/);
-  // download menu top, honest install wiring
-  for (const id of ["downloadBtn","downloadPanel","downloadInstallBtn","downloadInstalled"])
+  assert.match(css, /\.brand-mark\{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;background:#fff;/);
+  // dropdown replaced by Muse-style smart banner at very top
+  for (const gone of ["downloadBtn\"","downloadPanel","download-menu","downloadApp"])
+    assert.ok(!html.includes(gone) && !app.includes(gone) && !css.includes(gone), `dropdown remains ${gone}`);
+  for (const id of ["smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
-  assert.ok(html.indexOf('id="downloadBtn"') < html.indexOf('id="landingGuestBtn"'), "download menu at top");
-  assert.match(html, /id="downloadBtn" aria-haspopup="true" aria-expanded="false" aria-controls="downloadPanel"/);
+  assert.ok(html.indexOf('id="smartBanner"') < html.indexOf('id="landingGuestBtn"'), "banner at top");
+  assert.match(html, /class="smart-banner-btn" id="smartBannerBtn" data-i18n="downloadBtnLabel" aria-expanded="false" aria-controls="smartBannerHelp">تنزيل</);
   assert.match(app, /beforeinstallprompt/); assert.match(app, /function promptInstall/);
-  assert.match(app, /downloadInstallBtn[\s\S]*promptInstall\(\)/);
-  assert.match(app, /setDownloadOpen\(false\)/);
-  for (const txt of ["تنزيل التطبيق","Download app","downloadAndroid","downloadIos","downloadDesktop"])
-    assert.ok(i18n.includes(txt), `download i18n ${txt}`);
-  // icons embedded for build regeneration
+  assert.match(app, /smartBannerBtn[\s\S]*promptInstall\(\)/);
+  assert.match(app, /installBannerDismissed/); assert.match(app, /function installDevice/);
+  assert.match(app, /renderSmartBanner\(standalone\)/);
+  for (const txt of ["تنزيل","Download","downloadSubAndroid","downloadSubIos","downloadSubDesktop","downloadAndroid","downloadIos","downloadDesktop"])
+    assert.ok(i18n.includes(txt), `banner i18n ${txt}`);
+  assert.ok(!i18n.includes("Play Store") && !html.includes("Play Store"), "no fake store claim");
   const gen = read("generate-icons.py");
-  for (const f of ["icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/apple-touch-icon.png","icons/favicon-32.png","og-image.png"])
+  for (const f of ["icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/apple-touch-icon.png","icons/favicon-16.png","icons/favicon-32.png","og-image.png"])
     assert.ok(gen.includes(`'${f}'`), `embedded ${f}`);
 });

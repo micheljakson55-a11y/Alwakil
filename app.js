@@ -23,7 +23,7 @@
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","installBtn","installDesc","downloadBtn","downloadPanel","downloadInstallBtn","downloadInstalled","offlineBanner","updateBanner","updateBtn",
+   "dataNote","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
 
@@ -79,6 +79,7 @@
   if (ALLOWED_MODELS.indexOf(prefs.model) === -1) prefs.model = ALLOWED_MODELS[0];
   prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
   prefs.onboardingDone = prefs.onboardingDone === true;
+  prefs.installBannerDismissed = prefs.installBannerDismissed === true;
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
 
   /* Guest identity: stable anonymous id on this device only. It is NOT an
@@ -1659,8 +1660,7 @@
   }
   function renderInstall() {
     var standalone = isStandalone();
-    if (els.downloadInstallBtn) els.downloadInstallBtn.hidden = standalone || !deferredInstall;
-    if (els.downloadInstalled) els.downloadInstalled.hidden = !standalone;
+    renderSmartBanner(standalone);
     if (!els.installBtn) return;
     if (standalone) {
       els.installBtn.hidden = true;
@@ -1675,39 +1675,52 @@
     if (isIos && els.installDesc) els.installDesc.textContent = t("installIos");
     els.installBtn.hidden = true;
   }
+  var installAccepted = false;
   function promptInstall() {
     if (!deferredInstall) return;
-    deferredInstall.prompt();
-    deferredInstall.userChoice.then(function () {
+    var choice;
+    try { deferredInstall.prompt(); choice = deferredInstall.userChoice; }
+    catch (e) { deferredInstall = null; renderInstall(); return; }
+    Promise.resolve(choice).then(function (res) {
+      if (res && res.outcome === "accepted") installAccepted = true;
       deferredInstall = null;
       renderInstall();
-    });
+    }).catch(function () { deferredInstall = null; renderInstall(); });
   }
-  /* Top download-app menu (landing header): install prompt when the
-     browser offers one, honest manual steps otherwise. */
-  function setDownloadOpen(open) {
-    if (!els.downloadPanel || !els.downloadBtn) return;
-    els.downloadPanel.hidden = !open;
-    els.downloadBtn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) renderInstall();
+  /* Top smart banner (Muse-style): device-aware subtitle, pill
+     triggers the real install prompt when offered, honest manual
+     steps otherwise. Dismissal remembered; hidden once installed. */
+  function installDevice() {
+    var ua = navigator.userAgent || "";
+    if (/android/i.test(ua)) return "android";
+    if (/iphone|ipad|ipod/i.test(ua) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) return "ios";
+    return "desktop";
   }
-  if (els.downloadBtn) els.downloadBtn.addEventListener("click", function (e) {
-    e.stopPropagation();
-    setDownloadOpen(els.downloadPanel.hidden);
+  function renderSmartBanner(standalone) {
+    if (!els.smartBanner) return;
+    var show = !standalone && !installAccepted && !prefs.installBannerDismissed;
+    els.smartBanner.hidden = !show;
+    if (!show) { if (els.smartBannerHelp) els.smartBannerHelp.hidden = true; return; }
+    var dev = installDevice();
+    if (els.smartBannerSub) els.smartBannerSub.textContent =
+      t(dev === "android" ? "downloadSubAndroid" : dev === "ios" ? "downloadSubIos" : "downloadSubDesktop");
+    if (els.smartBannerHelp && !els.smartBannerHelp.hidden)
+      els.smartBannerHelp.textContent =
+        t(dev === "android" ? "downloadAndroid" : dev === "ios" ? "downloadIos" : "downloadDesktop");
+  }
+  if (els.smartBannerClose) els.smartBannerClose.addEventListener("click", function () {
+    prefs.installBannerDismissed = true; savePrefs(); renderInstall();
   });
-  document.addEventListener("click", function (e) {
-    if (els.downloadPanel && !els.downloadPanel.hidden &&
-        !els.downloadPanel.contains(e.target)) setDownloadOpen(false);
-  });
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && els.downloadPanel && !els.downloadPanel.hidden) {
-      setDownloadOpen(false);
-      if (els.downloadBtn) els.downloadBtn.focus();
+  if (els.smartBannerBtn) els.smartBannerBtn.addEventListener("click", function () {
+    if (deferredInstall) { promptInstall(); return; }
+    if (els.smartBannerHelp) {
+      var dev = installDevice();
+      els.smartBannerHelp.textContent =
+        t(dev === "android" ? "downloadAndroid" : dev === "ios" ? "downloadIos" : "downloadDesktop");
+      els.smartBannerHelp.hidden = !els.smartBannerHelp.hidden;
+      els.smartBannerBtn.setAttribute("aria-expanded", els.smartBannerHelp.hidden ? "false" : "true");
     }
-  });
-  if (els.downloadInstallBtn) els.downloadInstallBtn.addEventListener("click", function () {
-    setDownloadOpen(false);
-    promptInstall();
   });
   window.addEventListener("beforeinstallprompt", function (e) {
     e.preventDefault();
