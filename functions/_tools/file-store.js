@@ -35,8 +35,9 @@ function b64url(bytes) {
 }
 
 function unb64url(text) {
-  if (!/^[A-Za-z0-9_-]+$/.test(text)) throw new Error("bad base64url");
-  const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+  text = String(text).trim().replace(/\s+/g, "+");
+  if (!/^[A-Za-z0-9_\-+/]+={0,2}$/.test(text)) throw new Error("bad base64url");
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
   const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -48,8 +49,24 @@ export async function sha256Hex(bytes) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function signingKey(env) {
-  const secret = env?.FILE_SIGNING_SECRET || env?.GEMINI_API_KEY;
+function secretVariants(env) {
+  // Cross-isolate robustness: signing prefers FILE_SIGNING_SECRET,
+  // but verification accepts either configured secret (and trimmed /
+  // unquoted dashboard-paste variants). A Pages deployment or env
+  // propagation skew between the chat isolate that signed a link
+  // and the download isolate must not invalidate it.
+  const out = [];
+  for (const raw of [env?.FILE_SIGNING_SECRET, env?.GEMINI_API_KEY]) {
+    if (raw == null || String(raw) === "") continue;
+    const value = String(raw);
+    const trimmed = value.trim().replace(/^["']|["']$/g, "").trim();
+    for (const v of [trimmed, value]) if (v && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
+async function signingKey(env, secretOverride) {
+  const secret = secretOverride || secretVariants(env)[0];
   if (!secret) {
     throw new ToolError(
       503,
@@ -104,21 +121,25 @@ export async function decodeFileToken(env, token) {
   } catch {
     fail("invalid_file_link", "This download link is invalid.");
   }
-  const key = await signingKey(env);
-  const ok = await crypto.subtle.verify("HMAC", key, sig, body);
-  if (!ok) fail("invalid_file_link", "This download link is invalid.");
+  let ok = false;
+  for (const secret of secretVariants(env)) {
+    const key = await signingKey(env, secret);
+    if (await crypto.subtle.verify("HMAC", key, sig, body)) { ok = true; break; }
+  }
+  if (!ok) fail("invalid_file_signature", "This download link is invalid.");
   let payload;
   try {
     const json = body[0] === 1 ? await gunzip(body.subarray(1)) : body.subarray(1);
     if (json.length > 512_000) fail("invalid_file_link", "This download link is invalid.");
     payload = JSON.parse(dec.decode(json));
-  } catch {
-    fail("invalid_file_link", "This download link is invalid.");
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    fail("invalid_file_payload", "This download link is invalid.");
   }
   if (!payload || payload.v !== 1 || typeof payload.id !== "string"
       || !["signed", "r2", "kv"].includes(payload.storage)
       || typeof payload.sha256 !== "string" || typeof payload.filename !== "string") {
-    fail("invalid_file_link", "This download link is invalid.");
+    fail("invalid_file_payload", "This download link is invalid.");
   }
   if (typeof payload.exp !== "number" || Date.now() > payload.exp) {
     throw new ToolError(410, "file_link_expired", "This download link has expired. Ask Fateen to create the file again.");
@@ -217,7 +238,7 @@ export async function storeFile(env, artifact, origin) {
 export async function resolveFileDownload(env, id, token) {
   const payload = await decodeFileToken(env, token);
   if (payload.id !== id) {
-    throw new ToolError(403, "invalid_file_link", "This download link is invalid.");
+    throw new ToolError(403, "file_id_mismatch", "This download link is invalid.");
   }
   let bytes;
   if (payload.storage === "r2") {

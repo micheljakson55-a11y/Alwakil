@@ -17,7 +17,7 @@ function errorJson(status, code, message) {
 
 export async function onRequestGet({ request, env, params }) {
   const url = new URL(request.url);
-  const id = decodeURIComponent(String(params?.id || ""));
+  const id = decodeURIComponent(String(params?.id || url.pathname.split("/").filter(Boolean).pop() || ""));
   const token = url.searchParams.get("t") || "";
   if (!id || !token) return errorJson(400, "invalid_file_link", "This download link is invalid.");
   try {

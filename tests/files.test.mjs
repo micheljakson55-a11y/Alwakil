@@ -140,3 +140,33 @@ test("agent loop: Gemini calls create_file, result with URL returns to model", a
   assert.equal(res.status, 200);
   assert.match(await res.text(), /<script>/);
 });
+
+test("cross-isolate: fresh module + env asymmetry still verifies", async () => {
+  // Sign in one "isolate" (fresh module instance, dedicated secret
+  // with dashboard whitespace), verify in another fresh instance
+  // whose env only exposes the Gemini key / untrimmed secret.
+  const signMod = await import("../functions/_tools/file-store.js?isolate=sign");
+  const verifyMod = await import("../functions/_tools/file-store.js?isolate=verify");
+  const artifact = {
+    id: "123e4567-e89b-42d3-a456-426614174000", filename: "todo.html",
+    format: "html", mimeType: "text/html; charset=utf-8", content: TODO_HTML,
+  };
+  const signed = await signMod.storeFile(
+    { FILE_SIGNING_SECRET: "  shared-secret\n", GEMINI_API_KEY: "gem-key" },
+    artifact, ORIGIN);
+  for (const env of [
+    { FILE_SIGNING_SECRET: "shared-secret", GEMINI_API_KEY: "gem-key" },
+    { FILE_SIGNING_SECRET: '"shared-secret"', GEMINI_API_KEY: "gem-key" },
+  ]) {
+    const u = new URL(signed.downloadUrl);
+    const { bytes } = await verifyMod.resolveFileDownload(env, artifact.id, u.searchParams.get("t"));
+    assert.equal(new TextDecoder().decode(bytes), TODO_HTML);
+  }
+  // Signed with Gemini fallback, verified when dedicated secret exists too.
+  const signed2 = await signMod.storeFile({ GEMINI_API_KEY: "gem-key" }, artifact, ORIGIN);
+  const u2 = new URL(signed2.downloadUrl);
+  const { bytes } = await verifyMod.resolveFileDownload(
+    { FILE_SIGNING_SECRET: "shared-secret", GEMINI_API_KEY: "gem-key" },
+    artifact.id, u2.searchParams.get("t"));
+  assert.equal(new TextDecoder().decode(bytes), TODO_HTML);
+});
