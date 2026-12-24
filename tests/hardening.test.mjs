@@ -83,7 +83,7 @@ test("config: everything off by default, nothing secret exposed", async () => {
   const res = await configEndpoint({ request: new Request(`${ORIGIN}/api/config`), env: { GEMINI_API_KEY: "k", SESSION_SECRET: "sess-secret-value", TURNSTILE_SECRET_KEY: "ts-secret-value" } });
   assert.equal(res.status, 200);
   const data = await res.json();
-  assert.deepEqual(data, { turnstileSiteKey: null, sessionRequired: false, dailyLimit: null });
+  assert.deepEqual(data, { turnstileSiteKey: null, sessionRequired: false, dailyLimit: null, accounts: { enabled: false } });
   const raw = JSON.stringify(data);
   assert.ok(!raw.includes("secret-value"));
 });
@@ -91,7 +91,7 @@ test("config: everything off by default, nothing secret exposed", async () => {
 test("config: exposes the public site key and flags when set", async () => {
   const env = { TURNSTILE_SITE_KEY: " 0x4AAAA-site ", REQUIRE_SESSION: "1", RATE_LIMIT: fakeKv(), DAILY_LIMIT: "30" };
   const data = await (await configEndpoint({ request: new Request(`${ORIGIN}/api/config`), env })).json();
-  assert.deepEqual(data, { turnstileSiteKey: "0x4AAAA-site", sessionRequired: true, dailyLimit: 30 });
+  assert.deepEqual(data, { turnstileSiteKey: "0x4AAAA-site", sessionRequired: true, dailyLimit: 30, accounts: { enabled: false } });
 });
 
 // ------------------------------------------------------------ /api/session

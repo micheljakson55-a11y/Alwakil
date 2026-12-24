@@ -10,13 +10,19 @@
 
 import { envString, flagOn, errorResponse, jsonResponse } from "../_security/flags.js";
 import { quotaLimits } from "../_security/quota.js";
+import { supabaseConfig } from "../_security/supabase.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
+  const sb = supabaseConfig(env);
   return {
     turnstileSiteKey: siteKey || null,
     sessionRequired: flagOn(env, "REQUIRE_SESSION"),
     dailyLimit: (env?.RATE_LIMIT || env?.FATEEN_KV) ? quotaLimits(env).session : null,
+    // Public by design (anon/publishable key + RLS). Service key never leaves server.
+    accounts: sb.configured
+      ? { enabled: true, supabaseUrl: sb.url, supabaseAnonKey: sb.anonKey }
+      : { enabled: false },
   };
 }
 

@@ -18,7 +18,7 @@
   Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=(), usb=(), display-capture=(), autoplay=(), encrypted-media=(), gyroscope=(), magnetometer=(), midi=(), picture-in-picture=(), screen-wake-lock=(), xr-spatial-tracking=()
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src https://challenges.cloudflare.com; font-src 'self' https://fonts.gstatic.com; media-src 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self' https://*.supabase.co; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src https://challenges.cloudflare.com; font-src 'self' https://fonts.gstatic.com; media-src 'none'; object-src 'none'
 
 # HTML + service worker: always revalidate so updates land immediately.
 /index.html
@@ -31,6 +31,10 @@
 
 # App shell code: no-cache — SW owns freshness; avoids new-HTML/old-JS skew.
 /app.js
+  Cache-Control: no-cache
+/account-sync.js
+  Cache-Control: no-cache
+/core-ui.js
   Cache-Control: no-cache
 /theme-init.js
   Cache-Control: no-cache

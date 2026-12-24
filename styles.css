@@ -1047,3 +1047,7 @@ html[lang="en"] .product-head h2{font-family:var(--font);letter-spacing:-.03em}
 @media(max-width:700px){.product-add{flex-direction:row}.product-add .btn{width:auto;padding-inline:16px}}
 [dir="rtl"] .task-progress-row{flex-direction:row-reverse;justify-content:flex-start;text-align:left}
 [dir="rtl"] .task-progress-text{flex:0 1 auto}
+
+.account-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.75rem}
+#accountBox .ftue-auth-form{display:grid;gap:.6rem;margin-top:.75rem}
+#accountBox .ftue-auth-status:empty{display:none}
