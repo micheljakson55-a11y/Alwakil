@@ -10,7 +10,12 @@
 //     inputSchema: object,             // JSON-Schema subset (validate.js)
 //     isConfigured(env): boolean,      // adapter actually wired up?
 //     validate?(args): cleanArgs,      // extra checks after schema
-//     handler(args, ctx): Promise<any> // ctx = { env, signal, fetchImpl }
+//     handler(args, ctx): Promise<any> // ctx = { env, signal, fetchImpl,
+//                        origin, projectStore, projectContext } — the last
+//                        is the trusted server-side Phase A Step 2 context
+//                        (or null), never a model argument: schemas are
+//                        additionalProperties:false, so args carrying
+//                        owner/task/context fields are rejected first
 //   }
 //
 // Execution path (executeTool): known tool? -> configured? -> schema
@@ -28,6 +33,7 @@ import { createFileTool } from "./create-file.js";
 import { disabledTools } from "./disabled.js";
 import { browserTools } from "./browser.js";
 import { codeTools, createProjectStore } from "./code.js";
+import { normalizeProjectContext } from "../_security/project-context.js";
 
 export { ToolError, isRetryableToolError, evaluateApproval };
 export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore };
@@ -85,7 +91,7 @@ export function geminiFunctionDeclarations(env, registry = toolRegistry) {
   }));
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore } = {}) {
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
   const tool = registry?.get?.(name);
   if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${name}".`);
   if (!tool.isConfigured(env)) {
@@ -110,7 +116,13 @@ export async function executeTool(registry, { name, args, env, signal, fetchImpl
         : `${name} is not allowed.`
     );
   }
-  return tool.handler(clean, { env, signal, fetchImpl, origin, projectStore });
+  // Re-canonicalize at the handler boundary: exact fields only,
+  // frozen, malformed -> null. Model args (`clean`) have no path
+  // into this value.
+  return tool.handler(clean, {
+    env, signal, fetchImpl, origin, projectStore,
+    projectContext: normalizeProjectContext(projectContext),
+  });
 }
 
 // Honest capability summary injected into the system prompt. Built
