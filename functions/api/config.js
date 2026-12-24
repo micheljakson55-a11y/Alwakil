@@ -12,6 +12,7 @@ import { envString, flagOn, errorResponse, jsonResponse } from "../_security/fla
 import { quotaLimits } from "../_security/quota.js";
 import { supabaseConfig } from "../_security/supabase.js";
 import { publicGoogleConfig } from "../_connectors/google.js";
+import { ownerDashboardConfigured } from "../_health.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
@@ -26,6 +27,8 @@ export function publicConfig(env) {
       : { enabled: false },
     // No client id/secret: OAuth starts server-side after sign-in.
     connectors: { google: publicGoogleConfig(env) },
+    schedules: { enabled: Boolean(env?.FATEEN_KV), defaultTimezone: "Asia/Riyadh", push: false },
+    ownerDashboard: ownerDashboardConfigured(env),
   };
 }
 

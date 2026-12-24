@@ -65,6 +65,8 @@ function ownedKeyGroups(gid) {
       `associations:${gid}:`, `task-project:${gid}:`, `project-task:${gid}:`], []],
     ["idempotency", [`idem:bg:${gid}:`, `idem:fg:${gid}:`, `idem:${gid}:`], []],
     ["feedback", [`feedback:${gid}:`, `feedback-rate:${gid}:`], []],
+    ["schedules", [`schedule:${gid}:`], [`schedule-index:${gid}`]],
+    ["notifications", [`notification:${gid}:`], [`notification-index:${gid}`]],
   ];
 }
 

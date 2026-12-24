@@ -1,6 +1,6 @@
 # Fateen (فطين)
 
-> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit (no completed onboarding — existing local chats alone never skip it) shows a premium welcome (line-F logo + فطين wordmark and a top Muse-style smart install banner / وكيلك الذكي / أهلاً بك. / ماذا ننجز اليوم؟, character in the introduction only, black/white with light-brown earthy accent → what an AI agent is/how it works → simple difference vs ChatGPT/Claude → final CTA; the smart banner (dismissible, remembered, hidden once installed) shows a device-aware subtitle and its تنزيل pill installs the PWA via beforeinstallprompt when offered, with honest Android/iOS/desktop steps otherwise — no store claim — and the app icon is the black line-F on white). The primary «ابدأ مع فطين» guest CTA goes straight to chat with no account and no extra steps; Google/email sign-in is demoted into a collapsed coming-soon area; personalization stays in Settings; completed users go straight to the workspace. Preview anytime with `?welcome=1` or Settings → View introduction page; clearing all device data resets to the landing; Google/email are honest coming-soon options until Supabase Auth is configured — no fake auth, nothing sent or stored.
+> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit (no completed onboarding — existing local chats alone never skip it) shows a premium welcome (line-F logo + فطين wordmark and a top Muse-style smart install banner / وكيلك الذكي / أهلاً بك. / ماذا ننجز اليوم؟, character in the introduction only, black/white with light-brown earthy accent → what an AI agent is/how it works → simple difference vs ChatGPT/Claude → final CTA; the smart banner (dismissible, remembered, hidden once installed) shows a device-aware subtitle and its تنزيل pill installs the PWA via beforeinstallprompt when offered, with honest Android/iOS/desktop steps otherwise — no store claim — and the app icon is the black line-F on white). The primary «ابدأ مع فطين» guest CTA goes straight to chat with no account and no extra steps; email sign-in is available in Profile when Supabase accounts are configured (dormant and honest until then); personalization stays in Settings; completed users go straight to the workspace. Preview anytime with `?welcome=1` or Settings → View introduction page; clearing all device data resets to the landing; email accounts and Google connectors are built but dormant until their server setup exists — no fake auth or access is claimed.
 
 Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
@@ -31,11 +31,10 @@ panels on mobile, `Ctrl/⌘+K` to jump to the one main chat, and
 navigation bar below the composer (no divider line, glow on the
 active icon itself, mirrored by UI language — Arabic Goals-right /
 Chat-center / Ideas-left, English Goals-left / Chat-center /
-Ideas-right — labels kept for assistive tech) switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
-"coming soon" views for now, and switching preserves chat draft,
+Ideas-right — labels kept for assistive tech) switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are real working views (saved ideas/goals, connector states, task achievements), and switching preserves chat draft,
 attachments, scroll and any in-flight streaming reply. The whole
 sidebar is Muse-style: agent name on top, Tabs (one main chat,
-Ideas, Goals), More (library & tools, connectors soon, subscription,
+Ideas, Goals), More (schedules & reminders, library & tools, connected apps, subscription,
 profile), a selectable companion name (COMPANION_NAME_OPTIONS), transparent on-device memory, and a fixed bottom bar (settings / memory). The whole
 chrome mirrors with UI language (sidebar side, menus, composer
 +/mic/send sides, message sides — user inline-start, assistant
@@ -52,11 +51,12 @@ inline-end) via logical CSS properties; only code blocks stay LTR.
   fallback; shell assets are stale-while-revalidate. **`/api/*` and all
   non-GET requests are never cached.** Bump `VERSION` in `sw.js` when the
   shell changes; users get an in-app update banner.
-- **Guest identity (honest, no fake accounts)**: a stable anonymous
-  `guest-…` id + creation date in `localStorage["alwakil_guest_v1"]`,
-  shown in Profile. It never leaves the device. When Supabase Auth lands
-  (schema below), this id is the key for claiming local chats into the
-  account. Settings/profile persistence is local-only until then.
+- **Guest identity + optional accounts**: a stable anonymous
+  `guest-…` id bound to a signed session; server data keys to it.
+  Email accounts (Supabase Auth) and read-only Google connectors are
+  built and dormant until configured (`docs/accounts-supabase-setup.md`,
+  `docs/google-connectors-setup.md`); first sign-in claims the guest
+  data instead of discarding it.
 - **Data portability**: Settings → export conversations+prefs as JSON
   (`kind: "alwakil-export"`, versioned), import merges (never overwrites;
   colliding ids are regenerated; imported data is sanitised — roles,
@@ -944,3 +944,49 @@ Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
   directions; `prefers-reduced-motion` collapses all animation and
   transition app-wide. Full ar/en parity for every new string.
   Covered by `tests/core-ui.test.mjs`.
+
+
+## Schedules, notifications, owner health (2026-12-24)
+
+- **Schedules & reminders** (`functions/_schedules.js`,
+  `functions/api/schedules.js`, `schedule-ui.js`): Muse-style
+  sidebar section with an in-app notification inbox (unread badge),
+  create form (reminder or agent task, once/daily/weekly/monthly with
+  interval and weekdays), pause/resume/cancel. Timezone is an IANA
+  preference, default `Asia/Riyadh`, editable in Settings and sent
+  with chat so relative times resolve correctly; recurrence preserves
+  wall-clock time across DST and monthly anchor days (Jan 31 -> Feb
+  28/29 -> Mar 31). Storage is the existing `FATEEN_KV`
+  (`schedule:{gid}:{id}`, `notification:{gid}:{id}`, 90-day
+  notification TTL, 50 active schedules/user, secret-shaped text
+  refused). Guest deletion removes schedules/notifications too.
+- **Agent tools** `schedule_create` / `schedule_list` /
+  `schedule_cancel`: explicit-request gate mirroring Google
+  connectors — a trusted server-built context (bound guest owner +
+  actions the user's own request approved) is required; model args
+  cannot supply owner/approval. Schedule intent routes direct in
+  `unified.js` instead of starting the future work immediately.
+- **Execution**: due occurrences fire via the `fateen-tasks` worker
+  cron (`processDueSchedules`, deterministic occurrence task/
+  notification ids, max 25/tick) and via `run_due` when the app
+  opens/polls each minute, so reminders still land on reopen if the
+  worker deploy lags. Task completion/failure/approval emits an
+  in-app notification from the worker.
+- **Notifications honesty**: there is no Web Push subscription.
+  In-app inbox always; browser `Notification` only with explicit
+  permission while the app can run (open/reopened), service-worker
+  `notificationclick` focuses the app. The UI, privacy and terms say
+  plainly that closed-app push is not guaranteed yet.
+- **Owner health** (`functions/_health.js`, `functions/api/health.js`):
+  provider outcomes (ok/error/latency/last error code, no message
+  text) recorded from the chat log into daily KV counters; summary
+  scans tasks/schedules/feedback (capped 1000 each) plus config
+  flags. Served only behind `OWNER_DASHBOARD_TOKEN` (secret, min 24
+  chars); dormant `503 owner_dashboard_not_configured` until set.
+  Settings → "Fateen health (owner)" renders it; the token is kept
+  only in `sessionStorage`. `/api/config` reports
+  `schedules:{enabled,defaultTimezone,push:false}` and
+  `ownerDashboard` booleans, never secrets.
+- Covered by `tests/schedules.test.mjs` (timezone/DST/recurrence,
+  CRUD, idempotent due runs, explicit-request gate, bound-session
+  API, worker due/completion notifications, owner-health auth).

@@ -115,6 +115,7 @@ import { compactContents, contentsSize, prepareHistory, toolDigest } from "./con
 import { sourceRecords, mergeSources, sanitizeFinalText, verifyArtifact, verifyResearch, deliveryFooter } from "./quality.js";
 import { normalizeProjectContext } from "../_security/project-context.js";
 import { normalizeConnectorContext } from "../_connectors/google.js";
+import { normalizeScheduleContext } from "../_schedules.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -341,6 +342,7 @@ export async function runAgent(opts = {}) {
   // approval), server-side only like projectContext: never in task
   // state, events, logs, manifest, or model payloads.
   const connectorContext = normalizeConnectorContext(opts.connectorContext);
+  const scheduleContext = normalizeScheduleContext(opts.scheduleContext);
   // Write-ahead manifest: background context (stable owner/task/step
   // scope) + KV only. Foreground context is owner-only — inspected:
   // no task/step/scopeKey is available — so it gets no manifest.
@@ -547,6 +549,7 @@ export async function runAgent(opts = {}) {
         projectStore,
         projectContext,
         connectorContext,
+        scheduleContext,
       });
       if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
         throw new AgentError(
@@ -912,6 +915,7 @@ export async function runAgent(opts = {}) {
               projectStore,
               projectContext,
               connectorContext,
+              scheduleContext,
             });
         record.status = "completed";
         delete record.error;

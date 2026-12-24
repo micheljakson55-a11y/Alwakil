@@ -4,7 +4,7 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v41";
+var VERSION = "alwakil-shell-v42";
 var SHELL = [
   "/",
   "/index.html",
@@ -14,6 +14,7 @@ var SHELL = [
   "/i18n.js",
   "/core-ui.js",
   "/account-sync.js",
+  "/schedule-ui.js",
   "/manifest.webmanifest?v=23",
   "/icons/icon-192.png?v=23",
   "/icons/icon-512.png?v=23",
@@ -102,5 +103,21 @@ self.addEventListener("fetch", function (event) {
       }).catch(function () { return cached; });
       return cached || network;
     })
+  );
+});
+
+/* Local notifications shown by the page while Fateen runs: tapping
+   one focuses the app. There is no push subscription, so no "push"
+   handler is registered or claimed. */
+self.addEventListener("notificationclick", function (event) {
+  event.notification.close();
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true })
+      .then(function (clients) {
+        for (var i = 0; i < clients.length; i++) {
+          if ("focus" in clients[i]) return clients[i].focus();
+        }
+        return self.clients.openWindow("/");
+      })
   );
 });

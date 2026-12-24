@@ -79,3 +79,9 @@ GOOGLE_OAUTH_CLIENT_ID=          # [secret] Web application client
 GOOGLE_OAUTH_CLIENT_SECRET=      # [secret]
 GOOGLE_CONNECTOR_ENCRYPTION_KEY= # [secret] base64 32 random bytes
 GOOGLE_OAUTH_REDIRECT_URI=       # optional; default <origin>/api/connectors/google/callback
+
+# --- Schedules + owner health ------------------------------------------
+# Schedules/reminders/notifications use the existing FATEEN_KV binding
+# and the fateen-tasks worker cron; no extra variable is required.
+OWNER_DASHBOARD_TOKEN=           # [secret] min 24 chars; enables GET /api/health
+                                 # owner summary (providers/tasks/schedules/feedback)

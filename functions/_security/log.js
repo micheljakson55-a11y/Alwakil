@@ -11,7 +11,7 @@ import { flagOff } from "./flags.js";
 
 const MAX_TOOLS = 40;
 
-export function createChatLog(env, { now = Date.now, sink } = {}) {
+export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
   const enabled = !flagOff(env, "LOG_CHAT");
   const startedAt = now();
   const out = sink || ((line) => console.log(line));
@@ -76,6 +76,9 @@ export function createChatLog(env, { now = Date.now, sink } = {}) {
         } catch {
           /* logging must never break a request */
         }
+      }
+      if (onFinish) {
+        try { onFinish(line); } catch { /* health never breaks chat */ }
       }
       return line;
     },

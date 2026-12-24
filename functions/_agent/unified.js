@@ -12,6 +12,7 @@
 // another background task.
 
 import { detectSpecialist, normalizeSpecialist } from "./specialists.js";
+import { approvedScheduleActions } from "../_schedules.js";
 
 export function detectLanguage(text) {
   const value = typeof text === "string" ? text : "";
@@ -221,14 +222,20 @@ export function classifyRequest(input = {}) {
   const specialist = opts.specialist
     ? normalizeSpecialist(opts.specialist)
     : detectSpecialist(text);
-  const consequentialActions = detectConsequentialActions(text);
+  const scheduleActions = approvedScheduleActions(text);
+  const consequentialActions = scheduleActions.length
+    ? [] : detectConsequentialActions(text);
   const requiresApproval = consequentialActions.length > 0;
   const { score, reasons } = complexityScore(text);
 
   const hasAttachments = Array.isArray(opts.attachments)
     ? opts.attachments.length > 0
     : !!opts.hasAttachments;
-  const complex = requiresApproval || score >= 2;
+  // An explicit reminder/schedule request is handled directly by
+  // the schedule tools (which create the future work), not by
+  // starting that work as a background task right now.
+  const complex = !scheduleActions.length &&
+    (requiresApproval || score >= 2);
   // Background only when complex AND nothing pins it to this request:
   // attachments live only here, and a background step must not spawn
   // another background task.
@@ -244,7 +251,7 @@ export function classifyRequest(input = {}) {
     consequential: requiresApproval,
     consequentialActions,
     score,
-    reasons: requiresApproval ? [...reasons, "consequential_action"] : reasons,
+    reasons: scheduleActions.length ? [...reasons, "schedule_request"] : requiresApproval ? [...reasons, "consequential_action"] : reasons,
     plan: planSteps(specialist, language, { requiresApproval }),
     ackText: acknowledgement(language, { requiresApproval }),
   };

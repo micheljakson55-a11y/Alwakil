@@ -414,6 +414,201 @@ function checkpoint(task, plan, stepIndex, now, config) {
   };
 }
 
+
+// ------------------------------------------------- schedules + notifications
+// Same KV layout as functions/_schedules.js. Duplicated pure timezone
+// logic (like approvalHash) so the Worker stays standalone.
+export function parseScheduleKey(key) {
+  if (typeof key !== "string" || !key.startsWith("schedule:")) return null;
+  const rest = key.slice("schedule:".length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { user: rest.slice(0, sep), id: rest.slice(sep + 1) };
+}
+function tzParts(date, timezone) {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone, hourCycle: "h23", year: "numeric",
+    month: "2-digit", day: "2-digit", hour: "2-digit",
+    minute: "2-digit", second: "2-digit", weekday: "short",
+  });
+  const parts = {};
+  for (const part of fmt.formatToParts(date)) parts[part.type] = part.value;
+  const weekdays = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  return { year: +parts.year, month: +parts.month, day: +parts.day,
+    hour: +parts.hour % 24, minute: +parts.minute, second: +parts.second,
+    weekday: weekdays[parts.weekday] ?? 0 };
+}
+function zonedToUtc(local, timezone) {
+  const target = Date.UTC(local.year, local.month - 1, local.day,
+    local.hour, local.minute, local.second || 0);
+  let guess = target;
+  for (let i = 0; i < 4; i++) {
+    const p = tzParts(new Date(guess), timezone);
+    const asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    const next = guess + (target - asUtc);
+    if (next === guess) break;
+    guess = next;
+  }
+  return new Date(guess);
+}
+function parseLocal(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/
+    .exec(String(value || ""));
+  return m ? { year: +m[1], month: +m[2], day: +m[3], hour: +m[4],
+    minute: +m[5], second: +(m[6] || 0) } : null;
+}
+function addDays(local, days) {
+  const d = new Date(Date.UTC(local.year, local.month - 1, local.day + days));
+  return { ...local, year: d.getUTCFullYear(), month: d.getUTCMonth() + 1,
+    day: d.getUTCDate() };
+}
+export function nextScheduleOccurrence(schedule, afterMs) {
+  const recurrence = schedule?.recurrence || "once";
+  if (recurrence === "once") return null;
+  let timezone = schedule.timezone || "Asia/Riyadh";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(0); }
+  catch { timezone = "Asia/Riyadh"; }
+  const anchor = parseLocal(schedule.localDateTime) ||
+    tzParts(new Date(schedule.nextRunAt || afterMs), timezone);
+  const interval = Math.min(30, Math.max(1, Math.floor(+schedule.interval) || 1));
+  let local = { ...tzParts(new Date(afterMs), timezone),
+    hour: anchor.hour, minute: anchor.minute, second: anchor.second || 0 };
+  if (recurrence === "daily") {
+    let candidate = zonedToUtc(local, timezone);
+    while (candidate.getTime() <= afterMs) {
+      local = addDays(local, interval);
+      candidate = zonedToUtc(local, timezone);
+    }
+    return candidate;
+  }
+  if (recurrence === "weekly") {
+    const weekdays = Array.isArray(schedule.weekdays) && schedule.weekdays.length
+      ? schedule.weekdays : [tzParts(new Date(schedule.nextRunAt || afterMs), timezone).weekday];
+    for (let add = 0; add < 370; add++) {
+      const day = addDays(local, add);
+      const weekday = new Date(Date.UTC(day.year, day.month - 1, day.day)).getUTCDay();
+      if (!weekdays.includes(weekday)) continue;
+      const anchorWeek = Date.UTC(anchor.year, anchor.month - 1, anchor.day) / 86400000;
+      const thisWeek = Date.UTC(day.year, day.month - 1, day.day) / 86400000;
+      const weeks = Math.floor((thisWeek - anchorWeek) / 7);
+      if (interval > 1 && ((weeks % interval) + interval) % interval !== 0) continue;
+      const candidate = zonedToUtc(day, timezone);
+      if (candidate.getTime() > afterMs) return candidate;
+    }
+    return null;
+  }
+  if (recurrence === "monthly") {
+    let cursor = { ...local, day: Math.min(anchor.day,
+      new Date(Date.UTC(local.year, local.month, 0)).getUTCDate()) };
+    for (let i = 0; i < 48; i++) {
+      const candidate = zonedToUtc(cursor, timezone);
+      if (candidate.getTime() > afterMs) return candidate;
+      const base = new Date(Date.UTC(cursor.year, cursor.month - 1 + interval, 1));
+      const year = base.getUTCFullYear(), month = base.getUTCMonth() + 1;
+      cursor = { ...cursor, year, month,
+        day: Math.min(anchor.day, new Date(Date.UTC(year, month, 0)).getUTCDate()) };
+    }
+  }
+  return null;
+}
+async function indexAdd(kv, indexKey, id, cap) {
+  let ids = [];
+  try { ids = JSON.parse(await kv.get(indexKey) || "[]"); } catch { ids = []; }
+  if (!Array.isArray(ids)) ids = [];
+  ids = [id, ...ids.filter((x) => x !== id)].slice(0, cap);
+  await kv.put(indexKey, JSON.stringify(ids));
+}
+export async function emitNotification(kv, user, notification) {
+  const key = `notification:${user}:${notification.id}`;
+  if (await kv.get(key)) return false;
+  await kv.put(key, JSON.stringify({
+    userId: user, readAt: null, createdAt: iso(Date.now()), ...notification,
+  }), { expirationTtl: 90 * 24 * 60 * 60 });
+  await indexAdd(kv, `notification-index:${user}`, notification.id, 100);
+  return true;
+}
+export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
+  const fired = [];
+  let cursor;
+  const keys = [];
+  do {
+    const page = await kv.list({ prefix: "schedule:", cursor });
+    for (const entry of page.keys || []) {
+      if (parseScheduleKey(entry.name)) keys.push(entry.name);
+      if (keys.length >= config.maxScanKeys) break;
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor && keys.length < config.maxScanKeys);
+  for (const key of keys) {
+    if (fired.length >= 25) break;
+    const schedule = await readTask(kv, key);
+    if (!schedule || schedule.status !== "active") continue;
+    const dueMs = toMs(schedule.nextRunAt);
+    if (!dueMs || dueMs > now) continue;
+    const { user } = parseScheduleKey(key);
+    const occurrenceId = `${schedule.id}-${Math.floor(dueMs / 1000)}`;
+    const upcoming = nextScheduleOccurrence(schedule, Math.max(now, dueMs));
+    const advanced = {
+      ...schedule,
+      status: upcoming ? "active" : "completed",
+      nextRunAt: upcoming ? upcoming.toISOString() : schedule.nextRunAt,
+      lastRunAt: iso(dueMs),
+      runCount: (Number(schedule.runCount) || 0) + 1,
+      updatedAt: iso(now),
+    };
+    await kv.put(key, JSON.stringify(advanced));
+    let taskId = null;
+    if (schedule.kind === "task") {
+      taskId = `sched-${occurrenceId}`.slice(0, 128);
+      const taskKey = `task:${user}:${taskId}`;
+      if (!(await kv.get(taskKey))) {
+        await kv.put(taskKey, JSON.stringify({
+          id: taskId, userId: user, guestId: user,
+          title: schedule.title, prompt: schedule.prompt,
+          objective: schedule.prompt, status: "pending", background: true,
+          conversationId: "main",
+          steps: [{ id: "step-1", label: schedule.title, status: "pending" }],
+          metadata: { scheduleId: schedule.id, occurrenceAt: advanced.lastRunAt },
+          createdAt: iso(now), updatedAt: iso(now),
+        }));
+        await indexAdd(kv, `task-index:${user}`, taskId, 100);
+      }
+      advanced.lastTaskId = taskId;
+      await kv.put(key, JSON.stringify(advanced));
+    }
+    await emitNotification(kv, user, {
+      id: `notif-${occurrenceId}`.slice(0, 128),
+      kind: schedule.kind === "task" ? "schedule" : "reminder",
+      title: String(schedule.title || "FATEEN").slice(0, 160),
+      body: schedule.kind === "task"
+        ? "بدأت المهمة المجدولة في الخلفية."
+        : String(schedule.prompt || schedule.title || "").slice(0, 1000),
+      scheduleId: schedule.id,
+      ...(taskId ? { taskId } : {}),
+      createdAt: iso(now),
+    });
+    fired.push({ key, scheduleId: schedule.id, taskId });
+  }
+  return fired;
+}
+async function emitTaskNotification(kv, key, task, kind, now) {
+  const user = taskGuestId(task, parseTaskKey(key));
+  if (!user || !task.id) return;
+  const stamp = task.completedAt || task.failedAt || task.updatedAt || iso(now);
+  await emitNotification(kv, user, {
+    id: `notif-task-${task.id}-${kind}`.slice(0, 128),
+    kind,
+    title: String(task.title || taskObjective(task) || "FATEEN").slice(0, 160),
+    body: kind === "task_completed"
+      ? "اكتملت المهمة. افتح فطين لعرض النتيجة."
+      : kind === "task_failed"
+        ? "تعذّر إكمال المهمة. افتح فطين لعرض التفاصيل."
+        : "المهمة تحتاج موافقتك للمتابعة.",
+    taskId: task.id,
+    createdAt: stamp,
+  }).catch(() => {});
+}
+
 // ------------------------------------------------------------ one step
 async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, ownerId, now, nowFn, config }) {
   const step = plan[stepIndex];
@@ -560,6 +755,9 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     }
     checkpoint(merged, freshPlan, stepIndex, finishedAt, config);
     await writeTask(kv, key, merged);
+    if (merged.status === "failed") {
+      await emitTaskNotification(kv, key, merged, "task_failed", finishedAt);
+    }
     return { key, outcome: merged.status === "failed" ? "failed" : "retry_scheduled", attempts, error: failure, partial: Boolean(partial) };
   }
 
@@ -606,6 +804,9 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   merged.artifacts = freshPlan.flatMap((st) => st.artifacts || []).slice(0, 10);
   checkpoint(merged, freshPlan, next, finishedAt, config);
   await writeTask(kv, key, merged);
+  if (merged.status === "completed") {
+    await emitTaskNotification(kv, key, merged, "task_completed", finishedAt);
+  }
   return { key, outcome: merged.status, stepIndex, nextStep: next };
 }
 
@@ -626,6 +827,13 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
   const owner = ownerId || `tick-${now}-${Math.random().toString(36).slice(2, 10)}`;
   const summary = { scanned: 0, executed: 0, skipped: {}, outcomes: [] };
 
+  if (!onlyKey) {
+    try {
+      summary.schedulesFired = await processDueSchedules(kv, now, cfg);
+    } catch (err) {
+      summary.schedulesError = String(err?.message || err).slice(0, 200);
+    }
+  }
   const keys = onlyKey ? [onlyKey] : await scanTaskKeys(kv, cfg);
   const candidates = [];
   for (const key of keys) {
@@ -667,6 +875,7 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       task.updatedAt = iso(now);
       checkpoint(task, plan, plan.length, now, cfg);
       await writeTask(kv, key, task);
+      await emitTaskNotification(kv, key, task, "task_completed", now);
       summary.outcomes.push({ key, outcome: "completed" });
       continue;
     }
@@ -678,6 +887,7 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       task.updatedAt = iso(now);
       checkpoint(task, plan, stepIndex, now, cfg);
       await writeTask(kv, key, task);
+      await emitTaskNotification(kv, key, task, "approval_needed", now);
       summary.skipped.awaiting_approval = (summary.skipped.awaiting_approval || 0) + 1;
       continue;
     }

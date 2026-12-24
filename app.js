@@ -55,7 +55,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","ideasContent","goalsContent","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","ideasContent","goalsContent","schedulesContent","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -111,6 +111,7 @@
   prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.installBannerDismissed = prefs.installBannerDismissed === true;
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
+  prefs.timezone = typeof prefs.timezone === "string" && prefs.timezone ? prefs.timezone : "Asia/Riyadh";
   /* Companion names offered to a new user inside the one main chat.
      OWNER: replace these three names here only — everything else
      (onboarding choices, Settings, stored value) follows this list. */
@@ -350,7 +351,7 @@
     renderTools();
     renderCompanion(); renderMemories(); renderMemorySyncNote();
     renderTaskHistory(); renderServerTasks(true);
-    renderIdeas(); renderGoals();
+    renderIdeas(); renderGoals(); if (window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.render();
     document.dispatchEvent(new CustomEvent("fateen:lang"));
     renderMessages();
     renderUsage();
@@ -3002,6 +3003,7 @@
       }),
       memory: memoryHint(),
       guestId: guest.id,
+      timezone: prefs.timezone || "Asia/Riyadh",
       conversationId: MAIN_CHAT_ID,
       clientRequestId: clientRequestId
     };
@@ -3882,6 +3884,7 @@
     if (!els.chatTitle) return;
     if (currentView === "ideas") els.chatTitle.textContent = t("navIdeas");
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
+    else if (currentView === "schedules") els.chatTitle.textContent = t("navSchedules");
     else {
       var chat = activeChat();
       els.chatTitle.textContent = companionName(); els.chatTitle.title = companionName();
@@ -3889,12 +3892,12 @@
     }
     if (els.skipLink) {
       els.skipLink.href = currentView === "chat" ? "#composerInput"
-        : currentView === "ideas" ? "#ideasTitle" : "#goalsTitle";
+        : currentView === "ideas" ? "#ideasTitle" : currentView === "schedules" ? "#schedulesTitle" : "#goalsTitle";
       els.skipLink.textContent = t(currentView === "chat" ? "skipToChat" : "skipToContent");
     }
   }
   function setView(view) {
-    if (["chat", "ideas", "goals"].indexOf(view) === -1 || view === currentView) return;
+    if (["chat", "ideas", "goals", "schedules"].indexOf(view) === -1 || view === currentView) return;
     if (currentView === "chat") {
       savedChatScrollTop = els.chatScroll.scrollTop;
     }
@@ -3913,9 +3916,10 @@
     closeSidebar();
     if (view === "ideas") renderIdeas();
     if (view === "goals") renderGoals();
+    if (view === "schedules" && window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.open();
     syncViewChrome();
     if (els.viewAnnouncer) els.viewAnnouncer.textContent =
-      t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : "navGoals");
+      t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : view === "schedules" ? "navSchedules" : "navGoals");
     if (view === "chat") {
       /* Returning to Chat lands on the latest message. autoResize first
          (composer height changes clientHeight), then pin; the guarded
@@ -4184,7 +4188,7 @@
       /* guest id deliberately NOT exported: it is the future account-claim
          key and must never leave this device. */
       prefs: { lang: prefs.lang, theme: prefs.theme, model: prefs.model,
-               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, memories: prefs.memories },
+               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, timezone: prefs.timezone, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
           messages: c.messages.filter(function (m) {
@@ -4654,6 +4658,15 @@
       showFtue("welcome");
     });
   }
+
+  window.FATEEN_APP = {
+    apiJson: apiJson,
+    guestId: function () { return guest.id; },
+    prefs: function () { return prefs; },
+    savePrefs: savePrefs,
+    setView: setView,
+    t: t
+  };
 
   /* ---------------- init ---------------- */
   els.memoryName.value = prefs.memoryName;
