@@ -199,7 +199,7 @@ test("pure black, lighter bubble, English sans/Arabic serif, fading typewriter",
   assert.equal(JSON.parse(read("manifest.webmanifest")).theme_color, "#000000");
 });
 
-test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green frame", () => {
+test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, no green frame", () => {
   const html = read("index.html");
   const css = read("styles.css");
   const app = read("app.js");
@@ -227,14 +227,15 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v10/);
-  // icon-only nav: DOM Ideas,Chat,Goals + direction:ltr pins visual
-  // Ideas-left, Chat-center, Goals-right in Arabic AND English
+  assert.match(read("sw.js"), /alwakil-shell-v11/);
+  // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
+  // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
+  // to Goals-left/Chat-center/Ideas-right
   const navStart = html.indexOf('id="bottomNav"');
   const navHtml = html.slice(navStart, html.indexOf("</nav>", navStart));
   assert.deepEqual([...navHtml.matchAll(/data-view-target="(\w+)"/g)].map((m) => m[1]),
-    ["ideas", "chat", "goals"]);
-  assert.match(css, /\.bottom-nav-inner\{direction:ltr/);
+    ["goals", "chat", "ideas"]);
+  assert.ok(!/\.bottom-nav-inner\{[^}]*direction:/.test(css), "nav must inherit dir, not pin it");
   assert.ok(!/data-i18n="nav(Chat|Ideas|Goals)"/.test(navHtml), "nav labels must be icon-only");
   for (const k of ["navChat", "navIdeas", "navGoals"]) {
     assert.ok(navHtml.includes(`data-i18n-aria="${k}"`), `nav aria ${k}`);
@@ -248,7 +249,7 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
     assert.ok(!(html + css + app).includes(gone), `obsolete ${gone} still present`);
   }
   assert.ok(!/\.bottom-nav-item\.is-active::after/.test(css), "no active nav dot");
-  const order = ["attachBtn", "composerInput", "micBtn", "sendBtn"].map((id) => html.indexOf(`id="${id}"`));
+  const order = ["attachBtn", "composerInput", "micBtn", "stopBtn", "sendBtn"].map((id) => html.indexOf(`id="${id}"`));
   assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])), "composer order + input mic send");
   assert.match(css, /\.composer\{[^}]*border-radius:999px/);
   assert.match(css, /\.composer\{[^}]*padding:5px 6px/); /* slimmer vertically */
@@ -292,12 +293,20 @@ test("neutral monochrome, alignment, markdown tables", async () => {
   const css = read("styles.css"), app = read("app.js"), html = read("index.html");
   assert.ok(!/35c49e|25a583|09634c|53,196,158|11,122,94/.test(css), "no green accent");
   assert.match(css, /\.md blockquote\{[^}]*background:var\(--md-soft\)/);
-  assert.match(css, /\.msg-user \.msg-body\{[^}]*margin-left:auto/);
-  assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-right:auto/);
+  assert.match(css, /\.msg-user \.msg-body\{[^}]*margin-inline-end:auto/);
+  assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-inline-start:auto/);
   assert.match(css, /\.md-table-wrap\{overflow-x:auto/);
   assert.match(app, /md-table-wrap/);
   assert.match(html, /id="topNewChatBtn"/);
   assert.ok(html.indexOf('id="langToggle"') < html.indexOf('class="main"'), "lang toggle in sidebar, not topbar");
+  // full mirroring: sidebar/composer inherit dir, no physical message pins
+  assert.match(css, /\.sidebar\{[^}]*inset-inline-start:0/);
+  assert.match(css, /html\[dir="ltr"\] \.sidebar\{transform:translateX\(-105%\)\}/);
+  assert.ok(!/\.composer\{[^}]*direction:/.test(css), "composer inherits dir");
+  assert.ok(!/\.msg-(user|assistant|attachments|actions|note)[^}]*margin-(left|right):/.test(css),
+    "message sides must be logical, not physical");
+  assert.match(app, /document\.documentElement\.dir === "rtl"/);
+  assert.ok(!/visual order is pinned/.test(app), "nav arrows must be dir-aware");
 });
 
 test("scroll pin/preserve + keyboard never reopens after reply", () => {

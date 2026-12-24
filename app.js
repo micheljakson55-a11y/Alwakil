@@ -1296,9 +1296,13 @@
       if (e.key === "Home") next = 0;
       else if (e.key === "End") next = btns.length - 1;
       else {
-        /* nav visual order is pinned (Ideas|Chat|Goals) in both languages,
-           so arrows always move in the visual direction */
-        next = (idx + (e.key === "ArrowRight" ? 1 : -1) + btns.length) % btns.length;
+        /* DOM is Goals|Chat|Ideas and the grid mirrors by language
+           (Arabic: Goals right/Ideas left; English: Goals left/Ideas
+           right), so ArrowRight steps +1 in LTR and -1 in RTL —
+           arrows always move in the visual direction. */
+        var rtl = document.documentElement.dir === "rtl";
+        var step = (e.key === "ArrowRight" ? 1 : -1) * (rtl ? -1 : 1);
+        next = (idx + step + btns.length) % btns.length;
       }
       btns[next].focus();
     });

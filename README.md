@@ -25,11 +25,14 @@ dark blue-grey bubbles, suggestion cards on the empty state, bottom-sheet
 panels on mobile, `Ctrl/⌘+K` for a new chat, and
 `prefers-reduced-motion` respected throughout. An icon-only bottom
 navigation bar below the composer (no divider line, glow on the
-active icon itself, fixed visual order Ideas-left / Chat-center /
-Goals-right in both languages, labels kept for assistive tech)
-switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
+active icon itself, mirrored by UI language — Arabic Goals-right /
+Chat-center / Ideas-left, English Goals-left / Chat-center /
+Ideas-right — labels kept for assistive tech) switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
 "coming soon" views for now, and switching preserves chat draft,
-attachments, scroll and any in-flight streaming reply.
+attachments, scroll and any in-flight streaming reply. The whole
+chrome mirrors with UI language (sidebar side, menus, composer
++/mic/send sides, message sides — user inline-start, assistant
+inline-end) via logical CSS properties; only code blocks stay LTR.
 
 ## Foundation (PWA + local-first data)
 
