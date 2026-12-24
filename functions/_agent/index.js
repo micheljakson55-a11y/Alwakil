@@ -18,6 +18,7 @@ export {
 export {
   prepareHistory,
   compactContents,
+  sanitizeContents,
   contentsSize,
   toolDigest,
   HISTORY_BUDGET_CHARS,

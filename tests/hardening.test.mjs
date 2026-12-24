@@ -612,24 +612,43 @@ test("v4 log: one JSON line per storage request, no guestId or content", async (
 
 test("v4 worker: background token exempts the worker's /api/chat call from origin/session gates only", async () => {
   const token = "bg-token-1234567890";
+  const kv = storeKv();
   const env = {
-    GEMINI_API_KEY: "k", STRICT_ORIGIN: "1", REQUIRE_SESSION: "1",
+    GEMINI_API_KEY: "test-key", FATEEN_KV: kv,
+    STRICT_ORIGIN: "1", REQUIRE_SESSION: "1",
     SESSION_SECRET: "s".repeat(40), FATEEN_BACKGROUND_TOKEN: token,
   };
-  const workerReq = (auth, origin = null) => new Request(`${ORIGIN}/api/chat`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "cf-connecting-ip": nextIp(),
-      ...(auth ? { authorization: auth } : {}), ...(origin ? { origin } : {}) },
-    body: JSON.stringify({ stream: false, background: true, guestId: V4_GUEST,
-      messages: [{ role: "user", content: "step" }] }),
-  });
+  // Phase A Step 1: a background call must carry the claimed task/step
+  // identity and match a verified running task record in KV.
+  let seq = 0;
+  const workerReq = (auth, origin = null) => {
+    seq += 1;
+    const taskId = `worker-task-${seq}`;
+    const key = `fateen-task:${taskId}:step:step-1`;
+    const now = Date.now();
+    kv.store.set(`task:${V4_GUEST}:${taskId}`, JSON.stringify({
+      id: taskId, userId: V4_GUEST, guestId: V4_GUEST, status: "running",
+      currentStep: 0,
+      plan: [{ id: "step-1", label: "step", status: "running", idempotencyKey: key }],
+      lease: { owner: "w1", claimedAt: new Date(now - 1000).toISOString(),
+        expiresAt: new Date(now + 120000).toISOString() },
+    }));
+    return new Request(`${ORIGIN}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": nextIp(),
+        "x-fateen-task-id": taskId, "idempotency-key": key,
+        ...(auth ? { authorization: auth } : {}), ...(origin ? { origin } : {}) },
+      body: JSON.stringify({ stream: false, background: true, guestId: V4_GUEST,
+        messages: [{ role: "user", content: "step" }] }),
+    });
+  };
   assert.equal(isBackgroundWorker(workerReq(`Bearer ${token}`), env), true);
-  assert.equal(isBackgroundWorker(workerReq("Bearer wrong-token-000000"), env), false);
+  assert.equal(isBackgroundWorker(workerReq("Bearer wrong"), env), false);
   assert.equal(isBackgroundWorker(workerReq(`Bearer ${token}`), {}), false, "no token configured -> never a worker");
   await withLogs(() => withFetch(okGemini, async () => {
     let res = await chat({ env, request: workerReq(`Bearer ${token}`) });
     assert.equal(res.status, 200);
-    res = await chat({ env, request: workerReq("Bearer wrong-token-000000") });
+    res = await chat({ env, request: workerReq("Bearer wrong") });
     assert.equal(res.status, 401);
     res = await chat({ env, request: workerReq(`Bearer ${token}`, "https://evil.example") });
     assert.equal(res.status, 403, "a cross-origin Origin is refused even for the worker");

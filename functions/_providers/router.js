@@ -7,16 +7,30 @@
 //   been produced: quota/429, 5xx, unreachable, timeout (including a
 //   first-chunk timeout), model unavailable, bad/empty response, or a
 //   misconfigured key on that provider.
-// - Non-retryable failures stop immediately: content blocked (422)
-//   and provider-rejected requests (400) would fail the same way —
-//   or worse, succeed by evading a safety decision — elsewhere.
+// - Content blocked (422) stops immediately: retrying elsewhere
+//   would evade a safety decision.
+// - Provider-rejected requests (400) are different: they are usually
+//   payload shape/size (non-alternating turns, accumulated context
+//   past a free-tier model's limit), which is deterministic — the
+//   same payload fails identically on every worker retry. So a 400
+//   moves to the NEXT provider with a trimmed/sanitised history, and
+//   with no next provider retries the same provider once trimmed.
+//   isRetryableProviderError stays false for 400 (callers use it for
+//   quota-style decisions); this fallback is router-local.
 // - Once streaming has produced its first chunk, there is NO
 //   fallback: switching providers mid-answer would corrupt the reply.
 //   Mid-stream failures surface in-band, as before.
 // - Attachments are Gemini-only. With attachments the chain is just
 //   Gemini; files are never silently dropped to a text-only provider.
 
-import { ProviderError, isAbortError } from "./shared.js";
+import {
+  ProviderError,
+  isAbortError,
+  isProviderRejectedError,
+  trimMessagesForRetry,
+} from "./shared.js";
+
+export { isProviderRejectedError };
 import { geminiProvider } from "./gemini.js";
 import { groqProvider } from "./groq.js";
 import { openRouterProvider } from "./openrouter.js";
@@ -98,17 +112,43 @@ function timeoutError() {
 // non-retryable error immediately. Client aborts propagate as-is.
 export async function generateWithFallback(chain, opts) {
   let lastError = null;
-  for (const { provider, model } of chain) {
+  let messages = opts.messages;
+  let trimmedSameProviderRetry = false;
+  for (let i = 0; i < chain.length; i++) {
+    const { provider, model } = chain[i];
+    // Fallback models (free tier) have smaller contexts than Gemini:
+    // never hand them an untrimmed accumulated history.
+    if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
     const attempt = attemptSignal(opts.signal);
     try {
       const { text } = await provider.generate({
         ...opts,
+        messages,
         model,
         signal: attempt.signal,
       });
       return { text, providerId: provider.id, model };
     } catch (err) {
       if (opts.signal?.aborted) throw err;
+      if (isProviderRejectedError(err)) {
+        const trimmed = trimMessagesForRetry(messages, { budgetChars: 24_000 });
+        const shrank =
+          trimmed.reduce((n, m) => n + m.content.length, 0) <
+          (messages || []).reduce((n, m) => n + (m.content?.length || 0), 0) * 0.9;
+        if (i + 1 < chain.length) {
+          messages = trimmed; // next provider, smaller valid payload
+          lastError = err;
+          continue;
+        }
+        if (!trimmedSameProviderRetry && shrank && !opts.attachments?.length) {
+          trimmedSameProviderRetry = true;
+          messages = trimmed;
+          i -= 1; // one trimmed retry on the same provider
+          lastError = err;
+          continue;
+        }
+        throw err;
+      }
       if (!isRetryableProviderError(err)) throw err;
       lastError = err;
     } finally {
@@ -129,11 +169,15 @@ export async function generateWithFallback(chain, opts) {
 export async function streamWithFallback(chain, opts) {
   const timeoutMs = opts.firstChunkTimeoutMs ?? firstChunkTimeoutMs(opts.env);
   let lastError = null;
+  let messages = opts.messages;
+  let trimmedSameProviderRetry = false;
 
-  for (const { provider, model } of chain) {
+  for (let i = 0; i < chain.length; i++) {
+    const { provider, model } = chain[i];
+    if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
     const attempt = attemptSignal(opts.signal);
     const iterator = provider
-      .stream({ ...opts, model, signal: attempt.signal })
+      .stream({ ...opts, messages, model, signal: attempt.signal })
       [Symbol.asyncIterator]();
 
     let timer = null;
@@ -179,6 +223,27 @@ export async function streamWithFallback(chain, opts) {
       const failure = timedOut || (isAbortError(err) && attempt.signal.aborted)
         ? timeoutError()
         : err;
+      if (isProviderRejectedError(failure)) {
+        // Pre-first-chunk only (this whole loop is): next provider
+        // with a trimmed history, or one trimmed same-provider retry.
+        const trimmed = trimMessagesForRetry(messages, { budgetChars: 24_000 });
+        const shrank =
+          trimmed.reduce((n, m) => n + m.content.length, 0) <
+          (messages || []).reduce((n, m) => n + (m.content?.length || 0), 0) * 0.9;
+        if (i + 1 < chain.length) {
+          messages = trimmed;
+          lastError = failure;
+          continue;
+        }
+        if (!trimmedSameProviderRetry && shrank && !opts.attachments?.length) {
+          trimmedSameProviderRetry = true;
+          messages = trimmed;
+          i -= 1;
+          lastError = failure;
+          continue;
+        }
+        throw failure;
+      }
       if (!isRetryableProviderError(failure)) throw failure;
       lastError = failure;
     }

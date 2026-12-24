@@ -29,6 +29,10 @@
 // so tests/tasks-worker.test.mjs can drive it with mock KV + mock fetch.
 
 export const DEFAULT_CHAT_API_URL = "https://alwakil.pages.dev/api/chat";
+// Hard cap for one step message: chat.js rejects a single message
+// over 20,000 chars and providers reject accumulated context well
+// before that on free tiers, so the worker must compact itself.
+export const MAX_STEP_MESSAGE_CHARS = 16_000;
 export const TASK_KEY_PREFIX = "task:";
 
 export const DEFAULT_CONFIG = Object.freeze({
@@ -46,6 +50,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxResultChars: 20_000,
   maxArtifactContentChars: 100_000,
   maxCheckpointChars: 12_000, // prior results fed back into the prompt
+  maxStepMessageChars: MAX_STEP_MESSAGE_CHARS,
   backgroundToken: "", // optional shared secret -> Authorization: Bearer
 });
 
@@ -78,6 +83,25 @@ const toMs = (v) => {
 };
 const truncate = (s, max) =>
   typeof s === "string" && s.length > max ? s.slice(0, max) + "…" : s;
+// Head+tail elision: objective/instructions at the head and the
+// current step / newest findings at the tail both survive.
+const truncateMiddle = (s, max) => {
+  const text = String(s ?? "");
+  if (text.length <= max) return text;
+  if (max <= 40) return text.slice(0, Math.max(0, max));
+  const marker = "\n…[context trimmed]…\n";
+  const keep = max - marker.length;
+  const head = Math.ceil(keep * 0.55);
+  return text.slice(0, head) + marker + text.slice(text.length - (keep - head));
+};
+// Defence in depth (chat's quality layer is the primary strip):
+// a stored step result must never carry an invented sandbox: link
+// into the next step's checkpoint or the delivered result.
+const stripFakeLinks = (s) =>
+  String(s ?? "")
+    .replace(/!?\[([^\]]*)\]\(\s*sandbox:[^)\s]*(?:\s+"[^"]*")?\s*\)/gi,
+      (_m, label) => (/^sandbox:/i.test(label.trim()) ? "" : label))
+    .replace(/<?`?sandbox:\/?\/?[^\s)`>"']*`?>?/gi, "");
 
 // ------------------------------------------------------------------ keys
 export function parseTaskKey(key) {
@@ -182,19 +206,34 @@ export function claimability(task, now) {
 export const isClaimable = (task, now) => claimability(task, now).claimable;
 
 // ------------------------------------------------------------- prompting
-function checkpointText(task, plan, config) {
-  const prior = [];
+function checkpointText(task, plan, config, budgetChars = config.maxCheckpointChars) {
+  // Prior step results ONLY. The old code prepended
+  // checkpoint.summary (itself the joined step results) AND the step
+  // results again, then head-truncated: the prompt carried every
+  // result twice and the newest step's result was the part cut off
+  // on the final step. Now each completed step gets a fair share of
+  // the budget (unused share redistributes), newest included.
+  const entries = [];
   plan.forEach((step, i) => {
     if (DONE_STEP.has(String(step.status || "").toLowerCase()) && step.result) {
-      prior.push(`Step ${i + 1} (${step.label}): ${step.result}`);
+      entries.push(`Step ${i + 1} (${truncateMiddle(step.label, 160)}): ${stripFakeLinks(step.result)}`);
     }
   });
-  const saved =
-    typeof task.checkpoint === "string"
-      ? task.checkpoint
-      : task.checkpoint?.summary || "";
-  const text = [saved, ...prior].filter(Boolean).join("\n\n");
-  return truncate(text, config.maxCheckpointChars);
+  if (entries.length === 0) {
+    const saved =
+      typeof task.checkpoint === "string"
+        ? task.checkpoint
+        : task.checkpoint?.summary || "";
+    return truncateMiddle(stripFakeLinks(saved), budgetChars);
+  }
+  let remaining = budgetChars;
+  const out = entries.map((entry, i) => {
+    const share = Math.max(200, Math.floor(remaining / (entries.length - i)));
+    const clipped = truncateMiddle(entry, share);
+    remaining -= clipped.length + 2;
+    return clipped;
+  });
+  return out.join("\n\n").slice(0, budgetChars);
 }
 
 const SPECIALIST_GUIDANCE = {
@@ -219,27 +258,78 @@ export function taskClarifications(task) {
 }
 
 export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
   const step = plan[stepIndex];
-  const checkpoint = checkpointText(task, plan, config);
   const specialist = taskSpecialist(task);
   const clarifications = taskClarifications(task);
-  const content = [
+  const head = [
     "You are executing one step of a background task for the user. " +
       "Execute ONLY the current step below, completely, and report its result. " +
-      "Do not attempt later steps. If you create a file, return it as an artifact. " +
+      "Do not attempt later steps. If you create a file, return it as an artifact " +
+      "and refer to it by filename only — never invent a download link or a sandbox: URL, " +
+      "and never state a retrieval/access date for a source. " +
       "Reply in the language of the objective.",
     SPECIALIST_GUIDANCE[specialist],
-    `Objective:\n${taskObjective(task)}`,
+    `Objective:\n${truncateMiddle(taskObjective(task), 3_000)}`,
     clarifications.length
-      ? `User clarifications (apply these to the objective):\n${clarifications.map((c) => `- ${c}`).join("\n")}`
+      ? `User clarifications (apply these to the objective):\n${truncateMiddle(clarifications.map((c) => `- ${truncateMiddle(c, 400)}`).join("\n"), 1_500)}`
       : null,
-    `Plan:\n${plan.map((s, i) => `${i + 1}. [${s.status}] ${s.label}`).join("\n")}`,
+    `Plan:\n${truncateMiddle(plan.map((s, i) => `${i + 1}. [${s.status}] ${truncateMiddle(s.label, 160)}`).join("\n"), 1_500)}`,
+  ].filter(Boolean);
+  const tail = `Current step (${stepIndex + 1} of ${plan.length}): ${truncateMiddle(step.label, 500)}`;
+  // The checkpoint (accumulated prior results) gets whatever room is
+  // left under the hard cap — it is the part that grows every step
+  // and made the final step's payload deterministically rejectable.
+  const fixedChars = head.join("\n\n").length + tail.length + 64;
+  const checkpointBudget = Math.max(
+    0,
+    Math.min(cfg.maxCheckpointChars, cfg.maxStepMessageChars - fixedChars)
+  );
+  const checkpoint = checkpointBudget > 0
+    ? checkpointText(task, plan, cfg, checkpointBudget)
+    : "";
+  const content = [
+    ...head,
     checkpoint ? `Checkpoint (results of previous steps):\n${checkpoint}` : null,
-    `Current step (${stepIndex + 1} of ${plan.length}): ${step.label}`,
+    tail,
   ]
     .filter(Boolean)
     .join("\n\n");
-  return [{ role: "user", content }];
+  return [{ role: "user", content: truncateMiddle(content, cfg.maxStepMessageChars) }];
+}
+
+// Honest partial delivery: when a step fails terminally after earlier
+// steps completed, the task result is the completed work plus a plain
+// statement of what did not finish — never a total loss, and never
+// dressed up as completion. Status stays "failed" (terminal, and
+// resumable from the UI); `partial: true` marks the result's nature.
+export function buildPartialResult(plan, failedIndex, failure, config = DEFAULT_CONFIG, objective = "", attempts = null) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  const completed = plan
+    .map((step, i) => ({ step, i }))
+    .filter(({ step }) => DONE_STEP.has(String(step.status || "").toLowerCase()) && step.result);
+  const artifacts = plan.flatMap((step) => step.artifacts || []);
+  if (completed.length === 0 && artifacts.length === 0) return null;
+  const arabic = /[\u0600-\u06FF]/.test(
+    `${objective} ${completed.map(({ step }) => step.result).join(" ")}`
+  );
+  const failed = plan[failedIndex];
+  const terminal = attempts === null || attempts >= cfg.maxAttempts;
+  const header = arabic
+    ? `نتيجة جزئية: اكتملت ${completed.length} من ${plan.length} خطوات، ولم تكتمل الخطوة ${failedIndex + 1} (${failed?.label || ""}) ${terminal ? `بعد ${cfg.maxAttempts} محاولات` : "بعد، وستُعاد محاولتها"} (${failure}). ما يلي هو العمل المكتمل فعلًا:`
+    : `Partial result: ${completed.length} of ${plan.length} steps completed; step ${failedIndex + 1} (${failed?.label || ""}) ${terminal ? `did not complete after ${cfg.maxAttempts} attempts` : "has not completed yet and will be retried"} (${failure}). What follows is the work that actually completed:`;
+  const budget = Math.max(1_000, cfg.maxResultChars - header.length - 400);
+  let remaining = budget;
+  const sections = completed.map(({ step, i }, idx) => {
+    const share = Math.max(300, Math.floor(remaining / (completed.length - idx)));
+    const body = truncateMiddle(stripFakeLinks(step.result), share);
+    remaining -= body.length + 80;
+    return `## ${i + 1}. ${truncateMiddle(step.label, 160)}\n${body}`;
+  });
+  const artifactLine = artifacts.length
+    ? `\n\n${arabic ? "الملفات المُنشأة" : "Artifacts created"}: ${artifacts.map((a) => a.name || a.filename || "artifact").join(", ")}`
+    : "";
+  return truncate([header, ...sections].join("\n\n") + artifactLine, cfg.maxResultChars);
 }
 
 // -------------------------------------------------------------- KV helpers
@@ -300,12 +390,12 @@ function sanitizeArtifacts(artifacts, config) {
 function checkpoint(task, plan, stepIndex, now, config) {
   const results = plan
     .map((step, i) =>
-      step.result
+      step.result || step.artifacts?.length
         ? {
             stepIndex: i,
             stepId: step.id,
             label: step.label,
-            result: truncate(step.result, config.maxResultChars),
+            result: truncate(step.result || "", config.maxResultChars),
             artifacts: step.artifacts || [],
             idempotencyKey: step.idempotencyKey || null,
             completedAt: step.completedAt || null,
@@ -317,7 +407,7 @@ function checkpoint(task, plan, stepIndex, now, config) {
   task.steps = plan;
   task.checkpoint = {
     stepIndex, // next step to run (== plan.length when finished)
-    summary: truncate(results.map((r) => r.result).join("\n\n"), config.maxCheckpointChars),
+    summary: truncate(results.map((r) => r.result).filter(Boolean).join("\n\n"), config.maxCheckpointChars),
     results,
     artifacts: results.flatMap((r) => r.artifacts),
     updatedAt: iso(now),
@@ -419,6 +509,23 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     freshPlan[stepIndex].lastError = failure;
     merged.error = failure;
     merged.attempts = attempts;
+    // A step can create a real file and THEN fail (e.g. the provider
+    // rejects the follow-up call): chat returns those artifacts in
+    // the error payload. Keep them instead of discarding the file
+    // with the failure.
+    const failedArtifacts = sanitizeArtifacts(payload?.artifacts, config);
+    if (failedArtifacts.length) {
+      const existing = freshPlan[stepIndex].artifacts || [];
+      const seen = new Set(existing.map((a) => a.id || a.downloadUrl || a.name));
+      freshPlan[stepIndex].artifacts = [
+        ...existing,
+        ...failedArtifacts.filter((a) => !seen.has(a.id || a.downloadUrl || a.name)),
+      ].slice(0, 10);
+    }
+    if (Array.isArray(payload?.task?.sources) && payload.task.sources.length) {
+      merged.sources = [...(merged.sources || []), ...payload.task.sources]
+        .filter((v, i, a) => a.findIndex((x) => x.url === v.url) === i).slice(0, 50);
+    }
     if (heldByUser) {
       freshPlan[stepIndex].status = "pending"; // not done; user holds it
       merged.status = heldByUser;
@@ -435,12 +542,28 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
       merged.currentStep = stepIndex;
       merged.nextAttemptAt = iso(finishedAt + backoffMs(attempts, config));
     }
+    // Partial delivery on every failure state (retrying, held, or
+    // terminally failed): completed steps' results/artifacts are the
+    // task result so far, honestly labelled — not a total loss.
+    const partial = buildPartialResult(
+      freshPlan, stepIndex, failure, config, taskObjective(merged), attempts
+    );
+    if (partial) {
+      merged.result = partial;
+      merged.partial = true;
+      merged.completedSteps = freshPlan.filter(
+        (st) => DONE_STEP.has(String(st.status || "").toLowerCase()) && st.result
+      ).length;
+      merged.artifacts = freshPlan.flatMap((st) => st.artifacts || []).slice(0, 10);
+    } else if (merged.status === "failed") {
+      merged.partial = false;
+    }
     checkpoint(merged, freshPlan, stepIndex, finishedAt, config);
     await writeTask(kv, key, merged);
-    return { key, outcome: merged.status === "failed" ? "failed" : "retry_scheduled", attempts, error: failure };
+    return { key, outcome: merged.status === "failed" ? "failed" : "retry_scheduled", attempts, error: failure, partial: Boolean(partial) };
   }
 
-  const text = truncate(payload.text ?? payload.reply ?? payload.result, config.maxResultChars);
+  const text = truncate(stripFakeLinks(payload.text ?? payload.reply ?? payload.result), config.maxResultChars);
   const artifacts = sanitizeArtifacts(payload.artifacts, config);
   // Quality: persist real source records + verification from the
   // agent task; a research step with only snippets stays unverified.
@@ -468,6 +591,7 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     merged.status = heldByUser;
   } else if (next >= freshPlan.length) {
     merged.status = "completed";
+    merged.partial = false;
     merged.result = truncate(
       freshPlan.map((s) => s.result).filter(Boolean).join("\n\n"),
       config.maxResultChars
@@ -476,6 +600,10 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   } else {
     merged.status = "pending"; // next tick runs the next step
   }
+  // Top-level artifacts mirror the checkpoint's: the frontend reads
+  // task.artifacts, so completed-step files stay downloadable even
+  // if a later step fails.
+  merged.artifacts = freshPlan.flatMap((st) => st.artifacts || []).slice(0, 10);
   checkpoint(merged, freshPlan, next, finishedAt, config);
   await writeTask(kv, key, merged);
   return { key, outcome: merged.status, stepIndex, nextStep: next };

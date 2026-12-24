@@ -27,6 +27,7 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } =
       ? "- Sources: when you used web_search or fetch_page, cite the URLs you actually relied on as markdown links, inline or in a short final list (\"المصادر\" in Arabic, \"Sources\" in English). Never cite a URL you did not get from a tool or the user."
       : "- Sources: never invent URLs or citations.",
     "- Identity: never invent the user's name or personal details. Use a name only if explicitly supplied in this conversation or authorized memory; otherwise address them without a name.",
+    "- Files and dates: refer to a created file by its filename only — never invent a download link, and never write a sandbox: URL. Never state a retrieval, access or visit date for a source; the system appends the real source record itself.",
     "- Evidence: distinguish verified facts (page content actually returned by fetch_page/browser) from search snippets and assumptions. Never claim you visited a page unless a tool returned its content. Prefer official docs and original GitHub repos.",
     "- If something could not be verified or completed, say so in one plain sentence and give the best next step."
   );
@@ -41,7 +42,7 @@ export function composeAgentSystemPrompt(basePrompt, guideOpts) {
 // User-turn nudges for the forced final call (tools off).
 export const FINAL_ANSWER_NUDGES = {
   exhausted:
-    "Tool step limit reached. Give your final answer now from the tool results above, in the user's language. Do not call tools. Be honest about anything you could not verify or complete, and cite the URLs you relied on.",
+    "Tool step limit reached. Give your final answer now from the tool results above, in the user's language. Do not call tools. Be honest about anything you could not verify or complete, and cite the URLs you relied on. Never invent a sandbox: link or a retrieval/access date.",
   stalled:
-    "You are repeating tool calls without getting new information. Stop calling tools and give your final answer now from the results above, in the user's language. Be honest about anything you could not verify or complete, and cite the URLs you relied on.",
+    "You are repeating tool calls without getting new information. Stop calling tools and give your final answer now from the results above, in the user's language. Be honest about anything you could not verify or complete, and cite the URLs you relied on. Never invent a sandbox: link or a retrieval/access date.",
 };

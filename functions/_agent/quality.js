@@ -57,6 +57,58 @@ export function verifyResearch(finalText,sources){
   return {status:checks.every(c=>c.ok)?"verified":"unverified",checkedAt:new Date().toISOString(),checks,
     evidence:verified.map(s=>({url:s.url,title:s.title,retrievedAt:s.retrievedAt,kind:s.kind}))};
 }
+// Deterministic final-text cleanup (Phase 0). The model sometimes
+// invents a `sandbox:/file` download link beside the real artifact and
+// states a retrieval/access date it cannot know. Neither may reach the
+// user: artifacts are delivered by the UI from real artifact records,
+// and the only retrieval date shown is the one deliveryFooter() prints
+// from recorded source records. This runs BEFORE the footer is
+// appended, so the footer's own dates are never touched. Ordinary
+// dates in the answer (publication dates, deadlines, historical
+// dates) are left alone — only retrieval/access claims are removed.
+const DATE_RE_SRC =
+  "(?:\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2}[/.]\\d{1,2}[/.]\\d{2,4}|" +
+  "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s+\\d{4}|" +
+  "\\d{1,2}(?:st|nd|rd|th)?\\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+\\d{4}|" +
+  "\\d{1,2}\\s+(?:يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\\s+\\d{4})";
+export function sanitizeFinalText(text) {
+  if (typeof text !== "string" || !text) return text ?? "";
+  let out = text;
+  // Markdown image/link with a sandbox: target -> keep the label as
+  // plain text (usually the filename); drop it when the label is the
+  // fake URL itself or empty.
+  out = out.replace(/!?\[([^\]]*)\]\(\s*sandbox:[^)\s]*(?:\s+"[^"]*")?\s*\)/gi,
+    (_m, label) => (/^sandbox:/i.test(label.trim()) ? "" : label));
+  // Reference-style definitions and HTML anchors pointing at sandbox:.
+  out = out.replace(/^[ \t]*\[[^\]]+\]:[ \t]*sandbox:\S+[ \t]*$/gim, "");
+  out = out.replace(/<a\b[^>]*\bhref\s*=\s*(?:"sandbox:[^"]*"|'sandbox:[^']*')[^>]*>(.*?)<\/a>/gi, "$1");
+  // Bare sandbox: tokens (optionally wrapped in <> or backticks).
+  out = out.replace(/<?`?sandbox:\/?\/?[^\s)`>"']*`?>?/gi, "");
+  // Retrieval/access date claims, English: "(retrieved on 2026-01-01)",
+  // "accessed 1 January 2026", "retrieval date: 2026-01-01", ...
+  const enVerb = "(?:retrieved|accessed|visited|checked|fetched|viewed|consulted)";
+  out = out.replace(new RegExp(`\\(\\s*${enVerb}(?:\\s+on)?\\s*:?\\s*${DATE_RE_SRC}\\s*\\)`, "gi"), "");
+  out = out.replace(new RegExp(`\\b(?:retrieval|access)\\s+date\\s*[:：]\\s*${DATE_RE_SRC}`, "gi"), "");
+  out = out.replace(new RegExp(`\\b${enVerb}(?:\\s+on)?\\s*:?\\s*${DATE_RE_SRC}\\b`, "gi"), "");
+  // Arabic equivalents: "تم الاسترجاع بتاريخ ...", "تاريخ الاطلاع: ...",
+  // "(استرجع في ...)" and similar.
+  const arVerb = "(?:الاسترجاع|الاطلاع|الوصول|الزيارة|التحقق|الجلب|التصفح)";
+  out = out.replace(new RegExp(`\\(\\s*(?:تم\\s+)?${arVerb}\\s*(?:بتاريخ|في|يوم)?\\s*:?\\s*${DATE_RE_SRC}\\s*\\)`, "g"), "");
+  out = out.replace(new RegExp(`تاريخ\\s+${arVerb}\\s*[:：]\\s*${DATE_RE_SRC}`, "g"), "");
+  out = out.replace(new RegExp(`(?:تم\\s+)?${arVerb}\\s+(?:بتاريخ|في|يوم)\\s+${DATE_RE_SRC}`, "g"), "");
+  out = out.replace(new RegExp(`\\(\\s*(?:استرجع|اطّلع|تمت زيارته)\\s+(?:في|بتاريخ)\\s+${DATE_RE_SRC}\\s*\\)`, "g"), "");
+  // Tidy punctuation/spacing left behind by removals, without
+  // reflowing the answer: empty parens/brackets, doubled spaces,
+  // space before punctuation, dangling separators before newlines.
+  out = out
+    .replace(/\(\s*\)/g, "")
+    .replace(/\[\s*\]/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+([.,;:!?؟،؛])/g, "$1")
+    .replace(/[ \t]*[,،;؛][ \t]*(?=\n|$)/g, "")
+    .replace(/\n{3,}/g, "\n\n");
+  return out;
+}
 export function deliveryFooter({sources=[],artifacts=[],verification=null,arabic=true}={}){
   if(!sources.length&&!artifacts.length) return "";
   const L=arabic?{s:"المصادر المستخدمة",a:"الملفات",v:"التحقق",lim:"حدود",unv:"مقتطف بحث غير مُتحقق منه بفتح الصفحة",ver:"تم فتح المحتوى فعليًا"}:
