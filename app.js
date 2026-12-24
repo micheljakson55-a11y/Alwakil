@@ -554,7 +554,21 @@
      guestId-scoped JSON calls to our own API. Every failure is honest:
      local state stays authoritative on this device, the UI says so, and
      the next load / reconnect retries. Nothing here blocks chat. */
+  /* /api/tasks and /api/memories honour the same REQUIRE_SESSION flag as
+     chat: on a 401 session_required, start a session once and retry.
+     With the flag off (the default) this path is never taken. */
   function apiJson(path, opts) {
+    return apiJsonOnce(path, opts).catch(function (err) {
+      var code = err && err.data && err.data.error && err.data.error.code;
+      if (!err || err.status !== 401 || code !== "session_required" ||
+          (opts && opts._sessionRetried) || typeof ensureSession !== "function") throw err;
+      try { localStorage.removeItem("fateen_session_exp_v1"); } catch (e) { /* ignore */ }
+      return ensureSession(true).then(function () {
+        return apiJsonOnce(path, Object.assign({}, opts || {}, { _sessionRetried: true }));
+      }, function () { throw err; });
+    });
+  }
+  function apiJsonOnce(path, opts) {
     opts = opts || {};
     var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeoutMs || 15000) : null;
@@ -2846,12 +2860,7 @@
       upsertTaskHistory(assistant.task, assistant.artifacts || [], promptText);
     }
 
-    fetch("/api/chat", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
-      body: JSON.stringify(payload),
-      signal: abortController ? abortController.signal : undefined
-    }).then(function (res) {
+    postChat(payload, abortController ? abortController.signal : undefined).then(function (res) {
       return readResponse(res, pushDelta, { onTask: onTaskEvent,
         onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask });
     }).then(function (fullText) {
@@ -2927,6 +2936,130 @@
          restored bottom-if-pinned / preserved-if-scrolled-up, and
          refocusing would reopen the on-screen keyboard the user had
          dismissed. Keyboard stays down until they tap the composer. */
+    });
+  }
+
+  /* ---- Bot protection (Phase 1, owner-flagged) ----------------------
+     GET /api/config says whether the owner turned on guest sessions
+     (REQUIRE_SESSION) and Turnstile (TURNSTILE_SITE_KEY). With both off
+     (the default) chat is posted exactly as before. When a session is
+     required, a signed HttpOnly cookie is obtained from POST
+     /api/session, after an (often invisible) Turnstile check when a site
+     key is configured. A 401 session_required from /api/chat refreshes
+     the session once and retries, so flipping the flag mid-visit works. */
+  var SESSION_STAMP_KEY = "fateen_session_exp_v1";
+  var TURNSTILE_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+  var appConfig = null, appConfigPromise = null, turnstilePromise = null;
+  function loadAppConfig(force) {
+    if (appConfigPromise && !force) return appConfigPromise;
+    appConfigPromise = fetch("/api/config", { headers: { "Accept": "application/json" }, cache: "no-store" })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .then(function (cfg) {
+        appConfig = (cfg && typeof cfg === "object") ? {
+          turnstileSiteKey: typeof cfg.turnstileSiteKey === "string" ? cfg.turnstileSiteKey : "",
+          sessionRequired: cfg.sessionRequired === true
+        } : null;
+        return appConfig;
+      })
+      .catch(function () { appConfig = null; return null; });
+    return appConfigPromise;
+  }
+  function sessionStampValid() {
+    try { return Number(localStorage.getItem(SESSION_STAMP_KEY) || 0) > Date.now() + 60000; }
+    catch (e) { return false; }
+  }
+  function loadTurnstile() {
+    if (window.turnstile) return Promise.resolve(window.turnstile);
+    if (turnstilePromise) return turnstilePromise;
+    turnstilePromise = new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = TURNSTILE_SRC; s.async = true; s.defer = true;
+      s.onload = function () { window.turnstile ? resolve(window.turnstile) : reject(new Error("turnstile")); };
+      s.onerror = function () { turnstilePromise = null; reject(new Error("turnstile")); };
+      document.head.appendChild(s);
+    });
+    return turnstilePromise;
+  }
+  function turnstileToken(siteKey) {
+    return loadTurnstile().then(function (ts) {
+      return new Promise(function (resolve, reject) {
+        var box = document.createElement("div");
+        box.className = "turnstile-box";
+        document.body.appendChild(box);
+        var widgetId = null, settled = false;
+        function done(fn, value) {
+          if (settled) return; settled = true;
+          try { if (widgetId != null) ts.remove(widgetId); } catch (e) { /* ignore */ }
+          if (box.parentNode) box.parentNode.removeChild(box);
+          fn(value);
+        }
+        try {
+          widgetId = ts.render(box, {
+            sitekey: siteKey,
+            appearance: "interaction-only",
+            language: prefs.lang === "en" ? "en" : "ar",
+            callback: function (token) { done(resolve, token); },
+            "error-callback": function () { done(reject, new Error("turnstile")); },
+            "expired-callback": function () { done(reject, new Error("turnstile")); },
+            "timeout-callback": function () { done(reject, new Error("turnstile")); }
+          });
+        } catch (e) { done(reject, e); }
+      });
+    });
+  }
+  function startSession(cfg, signal) {
+    var tokenStep = cfg && cfg.turnstileSiteKey
+      ? turnstileToken(cfg.turnstileSiteKey) : Promise.resolve("");
+    return tokenStep.then(function (token) {
+      return fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json" },
+        body: JSON.stringify({ turnstileToken: token }),
+        credentials: "same-origin",
+        signal: signal
+      });
+    }).then(function (res) {
+      if (!res.ok) throw new Error("session " + res.status);
+      return res.json();
+    }).then(function (data) {
+      var exp = Date.parse(data && data.expiresAt);
+      try { localStorage.setItem(SESSION_STAMP_KEY, String(isFinite(exp) ? exp : Date.now() + 3600000)); }
+      catch (e) { /* storage full/blocked: cookie still works */ }
+    });
+  }
+  /* Resolves when chat may be posted. Only rejects (with a user-facing
+     message) when a session is required and could not be obtained. */
+  function ensureSession(force, signal) {
+    var cfgStep = (appConfig && !force) ? Promise.resolve(appConfig) : loadAppConfig(force);
+    return cfgStep.then(function (cfg) {
+      if (!force && !(cfg && cfg.sessionRequired)) return;
+      if (!force && sessionStampValid()) return;
+      return startSession(cfg, signal).catch(function (err) {
+        if (err && err.name === "AbortError") throw err;
+        var e = new Error("session failed");
+        e.userMessage = t("verifyFailed");
+        throw e;
+      });
+    });
+  }
+  function postChat(payload, signal) {
+    function send() {
+      return fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "text/event-stream, application/json" },
+        body: JSON.stringify(payload),
+        credentials: "same-origin",
+        signal: signal
+      });
+    }
+    return ensureSession(false, signal).then(send).then(function (res) {
+      if (res.status !== 401) return res;
+      return res.clone().json().catch(function () { return null; }).then(function (data) {
+        var code = data && data.error && data.error.code;
+        if (code !== "session_required") return res;
+        try { localStorage.removeItem(SESSION_STAMP_KEY); } catch (e) { /* ignore */ }
+        return ensureSession(true, signal).then(send);
+      });
     });
   }
 
@@ -3921,4 +4054,5 @@
   renderOnline();
   renderInstall();
   registerServiceWorker();
+  loadAppConfig(false); /* bot-protection flags; harmless no-op when off */
 })();

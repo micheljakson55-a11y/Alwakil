@@ -162,11 +162,36 @@ test("cross-isolate: fresh module + env asymmetry still verifies", async () => {
     const { bytes } = await verifyMod.resolveFileDownload(env, artifact.id, u.searchParams.get("t"));
     assert.equal(new TextDecoder().decode(bytes), TODO_HTML);
   }
-  // Signed with Gemini fallback, verified when dedicated secret exists too.
+  // Legacy: with no dedicated secret, the Gemini-derived key signs and
+  // verifies (old deployments keep working).
   const signed2 = await signMod.storeFile({ GEMINI_API_KEY: "gem-key" }, artifact, ORIGIN);
   const u2 = new URL(signed2.downloadUrl);
   const { bytes } = await verifyMod.resolveFileDownload(
-    { FILE_SIGNING_SECRET: "shared-secret", GEMINI_API_KEY: "gem-key" },
-    artifact.id, u2.searchParams.get("t"));
+    { GEMINI_API_KEY: "gem-key" }, artifact.id, u2.searchParams.get("t"));
   assert.equal(new TextDecoder().decode(bytes), TODO_HTML);
+  // Once FILE_SIGNING_SECRET is set, the Gemini-derived key is no
+  // longer accepted: a link it signed is refused.
+  await assert.rejects(
+    verifyMod.resolveFileDownload(
+      { FILE_SIGNING_SECRET: "shared-secret", GEMINI_API_KEY: "gem-key" },
+      artifact.id, u2.searchParams.get("t")),
+    (e) => e.code === "invalid_file_signature");
+});
+
+test("file signing: FILE_SIGNING_SECRET set -> Gemini key is never the signing key", async () => {
+  const mod = await import("../functions/_tools/file-store.js?isolate=dedicated");
+  const artifact = {
+    id: "123e4567-e89b-42d3-a456-426614174001", filename: "a.txt",
+    format: "txt", mimeType: "text/plain; charset=utf-8", content: "hi\n",
+  };
+  const signed = await mod.storeFile(
+    { FILE_SIGNING_SECRET: "dedicated", GEMINI_API_KEY: "gem-key" }, artifact, ORIGIN);
+  const t = new URL(signed.downloadUrl).searchParams.get("t");
+  // Verifies with the dedicated secret alone (Gemini key irrelevant)...
+  const ok = await mod.resolveFileDownload({ FILE_SIGNING_SECRET: "dedicated" }, artifact.id, t);
+  assert.equal(new TextDecoder().decode(ok.bytes), "hi\n");
+  // ...and not with the Gemini key alone.
+  await assert.rejects(
+    mod.resolveFileDownload({ GEMINI_API_KEY: "gem-key" }, artifact.id, t),
+    (e) => e.code === "invalid_file_signature");
 });

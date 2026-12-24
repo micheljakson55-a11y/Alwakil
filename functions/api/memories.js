@@ -15,6 +15,11 @@
 // holding it can access these records — see _db.js header). Without
 // the FATEEN_KV binding every method answers an honest 503
 // storage_not_configured instead of pretending to save.
+//
+// Phase 1 gates (OFF by default, same flags as /api/chat — see
+// ../_security/gate.js): STRICT_ORIGIN=1 refuses writes without an
+// Origin, REQUIRE_SESSION=1 needs the signed guest session cookie.
+// One JSON log line per request, never memory text or the guestId.
 
 import {
   createMemory,
@@ -29,14 +34,21 @@ import {
   routePrelude,
   updateMemory,
 } from "../_db.js";
+import { storageGate, withApiLog } from "../_security/gate.js";
 
-export async function onRequest(context) {
+export const onRequest = withApiLog("memories", handleMemories);
+
+async function handleMemories(context, meta = {}) {
   const { request, env } = context;
   const prelude = routePrelude(request, env, {
     methods: ["GET", "POST", "PATCH", "DELETE"],
     bucket: "memories",
   });
   if (prelude) return prelude;
+  const gate = await storageGate(request, env);
+  meta.session = Boolean(gate.session);
+  meta.worker = gate.worker;
+  if (gate.error) return gate.error;
 
   const url = new URL(request.url);
   try {

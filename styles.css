@@ -888,6 +888,11 @@ body.ftue-open .skip-link{display:none}
 @media (forced-colors:active){.task-card,.task-artifact-btn{border:1px solid ButtonText}
   .task-step-icon.is-completed{background:Highlight;color:HighlightText}}
 
+/* Cloudflare Turnstile (only rendered when the owner enables it; usually
+   invisible, shown only if Cloudflare needs a click). */
+.turnstile-box{position:fixed;inset-block-end:96px;inset-inline-start:50%;transform:translateX(-50%);z-index:1000}
+[dir="rtl"] .turnstile-box{transform:translateX(50%)}
+
 /* ---------- Optional task history (background tasks) + memory sync ---------- */
 .bg-task-form{display:flex;flex-direction:column;gap:10px}
 .bg-task-input{resize:vertical;min-height:76px;line-height:1.6}

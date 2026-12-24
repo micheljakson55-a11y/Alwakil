@@ -695,7 +695,9 @@ test("chat: non-streaming agent JSON carries artifacts and task state", async ()
     assert.equal(data.provider, "gemini");
     assert.deepEqual(data.artifacts, []);
     assert.equal(data.task.status, "completed");
-    assert.equal(data.task.persistence, "local");
+    // Internal metadata is stripped for clients by default (DEBUG_TASKS
+    // keeps it; see tests/hardening.test.mjs).
+    assert.equal(data.task.persistence, undefined);
     // Frontend shape even in JSON: steps are {label,status}.
     assert.ok(data.task.steps.length > 0);
     assert.ok(data.task.steps.every(

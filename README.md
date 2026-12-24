@@ -136,7 +136,8 @@ Key properties:
   API returns `503 attachments_unavailable`.
 - **The model allowlist is derived from the registry.** A model is
   selectable exactly when a wired-up adapter serves it. Today:
-  `gemini-flash-lite-latest` (default) and `gemini-2.5-flash`.
+  `gemini-flash-lite-latest` (default; served by the pinned
+  `gemini-3.5-flash-lite`) and `gemini-2.5-flash`.
   The Claude/OpenAI stubs expose no models and are not registered, so
   no client request can reach them.
 - **Stateless.** The backend stores nothing durably. Conversation
@@ -271,6 +272,74 @@ each provider's current limits, and use `GROQ_MODEL` /
 Get a Gemini key from Google AI Studio (aistudio.google.com → API keys).
 Restrict the key where possible, and rotate it immediately if it ever
 appears in a commit, screenshot, or chat.
+
+## Phase 1 hardening (24 Dec 2026)
+
+All of this is **off by default**: merging changes nothing users see
+until the owner sets the env vars below (full list:
+[`.dev.vars.example`](.dev.vars.example)).
+
+- **Bot protection for `/api/chat`.** `GET /api/config` tells the app
+  whether protection is on. `POST /api/session` issues a signed,
+  HttpOnly guest-session cookie (`SESSION_SECRET`, 7 days), after a
+  Cloudflare Turnstile check when `TURNSTILE_SECRET_KEY` is set.
+  `REQUIRE_SESSION=1` makes `/api/chat` require that cookie;
+  `STRICT_ORIGIN=1` refuses requests without an `Origin` header. The
+  app loads the Turnstile script only when `TURNSTILE_SITE_KEY` is
+  set, and retries once with a fresh session on `401 session_required`.
+- **Daily quota.** With a KV namespace bound as `RATE_LIMIT`:
+  `DAILY_LIMIT` per guest session (default 50) and `DAILY_IP_LIMIT` per
+  IP (default 4 × `DAILY_LIMIT`), resetting at midnight Riyadh time;
+  `429 daily_limit_reached` when hit. Without the binding only the
+  in-memory 20/min per-IP limit applies (as before).
+- **No internals in responses.** Task metadata such as
+  `toolsAvailable`, step budgets, persistence and loop-guard counters
+  is stripped from everything sent to the client (`DEBUG_TASKS=1`
+  restores it).
+- **File links.** Once `FILE_SIGNING_SECRET` is set, the key derived
+  from `GEMINI_API_KEY` is neither used nor accepted.
+- **Structured logs.** One JSON line per chat request (`evt:"chat"`,
+  taskId, mode, provider, model, steps, tool names, latency_ms,
+  status, outcome, error_code). No message text, memory, arguments,
+  IPs or keys. `LOG_CHAT=0` turns it off.
+- **Pinned models.** The app still sends `gemini-flash-lite-latest`,
+  and the server calls the pinned `gemini-3.5-flash-lite`
+  (`GEMINI_MODEL` overrides it; `GEMINI_MODEL_FLASH` overrides
+  `gemini-2.5-flash`).
+- **V4 endpoints.** `/api/tasks` and `/api/memories` follow the same
+  flags: `STRICT_ORIGIN`, `REQUIRE_SESSION` (the app retries once with
+  a fresh session on `401 session_required`), and with `RATE_LIMIT`
+  creating, resuming or approving a background task counts as one
+  daily request. `/api/tasks` hides worker leases, idempotency keys and
+  raw step errors unless `DEBUG_TASKS=1`. Each request writes one JSON
+  log line (`evt:"tasks"`/`"memories"`, method, action, status,
+  latency, error code; never the guestId, memory text, prompts or
+  results). See `functions/_security/gate.js`.
+- **CI.** `.github/workflows/ci.yml` runs `npm run check` and
+  `npm test` on Node 20 and 22 for every push and PR.
+- **Not added: root `wrangler.toml`.** When a Pages project has one, it
+  replaces the dashboard settings (variables and bindings) on the next
+  deploy, so adding it could silently drop production config. Add it
+  only after copying every dashboard variable and binding into it.
+
+### Owner setup steps
+
+Nothing changes for users when this PR is merged: every feature below stays off until you do its step. Cloudflare Pages only reads new variables and bindings on a **new deployment**, so after each step go to **Workers & Pages → alwakil → Deployments**, open the latest Production deployment's **⋯ menu → Retry deployment**, then test the app in a private/incognito window. To undo any step, delete the variable (or binding) and retry the deployment again.
+
+Where variables live: **Cloudflare dashboard → Workers & Pages → alwakil → Settings → Variables and Secrets → Production → Add**. Choose **Secret** for anything marked (secret), **Text** for the rest.
+
+- [ ] **1. Signing secrets (do this first).** Make two different random values (at least 32 characters each, e.g. from a password manager, or `openssl rand -hex 32`). Add `SESSION_SECRET` (secret) and `FILE_SIGNING_SECRET` (secret). Retry the deployment. Note: once `FILE_SIGNING_SECRET` is set, file-download links created in the last 7 days with the old Gemini-derived key stop working (new files work normally).
+- [ ] **2. Turnstile (bot check).** Cloudflare dashboard → **Turnstile → Add widget**. Name it "Fateen", add hostname `alwakil.pages.dev` (and your custom domain if you have one), widget mode **Managed**, then **Create**. Copy the **Site Key** and **Secret Key**. In Pages variables add `TURNSTILE_SITE_KEY` (text) and `TURNSTILE_SECRET_KEY` (secret). Retry the deployment.
+- [ ] **2b. Background-task token (do this before steps 3 and 4).** The V4 `fateen-tasks` worker calls `/api/chat` server-to-server with no `Origin` and no cookie, so steps 3 and 4 would block it. Make a random value (`openssl rand -hex 32`), add it in Pages as `FATEEN_BACKGROUND_TOKEN` (secret), and on the worker run `cd tasks-worker && npx wrangler secret put FATEEN_BACKGROUND_TOKEN` with the same value. Retry the deployment. Calls carrying that bearer token skip the missing-Origin rule, the session requirement and the daily quota (a task already counted once when it was created).
+- [ ] **3. Require a guest session.** Add `REQUIRE_SESSION` = `1` (text). Retry the deployment. Open the app in a private window and send a message: it should work (you may briefly see the Cloudflare check). From now on `curl` without a cookie gets `401 session_required`. Only do this after steps 1 and 2; if `SESSION_SECRET` is missing, chat answers `503` (fails closed).
+- [ ] **4. Strict origin.** Add `STRICT_ORIGIN` = `1` (text). Retry the deployment. Requests with no `Origin` header (scripts, curl) are refused; browsers are unaffected.
+- [ ] **5. Daily quota (KV).** Dashboard → **Storage & Databases → KV → Create namespace**, name it `fateen-rate-limit`. Then **Workers & Pages → alwakil → Settings → Bindings → Add → KV namespace**: variable name `RATE_LIMIT`, namespace `fateen-rate-limit`, Save. Optional: `DAILY_LIMIT` (default 50 per session per day) and `DAILY_IP_LIMIT` (default 200 per IP per day). Retry the deployment. Heads-up: free KV allows 1,000 writes/day and each chat message uses 1–2, so above ~500 messages/day the quota quietly stops counting (chat keeps working). Move to Workers Paid ($5/month) when traffic grows.
+- [ ] **6. WAF rate-limit rule on `/api/*`.** This only works on a **custom domain** that is on your Cloudflare account (WAF rules cannot be added to `*.pages.dev`). Add the domain under **alwakil → Custom domains**, then on that domain: **Security → Security rules → Create rule → Rate limiting rule**. Name "API burst"; **If incoming requests match**: URI Path *starts with* `/api/`; **With the same characteristics**: IP; **When rate exceeds**: 10 requests per 10 seconds (the Free plan allows only a 10-second period); **Then**: Block for 10 seconds; Deploy. While the app is still reachable on `alwakil.pages.dev`, attackers can bypass this rule there, so steps 2–5 are the protection that covers both.
+- [ ] **7. Logs.** Every chat request now writes one JSON line (task id, provider, model, steps, tool names, latency, outcome, error code; never message text or keys). Cloudflare **Pages does not offer "Workers Logs" (stored logs)**; it only has live logs: **alwakil → Deployments → View details → Functions → Begin log stream**, or `npx wrangler pages deployment tail --project-name alwakil`. Stored, searchable logs need moving the app to Cloudflare Workers (a later phase). Set `LOG_CHAT` = `0` to switch the lines off.
+- [ ] **8. Gemini on a paid project with a budget alert.** In Google AI Studio (aistudio.google.com → API keys) note which Google Cloud project your key belongs to, then **Set up billing** for that project (or create a new key in a project with billing). On the paid tier Google does not use your users' prompts to improve its products (it does on the free tier). Then Google Cloud Console → **Billing → Budgets & alerts → Create budget**: scope = that project, amount e.g. $10/month, alerts at 50%, 90% and 100%, email to you. A budget only warns, it does not stop spending; to hard-cap, also lower the per-minute/per-day request quotas under **APIs & Services → Generative Language API → Quotas**. Put the new key in `GEMINI_API_KEY` (secret) and retry the deployment.
+- [ ] **9. Browser worker file.** `browser-worker/src/index.js` was missing from the repo; this PR adds a reconstructed one. Before you next redeploy the browser Worker, compare it with the live code (dashboard → **Workers & Pages → fateen-browser → Edit code**) and replace it with the real file if they differ.
+- [ ] **Optional:** `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and `GEMINI_MODEL_FLASH` (default `gemini-2.5-flash`) change the pinned models without a code change. `DEBUG_TASKS` = `1` shows internal task details in responses (for debugging only; leave it off in production).
+
 
 ## Agent Architecture V1 (audit, 2026-12-24)
 
