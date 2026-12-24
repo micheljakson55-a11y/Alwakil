@@ -64,13 +64,35 @@
 <div class="ftue" id="ftue" hidden>
   <div class="ftue-inner">
     <header class="ftue-top">
-      <span class="ftue-brand" role="img" aria-label="FATEEN"><span class="brand-mark" aria-hidden="true">F</span></span>
-      <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
+      <span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png" alt="" width="44" height="44"><strong data-i18n="appName">فطين</strong></span>
+      <div class="ftue-top-actions">
+        <div class="download-menu">
+          <button type="button" class="btn btn-ghost download-btn" id="downloadBtn" aria-haspopup="true" aria-expanded="false" aria-controls="downloadPanel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16"/></svg>
+            <span data-i18n="downloadApp">تنزيل التطبيق</span>
+            <span class="download-chevron" aria-hidden="true">⌄</span>
+          </button>
+          <div class="download-panel" id="downloadPanel" role="region" aria-labelledby="downloadBtn" hidden>
+            <div class="download-head">
+              <img class="download-icon" src="/icons/icon-192.png" alt="" width="52" height="52">
+              <div><strong data-i18n="appName">فطين</strong><small data-i18n="downloadDesc">ثبّته على جهازك وافتحه كتطبيق.</small></div>
+            </div>
+            <button type="button" class="btn btn-primary download-install" id="downloadInstallBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
+            <p class="download-installed" id="downloadInstalled" hidden data-i18n="installed">فطين مثبّت على هذا الجهاز.</p>
+            <ul class="download-steps">
+              <li><strong>Android</strong><span data-i18n="downloadAndroid">من Chrome: قائمة ⋮ ثم «تثبيت التطبيق».</span></li>
+              <li><strong>iPhone</strong><span data-i18n="downloadIos">من Safari: زر المشاركة ثم «إضافة إلى الشاشة الرئيسية».</span></li>
+              <li><strong data-i18n="downloadDesktopTitle">الحاسوب</strong><span data-i18n="downloadDesktop">من Chrome أو Edge: أيقونة التثبيت في شريط العنوان.</span></li>
+            </ul>
+          </div>
+        </div>
+        <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
+      </div>
     </header>
     <section class="ftue-screen ftue-landing" data-ftue-screen="welcome">
       <div class="landing-hero" id="landingStart">
         <div class="landing-hero-copy">
-          <p class="landing-eyebrow"><span data-i18n="appName">فطين</span><span class="landing-eyebrow-dot" aria-hidden="true">·</span><span data-i18n="landingAgentTag">وكيلك الذكي</span></p>
+          <p class="landing-eyebrow"><span data-i18n="landingAgentTag">وكيلك الذكي</span></p>
           <h1 class="landing-title"><span class="landing-hello" data-i18n="landingHello">أهلاً بك.</span><span class="landing-question" data-i18n="landingQuestion">ماذا ننجز اليوم؟</span></h1>
           <p class="landing-desc" data-i18n="landingHeroDesc">فكّر، استكشف، خطّط، وأنجز. فطين هنا ليساعدك على تحويل أفكارك إلى واقع.</p>
           <button type="button" class="btn btn-primary landing-start-cta" id="landingGuestBtn" data-i18n="landingStartCta">ابدأ مع فطين</button>
@@ -98,17 +120,8 @@
         </div>
       </div>
 
-      <section class="landing-band landing-band-a" id="landingDiscover" aria-labelledby="landingCapsTitle">
-        <h2 class="landing-heading" id="landingCapsTitle" data-i18n="landingCapsTitle">ماذا يستطيع فطين أن يفعل؟</h2>
-        <div class="landing-cards">
-          <article class="landing-card"><h3 data-i18n="landingCap1Title">يفكّر معك</h3><p data-i18n="landingCap1Desc">يشرح، يحلّل، ويحوّل الأسئلة المعقدة إلى إجابات واضحة.</p></article>
-          <article class="landing-card"><h3 data-i18n="landingCap2Title">ينشئ ويبني</h3><p data-i18n="landingCap2Desc">يكتب ويرتّب أفكارك ومشاريعك، ويحلّل الصور والملفات.</p></article>
-          <article class="landing-card"><h3 data-i18n="landingCap3Title">يسمعك</h3><p data-i18n="landingCap3Desc">تكلّم بصوتك، وسيحوّل كلامك إلى نص داخل المحادثة.</p></article>
-          <article class="landing-card"><h3 data-i18n="landingCap4Title">يدير تقدّمك</h3><p data-i18n="landingCap4Desc">مساحات للأفكار والأهداف والمهام — قادمة تدريجياً.</p></article>
-        </div>
-      </section>
 
-      <section class="landing-band landing-band-b" aria-labelledby="landingAgentTitle">
+      <section class="landing-band landing-band-a" id="landingDiscover" aria-labelledby="landingAgentTitle">
         <h2 class="landing-heading" id="landingAgentTitle" data-i18n="landingAgentTitle">ما هو الوكيل الذكي؟</h2>
         <p class="landing-text" data-i18n="landingAgentDesc"></p>
         <ol class="landing-steps">
@@ -118,7 +131,7 @@
         </ol>
       </section>
 
-      <section class="landing-band landing-band-c" id="landingCompare" aria-labelledby="landingCompareTitle">
+      <section class="landing-band landing-band-b" id="landingCompare" aria-labelledby="landingCompareTitle">
         <h2 class="landing-heading" id="landingCompareTitle" data-i18n="landingCompareTitle">الفرق</h2>
         <div class="landing-compare">
           <article><h3>ChatGPT · Claude</h3><p data-i18n="landingDiffOthers"></p></article>
@@ -189,7 +202,7 @@
   <aside class="sidebar" id="sidebar" aria-label="FATEEN">
     <div class="sidebar-head">
       <a class="brand" href="#" id="brandHome" aria-label="FATEEN">
-        <span class="brand-mark" aria-hidden="true">F</span>
+        <img class="brand-mark" src="/icons/icon-192.png" alt="" width="42" height="42">
         <span class="brand-text">
           <strong data-i18n="appName">فطين</strong>
           <small data-i18n="tagline">مساعدك الذكي بالعربية أولاً</small>

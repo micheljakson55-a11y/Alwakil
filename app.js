@@ -23,7 +23,7 @@
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
+   "dataNote","installBtn","installDesc","downloadBtn","downloadPanel","downloadInstallBtn","downloadInstalled","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
 
@@ -228,6 +228,7 @@
     renderMessages();
     renderUsage();
     renderAttachPreview();
+    renderInstall();
     updateSendState();
     syncViewChrome();
   }
@@ -1657,8 +1658,11 @@
       window.navigator.standalone === true;
   }
   function renderInstall() {
+    var standalone = isStandalone();
+    if (els.downloadInstallBtn) els.downloadInstallBtn.hidden = standalone || !deferredInstall;
+    if (els.downloadInstalled) els.downloadInstalled.hidden = !standalone;
     if (!els.installBtn) return;
-    if (isStandalone()) {
+    if (standalone) {
       els.installBtn.hidden = true;
       if (els.installDesc) els.installDesc.textContent = t("installed");
       return;
@@ -1671,6 +1675,40 @@
     if (isIos && els.installDesc) els.installDesc.textContent = t("installIos");
     els.installBtn.hidden = true;
   }
+  function promptInstall() {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    deferredInstall.userChoice.then(function () {
+      deferredInstall = null;
+      renderInstall();
+    });
+  }
+  /* Top download-app menu (landing header): install prompt when the
+     browser offers one, honest manual steps otherwise. */
+  function setDownloadOpen(open) {
+    if (!els.downloadPanel || !els.downloadBtn) return;
+    els.downloadPanel.hidden = !open;
+    els.downloadBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) renderInstall();
+  }
+  if (els.downloadBtn) els.downloadBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    setDownloadOpen(els.downloadPanel.hidden);
+  });
+  document.addEventListener("click", function (e) {
+    if (els.downloadPanel && !els.downloadPanel.hidden &&
+        !els.downloadPanel.contains(e.target)) setDownloadOpen(false);
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && els.downloadPanel && !els.downloadPanel.hidden) {
+      setDownloadOpen(false);
+      if (els.downloadBtn) els.downloadBtn.focus();
+    }
+  });
+  if (els.downloadInstallBtn) els.downloadInstallBtn.addEventListener("click", function () {
+    setDownloadOpen(false);
+    promptInstall();
+  });
   window.addEventListener("beforeinstallprompt", function (e) {
     e.preventDefault();
     deferredInstall = e;
@@ -1680,14 +1718,7 @@
     deferredInstall = null;
     renderInstall();
   });
-  if (els.installBtn) els.installBtn.addEventListener("click", function () {
-    if (!deferredInstall) return;
-    deferredInstall.prompt();
-    deferredInstall.userChoice.then(function () {
-      deferredInstall = null;
-      renderInstall();
-    });
-  });
+  if (els.installBtn) els.installBtn.addEventListener("click", promptInstall);
 
   /* ---------------- service worker + update banner ---------------- */
   function registerServiceWorker() {

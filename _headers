@@ -37,9 +37,9 @@
   Cache-Control: public, max-age=3600
   Content-Type: application/manifest+json
 
-# Icons / social image: long cache (filenames are stable; bump by renaming).
+# Icons / social image: week cache so a rebrand reaches returning visitors.
 /icons/*
-  Cache-Control: public, max-age=31536000, immutable
+  Cache-Control: public, max-age=604800
 /og-image.png
   Cache-Control: public, max-age=604800
 

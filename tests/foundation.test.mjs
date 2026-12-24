@@ -54,7 +54,8 @@ test("_headers: security + cache rules", () => {
     "Service-Worker-Allowed: /",
     "/api/*",
     "Cache-Control: no-store",
-    "immutable",
+    "/icons/*",
+    "max-age=604800",
   ]) assert.ok(h.includes(needle), `missing ${needle}`);
   // CSP must not allow arbitrary script origins
   assert.ok(!/script-src[^;]*https:/.test(h));
@@ -227,7 +228,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v20/);
+  assert.match(read("sw.js"), /alwakil-shell-v21/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -357,7 +358,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
   for (const gone of ["landingFaq","landing-grid"])
     assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
-  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand" role="img" aria-label="FATEEN"><span class="brand-mark" aria-hidden="true">F</span></span>'), "header F only");
+  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png"'), "header logo"); assert.match(css, /\.ftue-brand strong\{font-size:29px/, "فطين big beside logo"); assert.ok(!html.includes('landing-eyebrow-dot'), "no duplicate فطين below header");
   assert.equal((html.match(/character\.png/g) || []).length, 1, "character only in introduction"); assert.ok(!html.includes("empty-character") && !css.includes("empty-character"), "no repeated character"); assert.ok(!html.includes("character.jpg"));
   for (const txt of ["وكيلك الذكي","أهلاً بك.","ماذا ننجز اليوم؟","فكّر، استكشف، خطّط، وأنجز. فطين هنا ليساعدك على تحويل أفكارك إلى واقع.","ابدأ مع فطين","المتابعة كضيف · لا يتطلب إنشاء حساب"])
     assert.ok(html.includes(txt) && i18n.includes(txt), `welcome copy ${txt}`);
@@ -405,7 +406,34 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v20/);
+  assert.match(read("sw.js"), /alwakil-shell-v21/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
+});
+
+test("line-F logo everywhere, capabilities deleted, download menu", () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
+  // capabilities section gone; agent + comparison remain, discover targets agent
+  for (const gone of ["landingCapsTitle","landingCap1Title","landing-cards","landing-card","ماذا يستطيع فطين أن يفعل؟"])
+    assert.ok(!html.includes(gone) && !css.includes(gone) && !i18n.includes(gone), `capabilities remains ${gone}`);
+  assert.ok(html.includes('id="landingDiscover" aria-labelledby="landingAgentTitle"'), "discover -> agent section");
+  assert.ok(html.indexOf('id="landingDiscover"') < html.indexOf('id="landingCompare"'), "agent before comparison");
+  // logo in header + sidebar + download panel, no text F mark
+  assert.equal((html.match(/src="\/icons\/icon-192\.png"/g) || []).length, 3, "logo header/sidebar/download");
+  assert.ok(!html.includes('class="brand-mark" aria-hidden="true">F<'), "old text F mark gone");
+  assert.match(css, /\.brand-mark\{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;/);
+  // download menu top, honest install wiring
+  for (const id of ["downloadBtn","downloadPanel","downloadInstallBtn","downloadInstalled"])
+    assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  assert.ok(html.indexOf('id="downloadBtn"') < html.indexOf('id="landingGuestBtn"'), "download menu at top");
+  assert.match(html, /id="downloadBtn" aria-haspopup="true" aria-expanded="false" aria-controls="downloadPanel"/);
+  assert.match(app, /beforeinstallprompt/); assert.match(app, /function promptInstall/);
+  assert.match(app, /downloadInstallBtn[\s\S]*promptInstall\(\)/);
+  assert.match(app, /setDownloadOpen\(false\)/);
+  for (const txt of ["تنزيل التطبيق","Download app","downloadAndroid","downloadIos","downloadDesktop"])
+    assert.ok(i18n.includes(txt), `download i18n ${txt}`);
+  // icons embedded for build regeneration
+  const gen = read("generate-icons.py");
+  for (const f of ["icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png","icons/apple-touch-icon.png","icons/favicon-32.png","og-image.png"])
+    assert.ok(gen.includes(`'${f}'`), `embedded ${f}`);
 });
