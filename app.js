@@ -1765,12 +1765,36 @@
      introduction first. ?welcome=1 and Settings replay preview it.
      Internal storage keys keep their alwakil_* names to preserve data. */
   function clearAuthFields() {
-    document.querySelectorAll(".ftue-auth-form input").forEach(function (el) { el.value = ""; });
+    document.querySelectorAll(".ftue-auth-form input, .landing-auth-form input").forEach(function (el) { el.value = ""; });
   }
   function showAuthSoon(statusId) {
     clearAuthFields();
     var status = $(statusId);
     if (status) { status.hidden = false; status.textContent = t("ftueAuthStatus"); }
+  }
+  var landingRotateTimer = null, landingRotateIndex = 0;
+  function stopLandingRotator() {
+    if (landingRotateTimer) { clearInterval(landingRotateTimer); landingRotateTimer = null; }
+  }
+  function startLandingRotator() {
+    stopLandingRotator();
+    var el = $("landingRotator");
+    if (!el || !els.ftue || els.ftue.hidden) return;
+    var phrases = ["landingRotate1","landingRotate2","landingRotate3","landingRotate4","landingRotate5"];
+    landingRotateIndex = 0;
+    el.classList.remove("is-fading");
+    el.textContent = t(phrases[0]);
+    var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) return;
+    landingRotateTimer = setInterval(function () {
+      if (document.hidden || !els.ftue || els.ftue.hidden) return;
+      el.classList.add("is-fading");
+      setTimeout(function () {
+        landingRotateIndex = (landingRotateIndex + 1) % phrases.length;
+        el.textContent = t(phrases[landingRotateIndex]);
+        el.classList.remove("is-fading");
+      }, 560);
+    }, 3200);
   }
   function ftueScreen(name) {
     clearAuthFields();
@@ -1799,8 +1823,10 @@
     if (els.ftueLang) els.ftueLang.value = prefs.lang;
     if (els.ftueStyle) els.ftueStyle.value = prefs.memoryStyle || "";
     ftueScreen(screen || "welcome");
+    startLandingRotator();
   }
   function finishFtue() {
+    stopLandingRotator();
     prefs.onboardingDone = true;
     savePrefs();
     if (els.ftue) els.ftue.hidden = true;
@@ -1813,12 +1839,11 @@
   function bindFtue() {
     if (!els.ftue) return;
     var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
-    on("ftueStartBtn", function () { scrollLandingTo("landingStart"); });
+    on("ftueStartBtn", function () { if (els.ftue) els.ftue.scrollTo({ top: 0, behavior: "smooth" }); });
     on("landingGuestBtn", function () { ftueScreen("personal"); });
     on("landingGoogleBtn", function () { showAuthSoon("landingAuthStatus"); });
     on("ftueGoogleBtn", function () { showAuthSoon("ftueAuthStatus"); });
-    on("landingEmailBtn", function () { ftueScreen("auth"); });
-    [["ftueAuthForm", "ftueAuthStatus"]].forEach(function (pair) {
+    [["ftueAuthForm", "ftueAuthStatus"], ["landingAuthForm", "landingAuthStatus"]].forEach(function (pair) {
       var form = $(pair[0]);
       if (form) form.addEventListener("submit", function (e) { e.preventDefault(); showAuthSoon(pair[1]); });
     });
@@ -1836,7 +1861,7 @@
       savePrefs(); renderProfile();
       finishFtue();
     });
-    on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
+    on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); startLandingRotator(); });
     on("ftuePrivacyBtn", function () {
       els.ftueLegalText.hidden = false; els.ftueLegalText.dataset.legalKey = "ftuePrivacyText"; els.ftueLegalText.textContent = t("ftuePrivacyText");
     });
@@ -1857,7 +1882,7 @@
     document.querySelectorAll("[data-ftue-back]").forEach(function (btn) {
       btn.addEventListener("click", function () { ftueScreen(btn.getAttribute("data-ftue-back")); });
     });
-    if (els.ftueLang) els.ftueLang.addEventListener("change", function () { setLang(els.ftueLang.value); });
+    if (els.ftueLang) els.ftueLang.addEventListener("change", function () { setLang(els.ftueLang.value); startLandingRotator(); });
     if (els.logoutGuestBtn) els.logoutGuestBtn.addEventListener("click", function () {
       prefs.onboardingDone = false;
       savePrefs();

@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v15/);
+  assert.match(read("sw.js"), /alwakil-shell-v16/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -345,7 +345,7 @@ test("FATEEN brand + FTUE honest auth", () => {
   assert.ok(!html.includes('data-ftue-screen="discover"'));
   assert.match(html, /data-ftue-screen="auth"/);
   assert.match(html, /data-ftue-screen="personal"/);
-  assert.match(i18n, /ذكاء يفهمك، ويساعدك على إنجاز المزيد/);
+  assert.match(i18n, /يساعدك في إدارة مهماتك/);
   assert.match(i18n, /اسأل فطين/);
   assert.match(app, /onboardingDone/);
   assert.match(app, /alwakil_prefs_v1/);
@@ -355,9 +355,9 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
   for (const id of ["landingDiscover","landingCompare","ftueStartBtn","landingStart","landingPrivacyBtn","landingTermsBtn","replayIntroBtn"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
-  for (const gone of ["landingFeatures","landingHow","landingFaq","landing-compare","landing-grid"])
+  for (const gone of ["landingFaq","landing-grid"])
     assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
-  assert.match(html, /landing-hero-mark/); assert.match(html, /character\.jpg/);
+  assert.match(html, /landing-hero-mark/); assert.match(html, /character\.png/); assert.ok(!html.includes("character.jpg"));
   assert.match(html, /empty-character/);
   assert.ok(!/\.landing-section\{[^}]*border-top/.test(css), "no divider lines");
   assert.match(css, /\.ftue-top\{position:sticky/);
@@ -370,7 +370,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
   assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
-  assert.match(app, /ftueStartBtn[\s\S]*scrollLandingTo\("landingStart"\)/);
+  assert.match(app, /ftueStartBtn[\s\S]*scrollTo\(\{ top: 0/);
   const themeInit = read("theme-init.js");
   assert.match(themeInit, /ftue-pending/);
   assert.match(css, /html\.ftue-pending #ftue\{display:block!important\}/);
@@ -381,21 +381,21 @@ test("layered greys, compact honest sign-in, simple difference", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
   assert.match(css, /--bg:#000000; --bg-soft:#111111; --surface:#111111; --surface-2:#1a1a1a;\s+--surface-3:#242424; --border:#2a2a2a/);
   assert.match(css, /--user-bubble:#242424/);
-  assert.match(css, /\.landing-signin\{/);
-  assert.ok(html.indexOf('id="landingGuestBtn"') > html.indexOf('id="landingCompare"'));
+  assert.match(css, /\.landing-signin-card\{/); assert.match(css, /\.landing-band-a\{/); assert.match(css, /\.landing-rotator\.is-fading/);
+  assert.ok(html.indexOf('id="landingGuestBtn"') < html.indexOf('id="landingDiscover"'), "sign-in in first screen");
   assert.ok(html.indexOf('id="landingCompare"') > html.indexOf('id="landingDiscover"'));
-  for (const id of ["landingGuestBtn","landingGoogleBtn","landingEmailBtn","landingAuthStatus","ftueGoogleBtn","ftueEmailInput","ftuePassword","ftueAuthStatus"])
+  for (const id of ["landingGuestBtn","landingGoogleBtn","landingAuthForm","landingEmailInput","landingPassword","landingAuthStatus","landingRotator","ftueGoogleBtn","ftueEmailInput","ftuePassword","ftueAuthStatus"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
-  assert.equal((html.match(/type="password"/g) || []).length, 1);
-  assert.equal((html.match(/type="email"/g) || []).length, 1);
-  assert.ok(!/<input id="ftue(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name");
+  assert.equal((html.match(/type="password"/g) || []).length, 2);
+  assert.equal((html.match(/type="email"/g) || []).length, 2);
+  assert.ok(!/<input id="(ftue|landing)(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name"); assert.match(app,/landingRotate5/); assert.match(app,/prefers-reduced-motion/); assert.ok(!i18n.includes("بالعربية أولاً؛ اليوم")); assert.ok(!i18n.includes("is Arabic-first; today"));
   assert.match(app, /function clearAuthFields/);
   assert.match(app, /e\.preventDefault\(\); showAuthSoon/);
   assert.match(i18n, /الفرق ببساطة/);
   assert.match(i18n, /The difference, simply/);
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
-  assert.ok(existsSync(join(ROOT, "character.jpg")));
-  assert.ok(read("generate-icons.py").includes("'character.jpg'"));
-  assert.match(read("sw.js"), /alwakil-shell-v15/);
-  assert.match(read("sw.js"), /character\.jpg/);
+  assert.ok(existsSync(join(ROOT, "character.png")));
+  assert.ok(read("generate-icons.py").includes("'character.png'"));
+  assert.match(read("sw.js"), /alwakil-shell-v16/);
+  assert.match(read("sw.js"), /character\.png/);
 });

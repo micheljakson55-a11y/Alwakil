@@ -68,38 +68,64 @@
       <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
     </header>
     <section class="ftue-screen ftue-landing" data-ftue-screen="welcome">
-      <div class="landing-hero">
-        <div class="landing-hero-mark" aria-hidden="true"><span>F</span></div>
-        <h1 class="landing-title" data-i18n="landingWelcomeTitle">أهلاً بك في فطين</h1>
-        <img class="landing-character" src="/character.jpg" alt="" width="640" height="640" loading="eager" decoding="async">
-        <p class="landing-desc" data-i18n="landingWelcomeDesc">ذكاء يفهمك، ويساعدك على إنجاز المزيد.</p>
-        <div class="landing-actions">
-          <button type="button" class="btn btn-primary landing-cta" id="ftueStartBtn" data-i18n="ftueStart">ابدأ الآن</button>
-          <button type="button" class="btn btn-ghost landing-cta" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين</button>
+      <div class="landing-hero" id="landingStart">
+        <div class="landing-hero-copy">
+          <div class="landing-hero-mark" aria-hidden="true"><span>F</span></div>
+          <img class="landing-character" src="/character.png" alt="" width="311" height="320" loading="eager" decoding="async">
+          <h1 class="landing-title"><span data-i18n="landingTitleLead">فطين</span> <span class="landing-rotator" id="landingRotator" aria-hidden="true">يساعدك في إدارة مهماتك</span><span class="visually-hidden" data-i18n="landingRotate1">يساعدك في إدارة مهماتك</span></h1>
+          <p class="landing-desc" data-i18n="landingWelcomeDesc">وكيل ذكي يفهم هدفك، يرتّب الخطوات، ويتابع معك حتى تنجز.</p>
+          <button type="button" class="ftue-link landing-discover" id="ftueDiscoverBtn" data-i18n="ftueDiscover">اكتشف فطين ↓</button>
+          <button type="button" class="ftue-link landing-return" id="ftueReturnBtn" hidden data-i18n="landingReturn">العودة إلى مساحة العمل</button>
         </div>
-        <button type="button" class="ftue-link landing-return" id="ftueReturnBtn" hidden data-i18n="landingReturn">العودة إلى مساحة العمل</button>
+        <div class="landing-signin-card" aria-labelledby="landingAuthTitle">
+          <h2 id="landingAuthTitle" data-i18n="landingAuthTitle">ابدأ مع فطين</h2>
+          <button type="button" class="landing-google-btn" id="landingGoogleBtn"><span class="google-g" aria-hidden="true">G</span><span data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</span></button>
+          <div class="landing-divider" aria-hidden="true"><span data-i18n="landingOr">أو</span></div>
+          <p class="ftue-note landing-auth-warning" data-i18n="ftueAuthPreviewNote"></p>
+          <form class="ftue-auth-form landing-auth-form" id="landingAuthForm" novalidate autocomplete="off">
+            <div class="field"><label for="landingEmailInput" data-i18n="ftueEmailLabel">البريد الإلكتروني</label>
+            <input id="landingEmailInput" class="input" type="email" dir="ltr" autocomplete="off" inputmode="email" spellcheck="false" data-i18n-placeholder="ftueEmailPlaceholder" placeholder="name@example.com"></div>
+            <div class="field"><label for="landingPassword" data-i18n="ftuePasswordLabel">كلمة المرور</label>
+            <input id="landingPassword" class="input" type="password" dir="ltr" autocomplete="off" data-i18n-placeholder="ftuePasswordPlaceholder" placeholder="كلمة المرور"></div>
+            <button type="submit" class="btn btn-primary ftue-cta" data-i18n="ftueEmailSubmit">تسجيل الدخول بالبريد — قريباً</button>
+          </form>
+          <button type="button" class="btn btn-ghost ftue-cta landing-guest-btn" id="landingGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
+          <p class="ftue-auth-status" id="landingAuthStatus" role="status" aria-live="polite" hidden></p>
+        </div>
       </div>
 
-      <section class="landing-section" id="landingDiscover" aria-labelledby="landingAgentTitle">
-        <h2 class="landing-heading" id="landingAgentTitle" data-i18n="landingAgentTitle">ما الوكيل الذكي؟</h2>
-        <p class="landing-text" data-i18n="landingAgentDesc"></p>
-      </section>
-
-      <section class="landing-section" id="landingCompare" aria-labelledby="landingCompareTitle">
-        <h2 class="landing-heading" id="landingCompareTitle" data-i18n="landingCompareTitle">الفرق ببساطة</h2>
-        <p class="landing-text"><strong>ChatGPT · Claude</strong><span data-i18n="landingDiffOthers"></span></p>
-        <p class="landing-text"><strong data-i18n="appName">فطين</strong><span data-i18n="landingDiffFateen"></span></p>
-      </section>
-
-        <section class="landing-section landing-start" id="landingStart" aria-labelledby="landingAuthTitle">
-        <h2 class="landing-heading" id="landingAuthTitle" data-i18n="landingAuthTitle">ابدأ مع فطين</h2>
-        <p class="landing-text" data-i18n="landingAuthDesc"></p>
-        <div class="landing-signin">
-          <button type="button" class="landing-signin-btn" id="landingGuestBtn" data-i18n="ftueGuest">المتابعة كضيف</button>
-          <button type="button" class="landing-signin-btn" id="landingGoogleBtn" data-i18n="ftueGoogle">المتابعة عبر Google — قريباً</button>
-          <button type="button" class="landing-signin-btn" id="landingEmailBtn" data-i18n="ftueEmail">المتابعة بالبريد الإلكتروني — قريباً</button>
+      <section class="landing-band landing-band-a" id="landingDiscover" aria-labelledby="landingCapsTitle">
+        <h2 class="landing-heading" id="landingCapsTitle" data-i18n="landingCapsTitle">ماذا يستطيع فطين أن يفعل؟</h2>
+        <div class="landing-cards">
+          <article class="landing-card"><h3 data-i18n="landingCap1Title">يفكّر معك</h3><p data-i18n="landingCap1Desc">يشرح، يحلّل، ويحوّل الأسئلة المعقدة إلى إجابات واضحة.</p></article>
+          <article class="landing-card"><h3 data-i18n="landingCap2Title">ينشئ ويبني</h3><p data-i18n="landingCap2Desc">يكتب ويرتّب أفكارك ومشاريعك، ويحلّل الصور والملفات.</p></article>
+          <article class="landing-card"><h3 data-i18n="landingCap3Title">يسمعك</h3><p data-i18n="landingCap3Desc">تكلّم بصوتك، وسيحوّل كلامك إلى نص داخل المحادثة.</p></article>
+          <article class="landing-card"><h3 data-i18n="landingCap4Title">يدير تقدّمك</h3><p data-i18n="landingCap4Desc">مساحات للأفكار والأهداف والمهام — قادمة تدريجياً.</p></article>
         </div>
-        <p class="ftue-auth-status" id="landingAuthStatus" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <section class="landing-band landing-band-b" aria-labelledby="landingAgentTitle">
+        <h2 class="landing-heading" id="landingAgentTitle" data-i18n="landingAgentTitle">ما هو الوكيل الذكي؟</h2>
+        <p class="landing-text" data-i18n="landingAgentDesc"></p>
+        <ol class="landing-steps">
+          <li><strong data-i18n="landingStep1Title">اطلب</strong><span data-i18n="landingStep1Desc">صِف هدفك بكلماتك.</span></li>
+          <li><strong data-i18n="landingStep2Title">فطين يعمل</strong><span data-i18n="landingStep2Desc">يقسّم الهدف إلى خطوات وينفّذ ما يستطيع.</span></li>
+          <li><strong data-i18n="landingStep3Title">راجع ووافق</strong><span data-i18n="landingStep3Desc">القرارات المهمة تبقى بيدك دائماً.</span></li>
+        </ol>
+      </section>
+
+      <section class="landing-band landing-band-c" id="landingCompare" aria-labelledby="landingCompareTitle">
+        <h2 class="landing-heading" id="landingCompareTitle" data-i18n="landingCompareTitle">الفرق ببساطة</h2>
+        <div class="landing-compare">
+          <article><h3>ChatGPT · Claude</h3><p data-i18n="landingDiffOthers"></p></article>
+          <article class="landing-compare-fateen"><h3 data-i18n="appName">فطين</h3><p data-i18n="landingDiffFateen"></p></article>
+        </div>
+      </section>
+
+      <section class="landing-final">
+        <img class="landing-final-character" src="/character.png" alt="" width="311" height="320" loading="lazy" decoding="async">
+        <h2 class="landing-heading" data-i18n="landingFinalTitle">هدفك القادم يبدأ بخطوة</h2>
+        <button type="button" class="btn btn-primary landing-cta" id="ftueStartBtn" data-i18n="ftueStart">ابدأ الآن</button>
       </section>
 
       <footer class="landing-footer">
@@ -231,7 +257,7 @@
     <section class="chat-scroll" id="chatScroll" data-view-panel="chat">
       <div class="chat-inner">
         <div class="empty-state" id="emptyState">
-          <img class="empty-character" src="/character.jpg" alt="" width="640" height="640" loading="lazy" decoding="async">
+          <img class="empty-character" src="/character.png" alt="" width="311" height="320" loading="lazy" decoding="async">
           <h2 data-i18n="emptyTitle">كيف أقدر أساعدك اليوم؟</h2>
           <p data-i18n="emptyDesc">اسأل، اكتب، برمج، أو أرفق صورة أو ملفاً لتحليله.</p>
           <div class="suggestions" id="suggestions"></div>
