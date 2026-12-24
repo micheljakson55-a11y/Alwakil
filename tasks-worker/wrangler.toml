@@ -1,0 +1,46 @@
+name = "fateen-tasks"
+main = "src/index.js"
+workers_dev = true
+compatibility_date = "2025-09-17"
+
+# Background task runner: one cron tick per minute. Each tick claims at
+# most MAX_TASKS_PER_TICK tasks (default 1) and executes ONE plan step
+# per claimed task via POST https://alwakil.pages.dev/api/chat.
+[triggers]
+crons = ["*/1 * * * *"]
+
+# Same KV namespace the Pages backend binds as FATEEN_KV — task records
+# live at task:{user}:{id}, per-user id lists at tasks:index:{user}.
+# Create once (or reuse the backend's namespace) and paste its id:
+#   npx wrangler kv namespace create FATEEN_KV
+# There is intentionally no tasks:all global index: the worker scans
+# with list({prefix = "task:"}), so nothing maintains a racy shared list.
+[[kv_namespaces]]
+binding = "FATEEN_KV"
+id = "8c669b1500c54d5d9ea8e376ec450855"
+preview_id = "8c669b1500c54d5d9ea8e376ec450855"
+
+[vars]
+CHAT_API_URL = "https://alwakil.pages.dev/api/chat"
+# One step total per tick by default; raise only with provider quota in mind.
+MAX_TASKS_PER_TICK = "1"
+MAX_SCAN_KEYS = "1000"
+LEASE_MS = "180000"
+FETCH_TIMEOUT_MS = "110000"
+# Per-step attempt cap; the code clamps this to at most 3.
+MAX_ATTEMPTS = "3"
+RETRY_BASE_MS = "60000"
+
+# Optional shared secret, sent as Authorization: Bearer when set, so the
+# chat backend can tell worker calls from anonymous background:true posts:
+#   npx wrangler secret put FATEEN_BACKGROUND_TOKEN
+# FATEEN_BACKGROUND_TOKEN=<set as secret, never in this file>
+
+[[queues.producers]]
+queue = "fateen-tasks-q"
+binding = "TASK_QUEUE"
+
+[[queues.consumers]]
+queue = "fateen-tasks-q"
+max_batch_size = 1
+max_retries = 3

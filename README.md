@@ -94,7 +94,7 @@ functions/api/chat.js          Cloudflare Pages Function
    │  - streams SSE:  data: {"text":"..."}  …  data: [DONE]
    ▼
 functions/_agent/              Orchestrator: Gemini function-calling
-   │                           loop (≤8 steps, ≤16 tool calls, timeout,
+   │                           loop (≤6 steps, ≤12 tool calls, timeout,
    │                           cancellation), task events, verification
 functions/_tools/              Tool registry + approval gate + SSRF
    │                           guard: web_search / fetch_page /
@@ -281,37 +281,13 @@ see Deployment needs.)
 ### Live in V1
 
 - **Orchestrator** (`functions/_agent/orchestrator.js`): Gemini
-  function-calling loop, ≤8 model steps, ≤16 tool calls, 90s overall
+  function-calling loop, ≤6 model steps, ≤12 tool calls, 90s overall
   timeout (`ALWAKIL_AGENT_TIMEOUT_MS`), client-disconnect cancellation,
   one retry for retryable tool failures, tool errors reported back to
-  the model (with a short recovery hint) instead of killing the task,
-  one forced final answer (tools off) when the step budget runs out,
-  and deterministic final verification (non-empty answer, budgets,
-  artifact shape) emitted as a step. Verification is structural, not
-  semantic fact-checking.
-- **Agent brain V2** (`functions/_agent/prompt.js`, `context.js`):
-  - *Reasoning guide* appended to the system prompt in agent mode only:
-    Arabic-first answers, decide tools vs. direct answer, plan before
-    multi-step work, batch independent calls, concise answers that
-    cite the URLs actually used ("المصادر"), live step/tool budgets.
-  - *Loop guard*: an identical call (same tool + args) with no state
-    change in between is not re-executed — read tools get their earlier
-    result back, side-effect/stateful tools get `duplicate_call`, a
-    repeat of a failed call gets `repeated_failure`. Two consecutive
-    rounds with nothing new end the loop early with a tools-off final
-    answer (`task.stopReason = "stalled"`). Browser tools are exempt.
-    A budget note rides the last tool round.
-  - *Context management*: histories over ~48k chars keep the newest
-    turns whole and condense older ones into a short digest; once the
-    running contents pass ~120k chars, older tool results are compacted
-    (newest results always sent whole). Deterministic, no extra calls.
-  - *Provider fallback mid-run*: a transient Gemini failure after tools
-    ran (5xx / unreachable / bad response) is retried once; if Gemini
-    still fails retryably, the router's text-only providers (Groq →
-    OpenRouter, when configured) finish the answer from a digest of the
-    tool results. Tools are never re-run, so no side effect repeats;
-    content-blocked never falls back; with attachments there is no
-    fallback (Gemini-only, as before). Recorded as `task.fallback`.
+  the model instead of killing the task, one forced final answer
+  (tools off) when the step budget runs out, and deterministic final
+  verification (non-empty answer, budgets, artifact shape) emitted as
+  a step. Verification is structural, not semantic fact-checking.
 - **Tools** (`functions/_tools/`): schema-validated arguments,
   approval gate (only `read` / `artifact` levels auto-allowed), and an
   honest capability note in the system prompt built from the real
@@ -703,3 +679,17 @@ need auth + D1.
 ## Companion name + agent foundation
 
 Only فطين is the brand/agent. A new user is asked inside the one main chat what to call them, then chooses a companion name from `COMPANION_NAME_OPTIONS` in `app.js` (placeholder مارس/لاري/جالي — owner replaces there only). Stored locally, changeable in Settings, returning users skip. The real-agent tools foundation has since landed as Agent Architecture V1 (above): `web_search` / `fetch_page` / `create_file` are wired server-side, while browser/code/execute/order remain honestly disabled until their phases land.
+
+## V4 — Persistent memory & background tasks
+
+- Storage: Cloudflare KV namespace `fateen-data` bound to Pages as `FATEEN_KV`
+  (D1 provisioning was blocked by the API token scope, 401; KV is durable
+  and survives reloads/restarts). Memories/tasks/checkpoints/artifacts in
+  `functions/_db.js`; APIs `/api/memories`, `/api/tasks`.
+- Background: Worker `fateen-tasks` (cron `*/1` + Queue `fateen-tasks-q`
+  consumer/producer) executes one plan step per tick via `/api/chat`,
+  checkpoints to KV, retries max 3 with backoff, lease + idempotency keys,
+  cancel/pause/approval states. Queue path verified live; cron schedule
+  registered (propagation not yet observed).
+- Task center + memory sync in the existing UI; guestId is an
+  unauthenticated device capability until real accounts land.
