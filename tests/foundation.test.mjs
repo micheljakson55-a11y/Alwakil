@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v17/);
+  assert.match(read("sw.js"), /alwakil-shell-v18/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -375,6 +375,10 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   assert.match(themeInit, /ftue-pending/);
   assert.match(css, /html\.ftue-pending #ftue\{display:block!important\}/);
   assert.match(app, /ftueDiscoverBtn[\s\S]*scrollLandingTo\("landingDiscover"\)/);
+  assert.ok(html.indexOf('id="landingGuestBtn"') < html.indexOf('id="ftueDiscoverBtn"') && html.indexOf('id="ftueDiscoverBtn"') < html.indexOf('id="landingDiscover"'), "discover below sign-in");
+  assert.match(css, /\.landing-rotator\{transition:opacity \.5s/); assert.match(app, /\}, 2800\);/); assert.match(app, /\}, 500\);/);
+  assert.ok(!/@keyframes character-sway\{[^}]*translateY/.test(css), "grounded sway, no floating");
+  assert.match(i18n, /سكرتيرك الذكي/); assert.match(i18n, /smart secretary/);
 });
 
 test("layered greys, compact honest sign-in, simple difference", () => {
@@ -396,7 +400,7 @@ test("layered greys, compact honest sign-in, simple difference", () => {
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v17/);
+  assert.match(read("sw.js"), /alwakil-shell-v18/);
   assert.match(read("sw.js"), /character\.png/);
-  assert.match(css, /@keyframes character-life/); assert.match(css, /landing-title-lead\{display:block\}/); assert.match(css, /\.landing-rotator\{display:block;min-height:2\.7em\}/);
+  assert.match(css, /@keyframes character-sway/); assert.match(css, /landing-title-lead\{display:block\}/); assert.match(css, /\.landing-rotator\{display:block;min-height:2\.7em\}/);
 });

@@ -1515,7 +1515,7 @@
     if (!els.dataNote) return;
     els.dataNote.textContent = msg;
     clearTimeout(dataNote._t);
-    dataNote._t = setTimeout(function () { els.dataNote.textContent = ""; }, 4000);
+    dataNote._t = setTimeout(function () { els.dataNote.textContent = ""; }, 2800);
   }
   function exportData() {
     if (!chats.length) { dataNote(t("noChatsToExport")); return; }
@@ -1793,8 +1793,8 @@
         landingRotateIndex = (landingRotateIndex + 1) % phrases.length;
         el.textContent = t(phrases[landingRotateIndex]);
         el.classList.remove("is-fading");
-      }, 920);
-    }, 4000);
+      }, 500);
+    }, 2800);
   }
   function ftueScreen(name) {
     clearAuthFields();
