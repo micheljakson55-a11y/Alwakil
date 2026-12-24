@@ -983,3 +983,67 @@ body.ftue-open .skip-link{display:none}
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
     transition-duration:.01ms!important;scroll-behavior:auto!important}
 }
+
+/* ---------- Quiet task progress + Ideas / Goals ---------- */
+.task-progress-line{width:min(94%,580px);margin:2px 0 10px;margin-inline-start:auto;animation:rise .3s var(--ease) both}
+.task-progress-line[hidden]{display:none}
+.task-progress-row{display:flex;align-items:center;gap:10px;min-height:34px;color:var(--muted);font-size:14.5px}
+.task-progress-mark{width:8px;height:8px;flex:none;border-radius:50%;background:var(--faint)}
+.task-progress-mark.is-live{background:var(--earth);animation:thinking-pulse 1.4s ease-in-out infinite}
+.is-state-approval .task-progress-mark,.is-state-partial .task-progress-mark{background:var(--earth)}
+.is-error .task-progress-mark{background:var(--danger)}
+.task-progress-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.task-progress-track{height:2px;margin:4px 0 2px 18px;background:var(--border);border-radius:99px;overflow:hidden}
+[dir="rtl"] .task-progress-track{margin:4px 18px 2px 0}
+.task-progress-track i{display:block;height:100%;background:var(--earth);border-radius:99px;transition:width .5s var(--ease)}
+.task-progress-line .artifact-list{width:100%;margin:8px 0 0}
+.msg .server-task.is-inline{width:min(94%,580px);margin-inline-start:auto}
+.server-task-actions{margin-top:6px}
+.product-view{background:var(--bg)}
+.product-inner{max-width:880px;margin:0 auto;padding:42px 28px 90px;animation:rise .4s var(--ease) both}
+.product-head{max-width:620px;margin-bottom:34px}
+.product-head h2{font-family:var(--font-display);font-size:clamp(30px,4vw,44px);font-weight:500;line-height:1.35;margin:0 0 10px;outline:none}
+html[lang="en"] .product-head h2{font-family:var(--font);letter-spacing:-.03em}
+.product-head p{color:var(--muted);font-size:16px;line-height:1.8;margin:0}
+.product-section{margin-top:38px}
+.product-section>h3{font-size:14px;font-weight:650;color:var(--faint);margin:0 0 14px}
+.idea-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.idea-card{display:flex;flex-direction:column;gap:7px;min-height:132px;padding:22px;text-align:start;border:1px solid var(--border);border-radius:24px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer;transition:border-color .18s ease,background .18s ease,transform .12s ease}
+.idea-card:hover{border-color:var(--border-strong);background:var(--surface-2)}
+.idea-card:active{transform:scale(.99)}
+.idea-card strong{font-size:18px;font-weight:600}
+.idea-card span{color:var(--muted);font-size:14.5px;line-height:1.7}
+.connector-list{border-top:1px solid var(--border)}
+.connector-row{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:19px 2px;border-bottom:1px solid var(--border)}
+.connector-row div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.connector-row strong{font-size:16px}.connector-row span{color:var(--muted);font-size:14px;line-height:1.65}
+.connector-state{flex:none;color:var(--faint)!important;font-size:12.5px!important;border:1px solid var(--border);border-radius:999px;padding:5px 10px}
+.product-note,.product-empty{color:var(--muted);font-size:14px;line-height:1.75;margin:14px 2px}
+.product-add{display:flex;gap:10px;margin:8px 0 16px}
+.product-add .input{flex:1;min-width:0;min-height:52px;border-radius:16px}
+.product-add .btn{flex:none;min-height:52px;border-radius:16px;padding-inline:20px}
+.saved-row{display:flex;align-items:center;gap:10px;padding:14px 2px;border-bottom:1px solid var(--border)}
+.saved-row>span{flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.65}
+.saved-delete{width:44px;height:44px;flex:none;color:var(--faint);font-size:22px}
+.goal-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:30px}
+.goal-stat{padding:20px;border:1px solid var(--border);border-radius:22px;background:var(--surface);display:flex;flex-direction:column;gap:5px}
+.goal-stat strong{font-size:30px;font-weight:550;line-height:1}
+.goal-stat span{color:var(--muted);font-size:13px}
+.goal-check{width:28px;height:28px;flex:none;border-radius:50%;border:1.5px solid var(--border-strong);background:none;color:var(--bg);cursor:pointer;font-size:15px}
+.goal-row.is-done .goal-check{background:var(--text);border-color:var(--text)}
+.goal-row.is-done>span{color:var(--muted);text-decoration:line-through}
+.mission-row{display:flex;align-items:center;gap:13px;width:100%;min-height:62px;padding:10px 2px;border:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:inherit;text-align:start;cursor:pointer}
+.mission-row:hover{background:var(--surface)}
+.mission-dot{width:9px;height:9px;flex:none;border-radius:50%;background:var(--faint)}
+.mission-dot.is-running,.mission-dot.is-pending,.mission-dot.is-planning,.mission-dot.is-waiting{background:var(--earth)}
+.mission-dot.is-completed{background:var(--text)}.mission-dot.is-error{background:var(--danger)}
+.mission-meta{display:flex;flex-direction:column;gap:3px;min-width:0}
+.mission-meta strong{font-size:15px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mission-meta small{color:var(--faint);font-size:12.5px}
+@media(max-width:700px){.product-inner{padding:28px 18px 100px}.idea-grid{grid-template-columns:1fr}.idea-card{min-height:108px}.goal-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.product-add{flex-direction:column}.product-add .btn{width:100%}.saved-row{align-items:flex-start;flex-wrap:wrap}.saved-row>span{flex-basis:calc(100% - 90px)}}
+@media(prefers-reduced-motion:reduce){.task-progress-mark.is-live{animation:none}.product-inner,.task-progress-line{animation:none}}
+.task-progress-line,.msg .server-task.is-inline{width:100%;margin-inline-start:0}
+@media(min-width:900px){.bottom-nav{display:none}}
+@media(max-width:700px){.product-add{flex-direction:row}.product-add .btn{width:auto;padding-inline:16px}}
+[dir="rtl"] .task-progress-row{flex-direction:row-reverse;justify-content:flex-start;text-align:left}
+[dir="rtl"] .task-progress-text{flex:0 1 auto}
