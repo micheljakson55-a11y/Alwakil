@@ -133,9 +133,9 @@
 
       <footer class="landing-footer">
         <div class="ftue-legal">
-          <button type="button" class="ftue-link" id="landingPrivacyBtn" data-i18n="ftuePrivacy">الخصوصية</button>
+          <a class="ftue-link" id="landingPrivacyBtn" href="/privacy.html" data-i18n="ftuePrivacy">الخصوصية</a>
           <span aria-hidden="true">·</span>
-          <button type="button" class="ftue-link" id="landingTermsBtn" data-i18n="ftueTerms">الشروط</button>
+          <a class="ftue-link" id="landingTermsBtn" href="/terms.html" data-i18n="ftueTerms">الشروط</a>
         </div>
         <p class="ftue-note" id="landingLegalText" hidden></p>
       </footer>
@@ -156,9 +156,9 @@
       <p class="ftue-auth-status" id="ftueAuthStatus" role="status" aria-live="polite" hidden></p>
       <p class="ftue-note" data-i18n="ftueAuthSoon"></p>
       <div class="ftue-legal">
-        <button type="button" class="ftue-link" id="ftuePrivacyBtn" data-i18n="ftuePrivacy">الخصوصية</button>
+        <a class="ftue-link" id="ftuePrivacyBtn" href="/privacy.html" data-i18n="ftuePrivacy">الخصوصية</a>
         <span aria-hidden="true">·</span>
-        <button type="button" class="ftue-link" id="ftueTermsBtn" data-i18n="ftueTerms">الشروط</button>
+        <a class="ftue-link" id="ftueTermsBtn" href="/terms.html" data-i18n="ftueTerms">الشروط</a>
       </div>
       <p class="ftue-note" id="ftueLegalText" hidden></p>
       <button type="button" class="btn btn-ghost ftue-cta" data-ftue-back="welcome" data-i18n="ftueBack">رجوع</button>
@@ -210,12 +210,12 @@
         <button type="button" class="nav-item" data-view-target="ideas" aria-controls="ideasView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg>
           <span data-i18n="navIdeas">الأفكار</span>
-          <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
         <button type="button" class="nav-item" data-view-target="goals" aria-controls="goalsView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
           <span data-i18n="navGoals">الأهداف</span>
-          <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
       </nav>
 
@@ -228,7 +228,7 @@
         <button type="button" class="nav-item" disabled aria-disabled="true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg>
           <span data-i18n="connectors">التطبيقات المتصلة</span>
-          <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
         <button type="button" class="nav-item" data-open-panel="subscriptionPanel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-1.6 10H4.6L3 8z"/></svg>
@@ -300,7 +300,7 @@
     <section class="view-scroll placeholder-view" id="ideasView" data-view-panel="ideas" aria-labelledby="ideasTitle" hidden>
       <div class="placeholder-inner">
         <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></div>
-        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+        <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         <h2 id="ideasTitle" tabindex="-1" data-i18n="ideasSoonTitle">الأفكار قادمة قريباً</h2>
         <p data-i18n="ideasSoonDesc">مساحة لحفظ أفكارك وتطويرها مع فطين — ستظهر هنا عندما تُطلق.</p>
       </div>
@@ -308,7 +308,7 @@
     <section class="view-scroll placeholder-view" id="goalsView" data-view-panel="goals" aria-labelledby="goalsTitle" hidden>
       <div class="placeholder-inner">
         <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></div>
-        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+        <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         <h2 id="goalsTitle" tabindex="-1" data-i18n="goalsSoonTitle">الأهداف قادمة قريباً</h2>
         <p data-i18n="goalsSoonDesc">حدّد أهدافك وتابع تقدّمك. قريباً.</p>
       </div>
@@ -471,6 +471,27 @@
       <button type="button" class="btn btn-ghost btn-danger-text" id="clearAllBtn" data-i18n="clearAllData">مسح كل بيانات الجهاز</button>
     </div>
     <p class="saved-note" id="dataNote" role="status" aria-live="polite"></p>
+
+    <h3 class="panel-sub" data-i18n="serverDataTitle">بيانات الخادم والملاحظات</h3>
+    <p class="panel-desc" data-i18n="serverDataDesc">احذف سجلات الخادم المرتبطة بمعرّف ضيفك (المهام والذكريات والملاحظات). ما هو على هذا الجهاز فقط يبقى حتى تمسحه أعلاه.</p>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost btn-danger-text" id="deleteServerBtn" data-i18n="deleteServerData">حذف بيانات الخادم</button>
+    </div>
+    <p class="saved-note" id="serverDataNote" role="status" aria-live="polite"></p>
+    <div class="field">
+      <label for="feedbackInput" data-i18n="feedbackTitle">أرسل ملاحظة</label>
+      <textarea id="feedbackInput" class="input" rows="3" maxlength="2000" dir="auto"
+        data-i18n-placeholder="feedbackPlaceholder" placeholder="ملاحظتك عن فطين… لا ترسل كلمات مرور أو أسراراً"></textarea>
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-ghost" id="feedbackBtn" data-i18n="feedbackSend">إرسال الملاحظة</button>
+    </div>
+    <p class="saved-note" id="feedbackNote" role="status" aria-live="polite"></p>
+    <p class="panel-desc">
+      <a href="/privacy.html" data-i18n="ftuePrivacy">الخصوصية</a>
+      <span aria-hidden="true">·</span>
+      <a href="/terms.html" data-i18n="ftueTerms">الشروط</a>
+    </p>
 
     <h3 class="panel-sub" data-i18n="replayIntro">الصفحة التعريفية</h3>
     <p class="panel-desc" data-i18n="replayIntroDesc">اعرض صفحة فطين التعريفية من جديد دون حذف محادثاتك أو تفضيلاتك.</p>

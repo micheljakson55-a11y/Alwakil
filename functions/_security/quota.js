@@ -12,8 +12,12 @@
 // KV is eventually consistent and has no atomic increment, so counts
 // are best-effort (a burst across regions can overshoot slightly);
 // pair it with the Cloudflare WAF rate-limit rule for hard limits.
-// Without the binding (or if KV errors) this is a no-op and only the
-// in-memory per-minute limit in chat.js applies, exactly as before.
+// Without the binding (local development / quota deliberately not
+// configured) this is a no-op and only the in-memory per-minute limit
+// in chat.js applies. But when a KV binding IS configured and errors,
+// the check fails CLOSED: a bound-but-broken quota store must not
+// silently become unlimited free model usage. Callers already refuse
+// on allowed:false and honour retryAfterSeconds.
 
 import { envInt } from "./flags.js";
 
@@ -53,10 +57,23 @@ export async function checkDailyQuota(env, { ip, sid }, now = Date.now()) {
   const buckets = [];
   if (sid) buckets.push({ scope: "session", key: `q:${day}:s:${sid}`, limit: limits.session });
   if (ip && ip !== "unknown") buckets.push({ scope: "ip", key: `q:${day}:ip:${ip}`, limit: limits.ip });
-  if (buckets.length === 0) return { enforced: true, allowed: true };
+  if (buckets.length === 0) {
+    // No identity to charge (local/dev, unknown IP, no session):
+    // daily quota cannot apply; per-minute limit still does. In
+    // production REQUIRE_SESSION + Cloudflare IP provide identity.
+    // KV errors below still fail closed.
+    return { enforced: false, allowed: true, degraded: true, code: "quota_identity_missing" };
+  }
   try {
     const counts = await Promise.all(
-      buckets.map(async (b) => Number.parseInt((await store.get(b.key)) || "0", 10) || 0)
+      buckets.map(async (b) => {
+        const raw = await store.get(b.key);
+        if (raw == null || raw === "") return 0;
+        const n = Number(raw);
+        // A corrupt counter is a store failure, not a free reset.
+        if (!Number.isInteger(n) || n < 0) throw new Error("quota counter corrupt");
+        return n;
+      })
     );
     for (let i = 0; i < buckets.length; i++) {
       if (counts[i] >= buckets[i].limit) {
@@ -76,8 +93,15 @@ export async function checkDailyQuota(env, { ip, sid }, now = Date.now()) {
     );
     return { enforced: true, allowed: true };
   } catch {
-    // KV outage or free-tier write cap: fail open (the in-memory limit
-    // and the WAF rule still apply) rather than take chat down.
-    return { enforced: false, allowed: true, degraded: true };
+    // KV outage, free-tier write cap or corrupt counter: fail closed.
+    // The short retry-after keeps this a transient refusal, not a
+    // daily-limit verdict; `code` lets callers/logs tell them apart.
+    // (A partially-written bucket may have counted this request; that
+    // is the safe direction and is bounded by the daily limit.)
+    return {
+      enforced: true, allowed: false, degraded: true,
+      code: "quota_unavailable", scope: "unavailable",
+      retryAfterSeconds: 60,
+    };
   }
 }
