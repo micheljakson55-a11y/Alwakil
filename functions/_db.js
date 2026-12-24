@@ -18,6 +18,8 @@
 //   ckpt-index:{user}:{taskId}      JSON array of checkpoint ids, newest first
 //   artifact:{user}:{id}            artifact *metadata* only (JSON)
 //   artifact-index:{user}           JSON array of artifact ids, newest first
+//   project:{user}:{id}             sealed code-project record (+ backup/lease/
+//                                   task-project/active/exec-scope keys, see below)
 //
 // KV is eventually consistent: a record written in one region can take
 // up to ~60s to be visible in another, and index lists are
@@ -49,11 +51,12 @@ export const LIMITS = {
 };
 
 export class DbError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, { retryable = false } = {}) {
     super(message);
     this.name = "DbError";
     this.status = status;
     this.code = code;
+    this.retryable = Boolean(retryable);
   }
 }
 
@@ -917,6 +920,344 @@ export async function deleteArtifact(env, user, id) {
   await kv.delete(artifactKey(user, id));
   await indexRemove(kv, artifactIndexKey(user), id);
   return true;
+}
+
+
+// ------------------------------------------------------- project store
+// Persistent code projects (Phase A Step 3). Key layout:
+//   project:{owner}:{projectId}            sealed project record
+//   project-backup:{owner}:{projectId}     last sealed record written
+//                                          before the primary commit
+//   project-lease:{owner}:{projectId}      best-effort writer lease
+//   task-project:{owner}:{taskId}          task -> active project
+//   project-active:{owner}                 foreground active project
+//   project-exec-scope:{owner}:{sha256}    per-scope execution counter
+// Every record is sealed with a SHA-256 checksum over its canonical
+// JSON (checksum field excluded). KV has no compare-and-swap, so the
+// lease + fence/version re-checks are best-effort detection, never a
+// claim of transactional isolation: a commit re-reads before writing
+// (expected fence) and verifies fence token + checksum after writing,
+// and any mismatch is surfaced as a retryable conflict / unverified
+// commit instead of success. A corrupt primary falls back to the
+// backup record and restores it; corrupt primary + backup is an
+// explicit error, never a silently empty project.
+export const PROJECT_LIMITS = Object.freeze({
+  maxFiles: 20,
+  maxFileChars: 50_000,
+  maxProjectChars: 150_000,
+  maxSerializedBytes: 1_000_000,
+  maxExecutionsPerScope: 8,
+  maxExecutionsLifetime: 40,
+  writerLeaseTtlMs: 180_000,
+});
+
+export const projectKey = (owner, id) => `project:${owner}:${id}`;
+export const projectBackupKey = (owner, id) => `project-backup:${owner}:${id}`;
+export const projectLeaseKey = (owner, id) => `project-lease:${owner}:${id}`;
+export const taskProjectKey = (owner, taskId) => `task-project:${owner}:${taskId}`;
+export const projectActiveKey = (owner) => `project-active:${owner}`;
+export const projectExecScopeKey = (owner, scopeHash) =>
+  `project-exec-scope:${owner}:${scopeHash}`;
+
+export async function sha256Hex(input) {
+  const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Stable JSON: object keys sorted recursively, so checksums and
+// fingerprints do not depend on insertion order.
+export function canonicalJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+}
+
+export async function sealRecord(record) {
+  const { checksum: _drop, ...rest } = record;
+  return { ...rest, checksum: await sha256Hex(canonicalJson(rest)) };
+}
+
+export async function verifySealedRecord(record) {
+  if (!record || typeof record !== "object" || Array.isArray(record) ||
+      typeof record.checksum !== "string") return false;
+  const { checksum, ...rest } = record;
+  return checksum === (await sha256Hex(canonicalJson(rest)));
+}
+
+// Code-aware secret shapes: provider tokens / private keys / bearer /
+// JWT / credential URLs, plus labelled assignments to a quoted literal
+// or an env-style NAME=value. Reading a secret from the environment
+// (os.environ[...], process.env.X, ${VAR}) is NOT flagged — only
+// embedding the credential itself is. Callers reject (422) rather than
+// redact, so secret-shaped content never reaches KV or a sandbox.
+const CODE_SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
+  /\bsk-(?:ant-|or-)?[A-Za-z0-9_-]{16,}\b/,
+  /\bgsk_[A-Za-z0-9]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/i,
+  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/, // JWT-shaped
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]{4,}@/i, // credential URL
+  /\b(?:api[_-]?key|client[_-]?secret|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*(["'`])[^"'`\s]{4,}\1/i,
+  /^(?:export\s+)?[A-Z0-9_]*(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY)[A-Z0-9_]*\s*=\s*(?!\$\{|\$[A-Z_])[^\s#]{8,}$/m,
+];
+export function containsSecretShapedContent(text) {
+  if (typeof text !== "string") return false;
+  return CODE_SECRET_PATTERNS.some((re) => re.test(text));
+}
+
+async function kvGetRaw(kv, key) {
+  try {
+    return await kv.get(key);
+  } catch {
+    throw new DbError(503, "project_store_unavailable",
+      "Project storage could not be read. Nothing was changed; retry.", { retryable: true });
+  }
+}
+async function kvPutRaw(kv, key, value, what) {
+  try {
+    await kv.put(key, value);
+  } catch {
+    throw new DbError(503, "project_store_unavailable",
+      `Project storage failed while writing ${what}. The operation was not confirmed; retry with the same operation.`,
+      { retryable: true });
+  }
+}
+function parseSealed(raw) {
+  if (raw == null) return null;
+  if (typeof raw === "object") return raw;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined; // corrupt, distinct from absent (null)
+  }
+}
+// Returns the record when present + checksum-valid (+ optional async
+// validate), null when absent, undefined when present-but-corrupt.
+async function readSealed(kv, key, validate) {
+  const record = parseSealed(await kvGetRaw(kv, key));
+  if (record == null) return record;
+  if (!(await verifySealedRecord(record))) return undefined;
+  if (validate && !(await validate(record).catch(() => false))) return undefined;
+  return record;
+}
+
+// Load a project record for exactly this owner (the owner is part of
+// the key, so another owner's project id simply does not exist here).
+// Corrupt/missing primary + valid backup -> backup is restored to the
+// primary key and returned with recoveredFromBackup: true. Both
+// corrupt -> 503 project_corrupt. Absent -> null.
+export async function loadProjectRecord(env, owner, projectId, { validate } = {}) {
+  const kv = requireKv(env);
+  const primary = await readSealed(kv, projectKey(owner, projectId), validate);
+  if (primary && primary.ownerId === owner && primary.id === projectId) {
+    return { record: primary, recoveredFromBackup: false };
+  }
+  const backup = await readSealed(kv, projectBackupKey(owner, projectId), validate);
+  if (backup && backup.ownerId === owner && backup.id === projectId) {
+    let restoreFailed = false;
+    try {
+      await kv.put(projectKey(owner, projectId), JSON.stringify(backup));
+    } catch { restoreFailed = true; }
+    return { record: backup, recoveredFromBackup: true, restoreFailed };
+  }
+  if (primary === undefined || backup === undefined ||
+      (primary && (primary.ownerId !== owner || primary.id !== projectId)) ||
+      (backup && (backup.ownerId !== owner || backup.id !== projectId))) {
+    throw new DbError(503, "project_corrupt",
+      "The stored project failed its integrity check and no valid backup exists. It was not modified.",
+      { retryable: true });
+  }
+  return null;
+}
+
+// Commit one sealed project record: serialized cap first (no partial
+// write), expected-fence re-check, backup put, primary put, read-back
+// verification of fence token + checksum. expectedFence is the fence
+// the caller based its change on, or null for a create (must not
+// already exist). Returns the sealed record as stored.
+export async function commitProjectRecord(env, owner, record, { expectedFence } = {}) {
+  const kv = requireKv(env);
+  const sealed = await sealRecord(record);
+  const serialized = JSON.stringify(sealed);
+  const bytes = new TextEncoder().encode(serialized).length;
+  if (bytes > PROJECT_LIMITS.maxSerializedBytes) {
+    throw new DbError(413, "project_too_large",
+      `Serialized project is ${bytes} bytes (max ${PROJECT_LIMITS.maxSerializedBytes}). Nothing was written.`);
+  }
+  const current = await readSealed(kv, projectKey(owner, record.id));
+  if (expectedFence === null) {
+    if (current) {
+      throw new DbError(409, "project_version_conflict",
+        "This project already exists; reload it instead of recreating it.", { retryable: true });
+    }
+  } else if (!current || current.fence !== expectedFence) {
+    throw new DbError(409, "project_version_conflict",
+      "The project changed since it was loaded (version/fence mismatch). Reload and retry; nothing was overwritten.",
+      { retryable: true });
+  }
+  await kvPutRaw(kv, projectBackupKey(owner, record.id), serialized, "the project backup");
+  await kvPutRaw(kv, projectKey(owner, record.id), serialized, "the project");
+  const back = await readSealed(kv, projectKey(owner, record.id));
+  if (!back || back.fence !== sealed.fence || back.fenceToken !== sealed.fenceToken ||
+      back.checksum !== sealed.checksum) {
+    throw new DbError(409, "project_commit_unverified",
+      "The project write could not be verified (a concurrent writer may have won). Outcome is recoverable-unknown; reload before retrying.",
+      { retryable: true });
+  }
+  return sealed;
+}
+
+// Best-effort writer lease (KV has no CAS): claim, then read back and
+// verify our token won. Same opId may reclaim its own lease (retry
+// after a crash); another live holder is a retryable 409. Expired
+// leases are taken over. Release only deletes our own token.
+export async function acquireProjectLease(env, owner, projectId,
+    { opId, mode, taskId = null, stepId = null, ttlMs = PROJECT_LIMITS.writerLeaseTtlMs } = {}) {
+  const kv = requireKv(env);
+  const key = projectLeaseKey(owner, projectId);
+  const existing = await readSealed(kv, key);
+  const now = Date.now();
+  if (existing && existing.expiresAtMs > now && existing.opId !== opId) {
+    throw new DbError(409, "project_writer_lease_held",
+      `Another writer (${existing.mode || "unknown"}${existing.taskId ? ` task ${existing.taskId}` : ""}) holds this project until ${new Date(existing.expiresAtMs).toISOString()}. Retry after it finishes.`,
+      { retryable: true });
+  }
+  const lease = await sealRecord({
+    ownerId: owner, projectId, opId: opId || null, mode: mode || null,
+    taskId, stepId, token: newId(), acquiredAt: nowIso(),
+    expiresAtMs: now + ttlMs,
+  });
+  await kvPutRaw(kv, key, JSON.stringify(lease), "the writer lease");
+  const back = await readSealed(kv, key);
+  if (!back || back.token !== lease.token) {
+    throw new DbError(409, "project_writer_lease_held",
+      "A concurrent writer claimed this project first. Retry after it finishes.",
+      { retryable: true });
+  }
+  return lease;
+}
+
+export async function releaseProjectLease(env, owner, projectId, lease) {
+  if (!lease?.token) return;
+  const kv = kvBinding(env);
+  if (!kv) return;
+  try {
+    const current = await readSealed(kv, projectLeaseKey(owner, projectId));
+    if (current?.token === lease.token) await kv.delete(projectLeaseKey(owner, projectId));
+  } catch { /* lease expiry is the backstop */ }
+}
+
+// Task -> project association. Registered only after the project
+// commit itself verified; failure here is a retryable 503 so the
+// caller reports no success and a retry (same deterministic project
+// id) re-registers. Read-back verified.
+export async function registerTaskProjectAssociation(env, owner, taskId, projectId) {
+  const kv = requireKv(env);
+  const key = taskProjectKey(owner, taskId);
+  const existing = await readSealed(kv, key);
+  const projectIds = [...new Set([
+    ...(Array.isArray(existing?.projectIds) ? existing.projectIds : []), projectId,
+  ])].slice(-50);
+  const record = await sealRecord({
+    ownerId: owner, taskId, activeProjectId: projectId, projectIds,
+    createdAt: existing?.createdAt || nowIso(), updatedAt: nowIso(),
+  });
+  try {
+    await kv.put(key, JSON.stringify(record));
+  } catch {
+    throw new DbError(503, "task_project_association_failed",
+      `Project ${projectId} was saved but registering it for this task failed. Retry create_project to finish registration; do not create a different project.`,
+      { retryable: true });
+  }
+  const back = await readSealed(kv, key);
+  if (!back || back.activeProjectId !== projectId || !back.projectIds?.includes(projectId)) {
+    throw new DbError(503, "task_project_association_failed",
+      `Project ${projectId} was saved but its task registration could not be verified. Retry create_project to finish registration.`,
+      { retryable: true });
+  }
+  return back;
+}
+
+export async function loadTaskProjectAssociation(env, owner, taskId) {
+  const kv = requireKv(env);
+  const record = await readSealed(kv, taskProjectKey(owner, taskId));
+  if (!record || record.ownerId !== owner || record.taskId !== taskId ||
+      typeof record.activeProjectId !== "string") return null;
+  return record;
+}
+
+// Foreground active-project pointer (no task to associate with).
+export async function setActiveProject(env, owner, projectId) {
+  const kv = requireKv(env);
+  const record = await sealRecord({
+    ownerId: owner, activeProjectId: projectId, updatedAt: nowIso(),
+  });
+  try {
+    await kv.put(projectActiveKey(owner), JSON.stringify(record));
+  } catch {
+    throw new DbError(503, "active_project_failed",
+      `Project ${projectId} was saved but marking it active failed. Retry create_project to finish.`,
+      { retryable: true });
+  }
+  const back = await readSealed(kv, projectActiveKey(owner));
+  if (!back || back.activeProjectId !== projectId) {
+    throw new DbError(503, "active_project_failed",
+      `Project ${projectId} was saved but its active marker could not be verified. Retry create_project to finish.`,
+      { retryable: true });
+  }
+  return back;
+}
+
+export async function loadActiveProject(env, owner) {
+  const kv = requireKv(env);
+  const record = await readSealed(kv, projectActiveKey(owner));
+  return record?.ownerId === owner && typeof record.activeProjectId === "string"
+    ? record.activeProjectId : null;
+}
+
+// Per-scope execution counter, deduped by opId so a retry of the same
+// operation never double-counts. Cap breach is a 429 before anything
+// runs. Best-effort under concurrency (fence token read-back).
+export async function reserveExecutionScope(env, owner, scopeKey, opId,
+    cap = PROJECT_LIMITS.maxExecutionsPerScope) {
+  const kv = requireKv(env);
+  const key = projectExecScopeKey(owner, await sha256Hex(String(scopeKey)));
+  const existing = await readSealed(kv, key);
+  const opIds = Array.isArray(existing?.opIds) ? existing.opIds : [];
+  const count = Number.isInteger(existing?.count) ? existing.count : 0;
+  if (opId && opIds.includes(opId)) return { count, cap, alreadyCounted: true };
+  if (count >= cap) {
+    throw new DbError(429, "code_quota_exhausted",
+      `Execution limit for this scope reached (${cap}). Stop and report.`);
+  }
+  const record = await sealRecord({
+    ownerId: owner, count: count + 1,
+    opIds: [...opIds, opId].filter(Boolean).slice(-64),
+    fenceToken: newId(), updatedAt: nowIso(),
+  });
+  await kvPutRaw(kv, key, JSON.stringify(record), "the execution counter");
+  const back = await readSealed(kv, key);
+  if (!back || back.fenceToken !== record.fenceToken) {
+    throw new DbError(409, "project_version_conflict",
+      "The execution counter changed concurrently. Retry; the code did not run.",
+      { retryable: true });
+  }
+  return { count: record.count, cap, alreadyCounted: false };
+}
+
+export async function loadExecutionScopeCount(env, owner, scopeKey) {
+  const kv = requireKv(env);
+  const key = projectExecScopeKey(owner, await sha256Hex(String(scopeKey)));
+  const record = await readSealed(kv, key);
+  return Number.isInteger(record?.count) ? record.count : 0;
 }
 
 // ------------------------------------------------------------- HTTP helpers

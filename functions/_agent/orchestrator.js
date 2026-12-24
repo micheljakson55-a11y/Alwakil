@@ -69,14 +69,42 @@
 // After a tool has run, the only provider fallback is the tools-off
 // `fallbackGenerate` finish described above: tool context is carried
 // over as a text digest and no tool is ever executed again.
+//
+// Write-ahead manifest contract (background + env.FATEEN_KV only;
+// foreground context has no stable task/step scope, so no manifest):
+// every tool round is prepared (validate/config/approval, no handler)
+// and committed to KV — blobs >32KiB first, SHA-verified, manifest
+// re-read/checksum-verified — before any invocation in that round.
+// Invocation ids are server-derived sha256(scope|round|ordinal|name|
+// argsHash); provider call ids are response-mapping data only. Each
+// attempt commits `running` before its handler and its exact terminal
+// responsePart after; a commit failure executes nothing further and
+// throws retryable. Recovery rebuilds contents from the exact stored
+// modelContent (thoughtSignature verbatim) + responseParts, never
+// regenerates completed rounds, executes nonterminal invocations,
+// and never repeats a running/unknown browser_click/browser_type
+// (or other never-repeat op): the model gets an honest
+// recoverable_unknown response instead. The final answer (actual
+// text/artifacts/sources/verification) is sealed in the manifest
+// before return; sealed recovery returns it with no model/tool call.
+// Manifest size is capped; over-cap refuses before execution, never
+// truncates. See ./manifest.js for layout and KV atomicity limits.
 
 import {
-  executeTool,
+  prepareToolCall,
+  executePreparedTool,
   geminiFunctionDeclarations,
   isRetryableToolError,
   toolRegistry,
   createProjectStore,
 } from "../_tools/index.js";
+import {
+  createManifestStore,
+  deriveInvocationId,
+  argsHashOf,
+  unknownOutcomePolicy,
+  ManifestError,
+} from "./manifest.js";
 import { ProviderError } from "../_providers/shared.js";
 import { isProviderRejectedError, isRetryableProviderError } from "../_providers/router.js";
 import { sanitizeChatMessages, trimMessagesForRetry } from "../_providers/shared.js";
@@ -137,6 +165,7 @@ export function toolErrorHint(err) {
   if (code === "duplicate_call") return "You already made this exact call; its result is above. Use it, or change the arguments, or answer now.";
   if (code === "repeated_failure") return "This exact call already failed and will fail again. Change the arguments or approach, or explain the limit honestly.";
   if (code === "tool_limit_reached") return "No more tool calls. Answer now with what you have.";
+  if (code === "recoverable_unknown") return "This action may already have happened and was not repeated. Do not claim it succeeded or failed; verify the current state another way or tell the user plainly that the outcome is unknown.";
   if (code === "tool_not_configured" || status === 503) return "This capability is not available right now. Do not retry; tell the user plainly and offer an alternative.";
   if (status === 403 || /approval/.test(code)) return "This action is not permitted. Do not retry; explain and offer to prepare it instead.";
   if (status === 429 || RATE_LIMIT_CODES.has(code)) return "Rate limited. Do not retry now; answer with what you have.";
@@ -304,12 +333,33 @@ export async function runAgent(opts = {}) {
   // Phase A Step 2: trusted ProjectContext, server-side only (opts
   // is set by chat.js from verified background/session identity,
   // never from the body or model). Canonicalized once here and
-  // threaded to every executeTool call; deliberately absent from
-  // task state, events and logs. Null when unverified/foreground-
-  // unbound. No persistence/association uses it yet.
+  // threaded to every tool call; deliberately absent from task
+  // state, events and logs. Null when unverified/foreground-unbound.
   const projectContext = normalizeProjectContext(opts.projectContext);
-  const maxSteps = clampInt(opts.maxSteps, MAX_STEPS, 1, MAX_STEPS);
-  const maxToolCalls = clampInt(opts.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
+  // Write-ahead manifest: background context (stable owner/task/step
+  // scope) + KV only. Foreground context is owner-only — inspected:
+  // no task/step/scopeKey is available — so it gets no manifest.
+  const manifestStore =
+    projectContext?.mode === "background"
+      ? createManifestStore({
+          kv: env?.FATEEN_KV,
+          ownerId: projectContext.ownerId,
+          taskId: projectContext.taskId,
+          stepId: projectContext.stepId,
+          scopeKey: projectContext.scopeKey,
+          ...(Number.isFinite(opts.manifestMaxBytes)
+            ? { maxBytes: Math.max(1024, Math.floor(opts.manifestMaxBytes)) }
+            : {}),
+          ...(Number.isFinite(opts.manifestBlobThresholdBytes)
+            ? { blobThresholdBytes: Math.max(64, Math.floor(opts.manifestBlobThresholdBytes)) }
+            : {}),
+        })
+      : null;
+  let manifest = null; // decoded manifest, replaced on every commit
+  let sealedRecovery = false;
+  let maxSteps = clampInt(opts.maxSteps, MAX_STEPS, 1, MAX_STEPS);
+  let maxToolCalls = clampInt(opts.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
+  let effectiveModel = model;
   const timeoutMs = clampInt(opts.timeoutMs, DEFAULT_AGENT_TIMEOUT_MS, 1_000, 180_000);
   const browserCleanupTimeoutMs = clampInt(
     opts.browserCleanupTimeoutMs, DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS, 50, 30_000
@@ -372,6 +422,30 @@ export async function runAgent(opts = {}) {
     Promise.resolve(taskStore.saveTask?.(task)).catch(() => {});
   };
 
+  // Commit the current manifest revision (blobs first, re-read
+  // verified — see manifest.js). The decoded re-read replaces the
+  // in-memory copy, so invocation records are always accessed by
+  // round/ordinal, never by a stale object reference. A throw here
+  // means: execute nothing further; the error is retryable (or the
+  // deterministic size-cap refusal).
+  async function commitManifest() {
+    manifest = await manifestStore.commit(manifest);
+    task.manifest = {
+      enabled: true,
+      revision: manifest.revision,
+      rounds: manifest.rounds.length,
+      sealed: Boolean(manifest.final),
+      ...(sealedRecovery ? { recovered: "sealed" } : {}),
+    };
+    save();
+    return manifest;
+  }
+  const manifestRound = (round) => manifest?.rounds?.[round - 1] || null;
+  const manifestInv = (inv) =>
+    manifestRound(inv.round)?.invocations?.[inv.ordinal] || null;
+  const cloneJson = (value) =>
+    value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+
   // Overall deadline + caller cancellation in one signal.
   const controller = new AbortController();
   let timedOut = false;
@@ -390,7 +464,7 @@ export async function runAgent(opts = {}) {
   const callModelOnce = (contents, toolMode) =>
     callGeminiAgent({
       env,
-      model,
+      model: effectiveModel,
       payload: buildAgentPayload({
         systemPrompt: agentSystemPrompt,
         messages: historyMessages,
@@ -448,14 +522,19 @@ export async function runAgent(opts = {}) {
   // One logical browser op: usage accounting + session tracking.
   // Internal transient retries in the adapter are part of this op,
   // so totalMs includes their backoff. The signed sessionId is
-  // tracked here and never written to task state or events.
-  async function browserOp(name, args, signalOverride) {
+  // tracked here and never written to task state or events (it does
+  // appear in exact manifest response parts, owner-scoped in KV).
+  // `preparedOverride` is the manifest invocation's prepared call
+  // when the op is exactly that call; transformed sub-ops (reuse
+  // inspect, replacement close, session substitution, cleanup close)
+  // are prepared here, still before their handler runs.
+  async function browserOp(name, args, signalOverride, preparedOverride) {
     const started = Date.now();
     task.browserUsage.ops += 1;
     try {
-      const result = await executeTool(registry, {
-        name,
-        args,
+      const prepared = preparedOverride ||
+        prepareToolCall(registry, { name, args, env });
+      const result = await executePreparedTool(registry, prepared, {
         env,
         signal: signalOverride || runSignal,
         fetchImpl: toolFetchImpl || fetchImpl,
@@ -539,11 +618,17 @@ export async function runAgent(opts = {}) {
       await browserOp("browser_close", { sessionId: activeBrowserSessionId });
       record.previousSessionClosed = true;
     }
-    const args =
-      call.name !== "browser_open" && activeBrowserSessionId
+    if (call.name !== "browser_open") {
+      // Session substitution (or the model-supplied id when no
+      // session is tracked) is prepared fresh before its handler;
+      // the invocation's prepared call may carry a placeholder
+      // sessionId used only to validate the remaining args.
+      const args = activeBrowserSessionId
         ? { ...call.args, sessionId: activeBrowserSessionId }
         : call.args;
-    return browserOp(call.name, args);
+      return browserOp(call.name, args);
+    }
+    return browserOp(call.name, call.args, undefined, call.prepared);
   }
 
   // Guaranteed best-effort close of a still-open session. Runs in
@@ -614,28 +699,206 @@ export async function runAgent(opts = {}) {
     }
   }
 
-  async function executeWithRetry(call, stepRecord) {
-    const tool = registry.get(call.name);
+  // Loop guard state. `seenCalls` maps a call signature to its last
+  // outcome within the current state epoch; the epoch advances when a
+  // NEW non-read call succeeds (state may have changed), so e.g.
+  // execute_code after a fresh write_code is never mistaken for a loop.
+  const seenCalls = new Map(); // signature -> { epoch, ok, response }
+  let stateEpoch = 0;
+
+  // Runtime invocation: { round, ordinal, name, providerCallId,
+  // invocationId, prepared, args (prepared clean, or raw on prepare
+  // error), signatureArgs, priorState }. In manifest mode args are
+  // the exact prepared args persisted write-ahead; signatureArgs match
+  // them so recovery rebuilds identical duplicate state. Foreground
+  // keeps the historical raw-args signature.
+  const signatureOf = (inv) => callSignature(inv.name, inv.signatureArgs);
+  const responsePartOf = (inv, response) => ({
+    functionResponse: {
+      name: inv.name,
+      ...(inv.providerCallId ? { id: inv.providerCallId } : {}),
+      response,
+    },
+  });
+  const toolEventFields = (inv) =>
+    inv.invocationId ? { invocationId: inv.invocationId } : {};
+
+  function rememberCall(inv, tool, ok, response) {
+    if (inv.name.startsWith("browser_")) return;
+    const signature = signatureOf(inv);
+    const prior = seenCalls.get(signature);
+    const isNew = !prior || prior.epoch !== stateEpoch;
+    if (ok && tool?.risk !== "read" && isNew) {
+      stateEpoch += 1;
+    }
+    seenCalls.set(signature, { epoch: stateEpoch, ok, response });
+  }
+
+  // Persist one invocation's terminal state + exact response part
+  // before anything else executes. No-op without a manifest. A commit
+  // failure throws: the outcome is not durably recorded, so the run
+  // stops retryably and recovery applies the unknown-outcome policy
+  // (state remains prepared/running in KV).
+  async function commitInvocationTerminal(inv, fields) {
+    if (!manifestStore) return;
+    const stored = manifestInv(inv);
+    Object.assign(stored, fields);
+    await commitManifest();
+  }
+
+  // Process one invocation to a terminal model response. Returns
+  // { responsePart, progress }. Dispositions, in historical order:
+  // tool-limit, duplicate guard, prepare error, unknown-outcome
+  // recovery, then handler execution with one retryable retry.
+  async function processInvocation(inv, stepRecord) {
+    const tool = registry.get(inv.name);
+    const executedSoFar = task.steps.reduce((n, s) => n + s.tools.length, 0);
+    if (executedSoFar >= maxToolCalls) {
+      const error = {
+        code: "tool_limit_reached",
+        message: "Tool call limit reached. Answer with what you have.",
+      };
+      const responsePart = responsePartOf(inv, {
+        error: { ...error, hint: toolErrorHint(error) },
+      });
+      await commitInvocationTerminal(inv, {
+        state: "skipped", disposition: "limit", attempts: 0,
+        error, responsePart: cloneJson(responsePart),
+      });
+      return { responsePart, progress: false };
+    }
+
+    // Duplicate guard (browser tools exempt: page state changes).
+    if (!inv.name.startsWith("browser_")) {
+      const seen = seenCalls.get(signatureOf(inv));
+      if (seen && seen.epoch === stateEpoch) {
+        const readOnly = tool?.risk === "read";
+        const record = {
+          name: inv.name, status: "skipped", attempts: 0,
+          argsPreview: argsPreview(inv.args), duplicate: true,
+          ...toolEventFields(inv),
+        };
+        stepRecord.tools.push(record);
+        task.loopGuard.duplicateCalls += 1;
+        emit({ event: "tool", status: "started", step: stepRecord.step, tool: inv.name, argsPreview: record.argsPreview, ...toolEventFields(inv) });
+        let response;
+        if (seen.ok && readOnly) {
+          record.summary = "duplicate call: reused the earlier result";
+          response = {
+            ...seen.response,
+            note: "Duplicate call: this is the same result you already received. Do not repeat this call.",
+          };
+          emit({ event: "tool", status: "completed", step: stepRecord.step, tool: inv.name, attempts: 0, durationMs: 0, summary: record.summary, duplicate: true, ...toolEventFields(inv) });
+        } else {
+          const code = seen.ok ? "duplicate_call" : "repeated_failure";
+          const error = {
+            code,
+            message: seen.ok
+              ? "This exact call was already made and succeeded; it was not run again."
+              : "This exact call already failed; it was not run again.",
+          };
+          record.error = error;
+          response = { error: { ...error, hint: toolErrorHint(error) } };
+          emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: 0, durationMs: 0, error, duplicate: true, ...toolEventFields(inv) });
+        }
+        const responsePart = responsePartOf(inv, response);
+        await commitInvocationTerminal(inv, {
+          state: "skipped", disposition: "duplicate", attempts: 0,
+          ...(record.summary ? { summary: record.summary } : {}),
+          ...(record.error ? { error: record.error } : {}),
+          responsePart: cloneJson(responsePart),
+        });
+        save();
+        return { responsePart, progress: false };
+      }
+    }
+
+    const priorAttempts = manifestStore
+      ? (manifestInv(inv)?.attempts || 0)
+      : 0;
     const record = {
-      name: call.name,
+      name: inv.name,
       status: "running",
-      attempts: 0,
-      argsPreview: argsPreview(call.args),
+      attempts: priorAttempts,
+      argsPreview: argsPreview(inv.args),
+      ...toolEventFields(inv),
     };
     stepRecord.tools.push(record);
-    emit({ event: "tool", status: "started", step: stepRecord.step, tool: call.name, argsPreview: record.argsPreview });
+    emit({ event: "tool", status: "started", step: stepRecord.step, tool: inv.name, argsPreview: record.argsPreview, ...toolEventFields(inv) });
     const toolStarted = Date.now();
+
+    // Prepare error: honest terminal response, handler never ran.
+    if (!inv.prepared.ok) {
+      const err = inv.prepared.error;
+      record.attempts = Math.max(1, priorAttempts);
+      record.status = "failed";
+      record.durationMs = Date.now() - toolStarted;
+      record.error = errorRecord(err);
+      const response = { error: { ...record.error, hint: toolErrorHint(err) } };
+      const responsePart = responsePartOf(inv, response);
+      await commitInvocationTerminal(inv, {
+        state: "failed", disposition: "prepare_error",
+        attempts: record.attempts, error: record.error,
+        responsePart: cloneJson(responsePart),
+      });
+      emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: record.attempts, durationMs: record.durationMs, error: record.error, ...toolEventFields(inv) });
+      rememberCall(inv, tool, false, response);
+      save();
+      return { responsePart, progress: true };
+    }
+
+    // Recovery of a running/unknown invocation whose outcome may
+    // already have happened and must never be repeated.
+    if (inv.priorState === "running" || inv.priorState === "unknown") {
+      if (unknownOutcomePolicy(inv.name, tool) === "recoverable_unknown") {
+        const error = {
+          code: "recoverable_unknown",
+          message: `${inv.name} may already have taken effect before the previous attempt stopped; it was not repeated and its outcome is unknown. Do not claim it succeeded.`,
+          status: 503,
+        };
+        record.status = "failed";
+        record.durationMs = Date.now() - toolStarted;
+        record.error = error;
+        const response = { error: { ...error, hint: toolErrorHint(error) } };
+        const responsePart = responsePartOf(inv, response);
+        await commitInvocationTerminal(inv, {
+          state: "unknown", disposition: "unknown",
+          attempts: record.attempts, error,
+          responsePart: cloneJson(responsePart),
+        });
+        emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: record.attempts, durationMs: record.durationMs, error, ...toolEventFields(inv) });
+        rememberCall(inv, tool, false, response);
+        save();
+        return { responsePart, progress: true };
+      }
+      // Repeatable op: fall through and execute it again.
+    }
+
     for (;;) {
       record.attempts += 1;
+      if (manifestStore) {
+        // Write-ahead running state before the handler: a crash from
+        // here is an unknown outcome, never a silent repeat.
+        const stored = manifestInv(inv);
+        stored.state = "running";
+        stored.attempts = record.attempts;
+        try {
+          await commitManifest();
+        } catch (err) {
+          record.status = "failed";
+          record.durationMs = Date.now() - toolStarted;
+          record.error = errorRecord(err);
+          emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: record.attempts, durationMs: record.durationMs, error: record.error, ...toolEventFields(inv) });
+          throw err;
+        }
+      }
       try {
         // Browser ops handle their own transient retries inside the
         // adapter (safe ops only); the orchestrator never re-runs a
         // browser op, and never retries 429/quota at all.
-        const result = call.name.startsWith("browser_")
-          ? await executeBrowserCall(call, record)
-          : await executeTool(registry, {
-              name: call.name,
-              args: call.args,
+        const result = inv.name.startsWith("browser_")
+          ? await executeBrowserCall(inv, record)
+          : await executePreparedTool(registry, inv.prepared, {
               env,
               signal: runSignal,
               fetchImpl: toolFetchImpl || fetchImpl,
@@ -647,105 +910,444 @@ export async function runAgent(opts = {}) {
         delete record.error;
         record.durationMs = Date.now() - toolStarted;
         record.summary = record.reusedSession
-          ? `reused open browser session for ${result?.url || call.args?.url || "page"}`
+          ? `reused open browser session for ${result?.url || inv.args?.url || "page"}`
           : record.replacedSession
-            ? `closed previous session, opened ${result?.url || call.args?.url || "page"}`
-            : resultSummary(call.name, result);
+            ? `closed previous session, opened ${result?.url || inv.args?.url || "page"}`
+            : resultSummary(inv.name, result);
+        const recs = sourceRecords(inv.name, result);
+        let artifact = null;
+        if (result?.artifact) {
+          result.artifact.verification = verifyArtifact(result.artifact);
+          artifact = result.artifact;
+        }
+        const response = modelToolResult(tool, result);
+        const responsePart = responsePartOf(inv, response);
+        // Terminal state + exact response/artifact/sources are
+        // durable before the artifact is announced or the next
+        // invocation runs.
+        await commitInvocationTerminal(inv, {
+          state: "completed", disposition: "executed",
+          attempts: record.attempts, summary: record.summary,
+          ...(record.reusedSession ? { reusedSession: true } : {}),
+          ...(record.replacedSession ? { replacedSession: true } : {}),
+          ...(artifact ? { artifact: cloneJson(artifact) } : {}),
+          ...(recs.length ? { sources: cloneJson(recs) } : {}),
+          responsePart: cloneJson(responsePart),
+        });
+        if (recs.length) {
+          task.sources = mergeSources(task.sources, recs);
+          stepRecord.sources = mergeSources(stepRecord.sources || [], recs);
+        }
+        if (artifact) {
+          artifacts.push(artifact);
+          emit({ event: "artifact", status: "created", step: stepRecord.step, artifact });
+        }
         emit({
           event: "tool", status: "completed", step: stepRecord.step,
-          tool: call.name, attempts: record.attempts,
+          tool: inv.name, attempts: record.attempts,
           durationMs: record.durationMs, summary: record.summary,
           ...(record.reusedSession ? { reusedSession: true } : {}),
           ...(record.replacedSession ? { replacedSession: true } : {}),
-          ...(call.name.startsWith("browser_")
+          ...(inv.name.startsWith("browser_")
             ? { browserUsage: { ...task.browserUsage } }
             : {}),
+          ...toolEventFields(inv),
         });
-        return { tool, result };
+        rememberCall(inv, tool, true, response);
+        save();
+        return { responsePart, progress: true };
       } catch (err) {
+        if (err instanceof ManifestError) throw err;
         record.status = "failed";
         record.durationMs = Date.now() - toolStarted;
         record.error = errorRecord(err);
         if (runSignal.aborted) {
+          // Manifest stays `running`: outcome unknown, recovery
+          // policy decides. Never mark an aborted attempt terminal.
           emit({
             event: "tool", status: "failed", step: stepRecord.step,
-            tool: call.name, attempts: record.attempts,
+            tool: inv.name, attempts: record.attempts,
             durationMs: record.durationMs, error: record.error,
+            ...toolEventFields(inv),
           });
           throw err;
         }
-        if (record.attempts === 1 && call.name !== "create_file" && !call.name.startsWith("browser_") && !["execute_code","run_tests","export_project"].includes(call.name) && isRetryableToolError(err)) {
+        if (record.attempts < 2 && inv.name !== "create_file" && !inv.name.startsWith("browser_") && !["execute_code", "run_tests", "export_project"].includes(inv.name) && isRetryableToolError(err)) {
           emit({
             event: "tool", status: "retrying", step: stepRecord.step,
-            tool: call.name, error: { code: err.code || "tool_failed" },
+            tool: inv.name, error: { code: err.code || "tool_failed" },
+            ...toolEventFields(inv),
           });
           await abortableDelay(RETRY_DELAY_MS, runSignal);
           continue;
         }
+        const response = { error: { ...record.error, hint: toolErrorHint(err) } };
+        const responsePart = responsePartOf(inv, response);
+        await commitInvocationTerminal(inv, {
+          state: "failed", disposition: "executed",
+          attempts: record.attempts, error: record.error,
+          ...(record.reusedSession ? { reusedSession: true } : {}),
+          ...(record.replacedSession ? { replacedSession: true } : {}),
+          responsePart: cloneJson(responsePart),
+        });
         emit({
           event: "tool", status: "failed", step: stepRecord.step,
-          tool: call.name, attempts: record.attempts,
+          tool: inv.name, attempts: record.attempts,
           durationMs: record.durationMs, error: record.error,
-          ...(call.name.startsWith("browser_")
+          ...(inv.name.startsWith("browser_")
             ? { browserUsage: { ...task.browserUsage } }
             : {}),
+          ...toolEventFields(inv),
         });
-        return { tool, error: { ...record.error, hint: toolErrorHint(err) } };
+        rememberCall(inv, tool, false, response);
+        save();
+        return { responsePart, progress: true };
       }
     }
   }
 
-  // Loop guard state. `seenCalls` maps a call signature to its last
-  // outcome within the current state epoch; the epoch advances when a
-  // NEW non-read call succeeds (state may have changed), so e.g.
-  // execute_code after a fresh write_code is never mistaken for a loop.
-  const seenCalls = new Map(); // signature -> { epoch, ok, response }
-  let stateEpoch = 0;
-
-  // Answer for an identical repeat without executing it again, or
-  // null when the call should run. Browser tools are exempt.
-  function duplicateResponse(call, stepRecord) {
-    if (call.name.startsWith("browser_")) return null;
-    const seen = seenCalls.get(callSignature(call.name, call.args));
-    if (!seen || seen.epoch !== stateEpoch) return null;
-    const tool = registry.get(call.name);
-    const readOnly = tool?.risk === "read";
-    const record = {
-      name: call.name, status: "skipped", attempts: 0,
-      argsPreview: argsPreview(call.args), duplicate: true,
-    };
-    stepRecord.tools.push(record);
-    task.loopGuard.duplicateCalls += 1;
-    emit({ event: "tool", status: "started", step: stepRecord.step, tool: call.name, argsPreview: record.argsPreview });
-    if (seen.ok && readOnly) {
-      record.summary = "duplicate call: reused the earlier result";
-      emit({ event: "tool", status: "completed", step: stepRecord.step, tool: call.name, attempts: 0, durationMs: 0, summary: record.summary, duplicate: true });
-      return {
-        ...seen.response,
-        note: "Duplicate call: this is the same result you already received. Do not repeat this call.",
-      };
+  // Build runtime invocations for one fresh model round: prepare
+  // every call first (no handler), derive server invocation ids, and
+  // in manifest mode commit the whole round write-ahead — exact
+  // modelContent included — before any invocation executes. A commit
+  // failure throws with zero invocations run.
+  async function prepareRound(reply, step) {
+    const invocations = [];
+    for (let ordinal = 0; ordinal < reply.functionCalls.length; ordinal++) {
+      const call = reply.functionCalls[ordinal];
+      let prepared = prepareToolCall(registry, {
+        name: call.name, args: call.args, env,
+      });
+      let args = prepared.ok ? prepared.args : (call.args ?? {});
+      if (!prepared.ok && call.name.startsWith("browser_") &&
+          call.name !== "browser_open" &&
+          call.args && typeof call.args === "object" && !Array.isArray(call.args)) {
+        // The model may mangle the signed sessionId; the exact
+        // tracked id is substituted at execution. Validate the
+        // remaining args against a placeholder id so a mangled
+        // token alone never blocks the call (historical behavior).
+        // Invocation args/id keep the exact model-supplied args.
+        const alt = prepareToolCall(registry, {
+          name: call.name,
+          args: { ...call.args, sessionId: "session-placeholder" },
+          env,
+        });
+        if (alt.ok) {
+          prepared = alt;
+          args = call.args;
+        }
+      }
+      let invocationId = null;
+      let hash = null;
+      if (manifestStore) {
+        try {
+          hash = await argsHashOf(args);
+        } catch {
+          // Prepared args that are not exact JSON cannot be hashed or
+          // persisted faithfully: honest prepare error, no handler.
+          prepared = {
+            ok: false, name: call.name, args: call.args ?? {},
+            error: new AgentError(
+              400, "invalid_args",
+              "Tool arguments are not exact JSON and cannot be recorded."
+            ),
+          };
+          args = call.args ?? {};
+          hash = await argsHashOf(args);
+        }
+        invocationId = await deriveInvocationId({
+          scope: projectContext.scopeKey, round: step, ordinal,
+          name: call.name, argsHash: hash,
+        });
+      }
+      invocations.push({
+        round: step, ordinal, name: call.name,
+        providerCallId: call.id || null,
+        invocationId, prepared, args,
+        signatureArgs: manifestStore ? args : (call.args ?? {}),
+        priorState: "prepared",
+        _argsHash: hash,
+      });
     }
-    const code = seen.ok ? "duplicate_call" : "repeated_failure";
-    const error = {
-      code,
-      message: seen.ok
-        ? "This exact call was already made and succeeded; it was not run again."
-        : "This exact call already failed; it was not run again.",
-    };
-    record.error = error;
-    emit({ event: "tool", status: "failed", step: stepRecord.step, tool: call.name, attempts: 0, durationMs: 0, error, duplicate: true });
-    return { error: { ...error, hint: toolErrorHint(error) } };
+    if (manifestStore) {
+      const modelContent = reply.modelContent || {
+        role: "model",
+        parts: reply.functionCalls.map((call) => ({
+          functionCall: {
+            name: call.name,
+            args: call.args ?? {},
+            ...(call.id ? { id: call.id } : {}),
+          },
+        })),
+      };
+      manifest.rounds.push({
+        round: step,
+        status: "prepared",
+        modelContent: cloneJson(modelContent),
+        invocations: invocations.map((inv) => ({
+          invocationId: inv.invocationId,
+          ordinal: inv.ordinal,
+          name: inv.name,
+          ...(inv.providerCallId ? { providerCallId: inv.providerCallId } : {}),
+          args: cloneJson(inv.args),
+          argsHash: inv._argsHash,
+          state: "prepared",
+          attempts: 0,
+          ...(inv.prepared.ok
+            ? {}
+            : {
+                prepareError: {
+                  ...errorRecord(inv.prepared.error),
+                  retryable: Boolean(inv.prepared.error?.retryable),
+                },
+              }),
+        })),
+        responseParts: null,
+        progress: null,
+      });
+      await commitManifest();
+    }
+    return invocations;
   }
 
-  function rememberCall(call, tool, ok, response) {
-    if (call.name.startsWith("browser_")) return;
-    const signature = callSignature(call.name, call.args);
-    const prior = seenCalls.get(signature);
-    const isNew = !prior || prior.epoch !== stateEpoch;
-    if (ok && tool?.risk !== "read" && isNew) {
-      stateEpoch += 1;
+  // Execute one prepared/recovered round to completion: every
+  // invocation terminal, budget note applied exactly as the model
+  // will see it, round committed completed before the next model
+  // call. Returns { responseParts, progress }.
+  async function processRound(invocations, stepRecord) {
+    const responseParts = [];
+    let progress = false;
+    for (const inv of invocations) {
+      const stored = manifestStore ? manifestInv(inv) : null;
+      if (stored && ["completed", "failed", "skipped", "unknown"].includes(stored.state)) {
+        // Already terminal in a previous attempt: exact stored part,
+        // no re-execution, no duplicate events/records (recovery
+        // reconstruction already restored them).
+        responseParts.push(cloneJson(stored.responsePart));
+        if (stored.disposition !== "duplicate" && stored.disposition !== "limit") {
+          progress = true;
+        }
+        continue;
+      }
+      const outcome = await processInvocation(inv, stepRecord);
+      responseParts.push(outcome.responsePart);
+      if (outcome.progress) progress = true;
     }
-    seenCalls.set(signature, { epoch: stateEpoch, ok, response });
+    const toolCallsLeft = maxToolCalls - task.steps.reduce((n, s) => n + s.tools.length, 0);
+    const stepsLeft = maxSteps - stepRecord.step;
+    if (responseParts.length > 0 && (stepsLeft <= 1 || toolCallsLeft <= 0)) {
+      const last = responseParts[responseParts.length - 1].functionResponse;
+      last.response = {
+        ...last.response,
+        budget: {
+          stepsLeft,
+          toolCallsLeft: Math.max(0, toolCallsLeft),
+          note: "Tool budget almost used up: prefer answering now with what you have.",
+        },
+      };
+    }
+    if (manifestStore) {
+      const round = manifestRound(stepRecord.step);
+      round.status = "completed";
+      round.progress = progress;
+      round.responseParts = cloneJson(responseParts);
+      // Keep each invocation's exact part identical to the round's
+      // (budget note included).
+      round.invocations.forEach((stored, i) => {
+        stored.responsePart = cloneJson(responseParts[i]);
+      });
+      await commitManifest();
+    }
+    return { responseParts, progress };
+  }
+
+
+  // ---- Manifest recovery reconstruction ---------------------------
+  // Restore task/loop/browser/project state from terminal manifest
+  // invocations without executing anything. Completed rounds are
+  // never regenerated; the caller processes only the incomplete
+  // round's nonterminal invocations, then resumes the model loop
+  // from rebuilt contents.
+  function runtimeInvocationsOf(round) {
+    return round.invocations.map((stored) => {
+      const prepared = stored.prepareError
+        ? {
+            ok: false, name: stored.name, args: stored.args,
+            error: Object.assign(
+              new Error(stored.prepareError.message || "The tool failed."),
+              {
+                code: stored.prepareError.code,
+                status: stored.prepareError.status,
+                retryable: Boolean(stored.prepareError.retryable),
+              }
+            ),
+          }
+        : { ok: true, name: stored.name, args: stored.args };
+      return {
+        round: round.round, ordinal: stored.ordinal, name: stored.name,
+        providerCallId: stored.providerCallId || null,
+        invocationId: stored.invocationId, prepared,
+        args: stored.args, signatureArgs: stored.args,
+        priorState: stored.state,
+      };
+    });
+  }
+
+  function reconstructBrowserState(inv, stored) {
+    if (!inv.name.startsWith("browser_")) return;
+    const data = stored.responsePart?.functionResponse?.response?.data;
+    if (stored.state === "completed" && inv.name === "browser_close") {
+      activeBrowserSessionId = null;
+      activeBrowserUrl = null;
+      activeBrowserRequestedUrl = null;
+      return;
+    }
+    if (stored.state === "completed") {
+      if (typeof data?.sessionId === "string" && data.sessionId) {
+        activeBrowserSessionId = data.sessionId;
+        browserSessionEverOpened = true;
+      }
+      if (typeof data?.url === "string" && data.url) activeBrowserUrl = data.url;
+      if (inv.name === "browser_open" && typeof inv.args?.url === "string") {
+        activeBrowserRequestedUrl = inv.args.url;
+      }
+    }
+    if (stored.state === "failed" && inv.name !== "browser_open" &&
+        (stored.error?.status === 404 ||
+         stored.error?.code === "session_expired" ||
+         stored.error?.code === "session_not_found")) {
+      activeBrowserSessionId = null;
+      activeBrowserUrl = null;
+      activeBrowserRequestedUrl = null;
+    }
+  }
+
+  // Best-effort rebuild of the per-run in-memory code project store
+  // from terminal invocations, so a recovered write_code/execute_code
+  // finds the project an earlier attempt created. (Durable projects
+  // are a later pillar; this only replays exact recorded state ops.)
+  function reconstructProjectState(inv, stored) {
+    if (stored.state !== "completed") return;
+    try {
+      const result = stored.responsePart?.functionResponse?.response?.result;
+      if (inv.name === "create_project" && result?.projectId) {
+        projectStore.projects.set(result.projectId, {
+          id: result.projectId,
+          name: inv.args?.name || result.name || "project",
+          language: inv.args?.language || result.language || "python",
+          files: new Map(), history: [], version: result.version || 1,
+        });
+        projectStore.lastProjectId = result.projectId;
+      } else if (inv.name === "write_code") {
+        const p = projectStore.projects.get(
+          inv.args?.projectId || projectStore.lastProjectId
+        );
+        if (p && typeof inv.args?.path === "string") {
+          const path = inv.args.path.trim().replace(/\\/g, "/").slice(0, 120);
+          p.files.set(path, String(inv.args.content ?? ""));
+          if (result?.version) p.version = result.version;
+        }
+      } else if (inv.name === "execute_code" || inv.name === "run_tests") {
+        const p = projectStore.projects.get(
+          inv.args?.projectId || projectStore.lastProjectId
+        );
+        projectStore.executions += 1;
+        const ex = result?.execution;
+        if (p && ex) {
+          p.history.push({
+            kind: ex.kind, entry: ex.entry, provider: ex.provider,
+            status: ex.status, ok: ex.ok, exitCode: ex.exitCode,
+            stdout: ex.stdout, stderr: ex.stderr,
+            compileOutput: ex.compileOutput,
+            at: new Date().toISOString(),
+          });
+        }
+      }
+    } catch {
+      /* reconstruction is best-effort; handlers fail honestly */
+    }
+  }
+
+  // Populate task state from the loaded manifest. Returns
+  // { contents, incompleteRound, stopReason } where contents are
+  // genesis + completed rounds exactly as stored.
+  function reconstructFromManifest() {
+    toolsUsed = manifest.rounds.length > 0;
+    let contents = cloneJson(manifest.genesis.initialContents);
+    let incompleteRound = null;
+    for (const round of manifest.rounds) {
+      const stepRecord = {
+        step: round.round,
+        status: round.status === "completed" ? "completed" : "running",
+        tools: [],
+      };
+      task.steps.push(stepRecord);
+      const runtime = runtimeInvocationsOf(round);
+      round.invocations.forEach((stored, i) => {
+        const inv = runtime[i];
+        if (!["completed", "failed", "skipped", "unknown"].includes(stored.state)) return;
+        if (stored.disposition !== "limit") {
+          stepRecord.tools.push({
+            name: stored.name,
+            status: stored.state === "completed" ? "completed"
+              : stored.state === "skipped" ? "skipped" : "failed",
+            attempts: stored.attempts || 0,
+            argsPreview: argsPreview(stored.args),
+            ...(stored.summary ? { summary: stored.summary } : {}),
+            ...(stored.error ? { error: stored.error } : {}),
+            ...(stored.disposition === "duplicate" ? { duplicate: true } : {}),
+            ...(stored.reusedSession ? { reusedSession: true } : {}),
+            ...(stored.replacedSession ? { replacedSession: true } : {}),
+            invocationId: stored.invocationId,
+          });
+          if (stored.disposition === "duplicate") {
+            task.loopGuard.duplicateCalls += 1;
+          }
+        }
+        if (stored.sources?.length) {
+          task.sources = mergeSources(task.sources, stored.sources);
+          stepRecord.sources = mergeSources(stepRecord.sources || [], stored.sources);
+        }
+        if (stored.artifact) {
+          const artifact = cloneJson(stored.artifact);
+          artifacts.push(artifact);
+          emit({ event: "artifact", status: "created", step: round.round, artifact, recovered: true });
+        }
+        if (stored.disposition !== "duplicate" && stored.disposition !== "limit") {
+          const response = cloneJson(
+            stored.responsePart?.functionResponse?.response || {}
+          );
+          delete response.budget; // budget note was round-scoped
+          rememberCall(inv, registry.get(inv.name), stored.state === "completed", response);
+        }
+        reconstructBrowserState(inv, stored);
+        reconstructProjectState(inv, stored);
+      });
+      if (round.status === "completed") {
+        contents = [
+          ...contents,
+          cloneJson(round.modelContent),
+          { role: "user", parts: cloneJson(round.responseParts) },
+        ];
+      } else {
+        incompleteRound = { round, stepRecord, invocations: runtime };
+      }
+    }
+    let stopReason = null;
+    if (!incompleteRound && manifest.rounds.length > 0) {
+      if (manifest.rounds.length >= maxSteps) stopReason = "exhausted";
+      const lastTwo = manifest.rounds.slice(-2);
+      if (lastTwo.length === 2 && lastTwo.every((r) => r.progress === false)) {
+        stopReason = "stalled";
+      }
+    }
+    task.manifest = {
+      enabled: true, revision: manifest.revision,
+      rounds: manifest.rounds.length, sealed: Boolean(manifest.final),
+      recovered: manifest.final ? "sealed" : "rounds",
+    };
+    save();
+    return { contents, incompleteRound, stopReason };
   }
 
   // Finish a run whose Gemini calls failed after tools ran: a
@@ -826,168 +1428,240 @@ export async function runAgent(opts = {}) {
 
     let stopReason = null; // "exhausted" | "stalled" | null
     let stalledSteps = 0;
-    try {
-      for (let step = 1; step <= maxSteps; step++) {
-        const stepRecord = { step, status: "running", tools: [] };
-        task.steps.push(stepRecord);
-        emit({ event: "step", status: "started", step, maxSteps });
+    let finalChecks = [];
+    let startStep = 1;
+    let recoveredIncomplete = null;
 
-        const lastUser = [...(messages || [])].reverse().find((m) => m.role === "user")?.content || "";
-        const forceTool = step === 1 && declarations.length &&
-          /(browser|متصفح|screenshot|لقطة شاشة)/i.test(String(lastUser));
-        const reply = await callModel(contents, forceTool ? "ANY" : "AUTO");
-        if (reply.functionCalls.length === 0) {
-          finalText = reply.text || "";
-          stepRecord.status = "completed";
-          emit({ event: "step", status: "completed", step, phase: "answer" });
-          save();
-          break;
-        }
-
-        toolsUsed = true;
-        if (reply.modelContent) contents = [...contents, reply.modelContent];
-        const responseParts = [];
-        let progress = false;
-        for (const call of reply.functionCalls) {
-          const executedSoFar = task.steps.reduce((n, s) => n + s.tools.length, 0);
-          if (executedSoFar >= maxToolCalls) {
-            const error = {
-              code: "tool_limit_reached",
-              message: "Tool call limit reached. Answer with what you have.",
-            };
-            responseParts.push({
-              functionResponse: {
-                name: call.name,
-                ...(call.id ? { id: call.id } : {}),
-                response: { error: { ...error, hint: toolErrorHint(error) } },
-              },
-            });
-            continue;
-          }
-          const duplicate = duplicateResponse(call, stepRecord);
-          if (duplicate) {
-            responseParts.push({
-              functionResponse: {
-                name: call.name,
-                ...(call.id ? { id: call.id } : {}),
-                response: duplicate,
-              },
-            });
-            save();
-            continue;
-          }
-          progress = true;
-          const { tool, result, error } = await executeWithRetry(call, stepRecord);
-          if (result && !error) {
-            const recs = sourceRecords(call.name, result);
-            if (recs.length) { task.sources = mergeSources(task.sources, recs); stepRecord.sources = mergeSources(stepRecord.sources||[], recs); }
-          }
-          if (result?.artifact) {
-            result.artifact.verification = verifyArtifact(result.artifact);
-            artifacts.push(result.artifact);
-            emit({ event: "artifact", status: "created", step, artifact: result.artifact });
-          }
-          const response = error ? { error } : modelToolResult(tool, result);
-          rememberCall(call, tool, !error, response);
-          responseParts.push({
-            functionResponse: {
-              name: call.name,
-              ...(call.id ? { id: call.id } : {}),
-              response,
-            },
-          });
-          save();
-        }
-
-        stalledSteps = progress ? 0 : stalledSteps + 1;
-        task.loopGuard.stalledSteps = Math.max(task.loopGuard.stalledSteps, stalledSteps);
-        // Pace the model: on the last tool round, say so in-band so the
-        // next answer uses what it has instead of planning more calls.
-        const toolCallsLeft = maxToolCalls - task.steps.reduce((n, s) => n + s.tools.length, 0);
-        const stepsLeft = maxSteps - step;
-        if (responseParts.length > 0 && (stepsLeft <= 1 || toolCallsLeft <= 0)) {
-          const last = responseParts[responseParts.length - 1].functionResponse;
-          last.response = {
-            ...last.response,
-            budget: {
-              stepsLeft,
-              toolCallsLeft: Math.max(0, toolCallsLeft),
-              note: "Tool budget almost used up: prefer answering now with what you have.",
-            },
-          };
-        }
-        contents = [...contents, { role: "user", parts: responseParts }];
-        stepRecord.status = "completed";
-        emit({ event: "step", status: "completed", step, phase: "tools" });
-        save();
-        if (stalledSteps >= MAX_STALLED_STEPS) {
-          stopReason = "stalled";
-          break;
-        }
-        if (step === maxSteps) stopReason = "exhausted";
-      }
-
-      // Step budget exhausted, loop stalled, or empty answer: one
-      // forced-final call with tools disabled, answering from results.
-      if (!finalText.trim()) {
-        const verifyRecord = { step: task.steps.length + 1, status: "running", tools: [], phase: "final" };
-        task.steps.push(verifyRecord);
-        emit({ event: "step", status: "started", step: verifyRecord.step, phase: "final" });
-        const finalContents = stopReason
-          ? [...contents, { role: "user", parts: [{ text: FINAL_ANSWER_NUDGES[stopReason] }] }]
-          : contents;
-        const reply = await callModel(finalContents, "NONE");
-        finalText = reply.text || "";
-        verifyRecord.status = "completed";
-        emit({ event: "step", status: "completed", step: verifyRecord.step, phase: "final" });
-      }
-      if (stopReason) task.stopReason = stopReason;
-    } catch (err) {
-      const fallbackText = await finishWithFallback(err, contents);
-      if (fallbackText === null) throw err;
-      finalText = fallbackText;
-      if (stopReason) task.stopReason = stopReason;
-      emit({
-        event: "step", status: "completed", phase: "fallback",
-        provider: task.fallback.provider,
-      });
-    }
-
-    // Strip invented sandbox: links and retrieval-date claims before
-    // verification/footer: the footer below is the only place a
-    // retrieval date may appear, from recorded source records.
-    finalText = sanitizeFinalText(finalText);
-
-    // Deterministic final verification.
-    const checks = [
-      { name: "answer_non_empty", ok: Boolean(finalText.trim()) },
-      { name: "step_budget", ok: task.steps.length <= maxSteps + 1 },
-      {
-        name: "artifacts_well_formed",
-        ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string" && a.content.length > 0 && a.verified === true && (typeof a.downloadUrl === "string" && a.downloadUrl || a.encoding === "base64")),
-      },
-    ];
-    emit({
-      event: "step", status: checks.every((c) => c.ok) ? "completed" : "failed",
-      phase: "verify", checks,
-    });
-
-    if (task.sources.some(s=>s.kind!=="browser_page")) {
-      task.verification = verifyResearch(finalText, task.sources);
-      // Honest gate: unverified research is labelled, never upgraded.
-      if (finalText.trim()) finalText += deliveryFooter({sources:task.sources, artifacts:task.artifacts, verification:task.verification, arabic:/[\u0600-\u06FF]/.test(finalText)});
-    } else if (artifacts.some(a=>a.verification?.status==="failed") && finalText.trim()) {
-      finalText += deliveryFooter({artifacts:task.artifacts, arabic:/[\u0600-\u06FF]/.test(finalText)});
-    }
-    if (!finalText.trim()) {
-      if (artifacts.length > 0) {
-        finalText = `Created ${artifacts.map((a) => a.filename).join(", ")} — attached for download.`;
+    if (manifestStore) {
+      manifest = await manifestStore.load();
+      if (!manifest) {
+        // Genesis commit before any model/tool work: recovery can
+        // rebuild exact contents even if the first round crashes.
+        manifest = await manifestStore.newManifest({
+          initialContents: cloneJson(contents),
+          model: effectiveModel || null,
+          maxSteps,
+          maxToolCalls,
+        });
+        await commitManifest();
       } else {
-        throw new ProviderError(
-          502,
-          "provider_empty_response",
-          "The AI provider returned an empty response. Please try again."
-        );
+        // Recovery: genesis budgets/model win so rounds, invocation
+        // ids and budget notes stay exact across attempts.
+        if (Number.isInteger(manifest.genesis.maxSteps)) {
+          maxSteps = clampInt(manifest.genesis.maxSteps, MAX_STEPS, 1, MAX_STEPS);
+          task.maxSteps = maxSteps;
+        }
+        if (Number.isInteger(manifest.genesis.maxToolCalls)) {
+          maxToolCalls = clampInt(manifest.genesis.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
+        }
+        if (manifest.genesis.model) {
+          effectiveModel = manifest.genesis.model;
+          task.model = effectiveModel;
+        }
+        const recovered = reconstructFromManifest();
+        contents = recovered.contents;
+        recoveredIncomplete = recovered.incompleteRound;
+        stopReason = recovered.stopReason;
+        startStep = manifest.rounds.length + 1;
+        if (manifest.final) {
+          // Sealed recovery: actual final text/artifacts/sources/
+          // verification, no model or tool call. The original run
+          // already cleaned up its browser session (or it expired);
+          // never fire a tool here.
+          sealedRecovery = true;
+          finalText = manifest.final.text;
+          artifacts.length = 0;
+          for (const artifact of manifest.final.artifacts || []) {
+            artifacts.push(cloneJson(artifact));
+          }
+          task.sources = cloneJson(manifest.final.sources || []);
+          task.verification = manifest.final.verification?.research ?? null;
+          finalChecks = manifest.final.verification?.checks || [];
+          toolsUsed = Boolean(manifest.final.toolsUsed);
+          if (manifest.final.fallback) task.fallback = manifest.final.fallback;
+          if (manifest.final.stopReason) task.stopReason = manifest.final.stopReason;
+          task.provider = manifest.final.providerId || "gemini";
+          if (manifest.final.model) task.model = manifest.final.model;
+          activeBrowserSessionId = null;
+          activeBrowserUrl = null;
+          activeBrowserRequestedUrl = null;
+          task.manifest = {
+            enabled: true, revision: manifest.revision,
+            rounds: manifest.rounds.length, sealed: true,
+            recovered: "sealed",
+          };
+          save();
+        }
+      }
+    }
+
+    if (!sealedRecovery) {
+      try {
+        // Resume an incomplete recovered round first: terminal
+        // invocations are exact stored parts, nonterminal ones
+        // execute (or unknown-policy) — completed rounds and the
+        // model turn that produced this round are never regenerated.
+        if (recoveredIncomplete) {
+          const { round, stepRecord, invocations } = recoveredIncomplete;
+          emit({ event: "step", status: "started", step: round.round, maxSteps, recovered: true });
+          toolsUsed = true;
+          const { responseParts, progress } =
+            await processRound(invocations, stepRecord);
+          contents = [
+            ...contents,
+            cloneJson(manifestRound(round.round).modelContent),
+            { role: "user", parts: responseParts },
+          ];
+          stepRecord.status = "completed";
+          emit({ event: "step", status: "completed", step: round.round, phase: "tools", recovered: true });
+          save();
+          stalledSteps = progress ? 0 : 1;
+          // A prior completed round with no progress + this one
+          // stalls the loop exactly as in a single run.
+          const prior = manifest.rounds[round.round - 2];
+          if (!progress && prior?.progress === false) {
+            stalledSteps = MAX_STALLED_STEPS;
+          }
+          task.loopGuard.stalledSteps =
+            Math.max(task.loopGuard.stalledSteps, stalledSteps);
+          if (stalledSteps >= MAX_STALLED_STEPS) stopReason = "stalled";
+          else if (round.round >= maxSteps) stopReason = "exhausted";
+          startStep = round.round + 1;
+        }
+
+        if (!stopReason) {
+          for (let step = startStep; step <= maxSteps; step++) {
+            const stepRecord = { step, status: "running", tools: [] };
+            task.steps.push(stepRecord);
+            emit({ event: "step", status: "started", step, maxSteps });
+
+            const lastUser = [...(messages || [])].reverse().find((m) => m.role === "user")?.content || "";
+            const forceTool = step === 1 && declarations.length &&
+              /(browser|متصفح|screenshot|لقطة شاشة)/i.test(String(lastUser));
+            const reply = await callModel(contents, forceTool ? "ANY" : "AUTO");
+            if (reply.functionCalls.length === 0) {
+              finalText = reply.text || "";
+              stepRecord.status = "completed";
+              emit({ event: "step", status: "completed", step, phase: "answer" });
+              save();
+              break;
+            }
+
+            toolsUsed = true;
+            // Prepare + write-ahead commit the whole round before
+            // any invocation; exact modelContent is stored verbatim.
+            const invocations = await prepareRound(reply, step);
+            const { responseParts, progress } =
+              await processRound(invocations, stepRecord);
+            const modelContent = manifestStore
+              ? cloneJson(manifestRound(step).modelContent)
+              : reply.modelContent;
+            if (modelContent) contents = [...contents, modelContent];
+            contents = [...contents, { role: "user", parts: responseParts }];
+
+            stalledSteps = progress ? 0 : stalledSteps + 1;
+            task.loopGuard.stalledSteps =
+              Math.max(task.loopGuard.stalledSteps, stalledSteps);
+            stepRecord.status = "completed";
+            emit({ event: "step", status: "completed", step, phase: "tools" });
+            save();
+            if (stalledSteps >= MAX_STALLED_STEPS) {
+              stopReason = "stalled";
+              break;
+            }
+            if (step === maxSteps) stopReason = "exhausted";
+          }
+        }
+
+        // Step budget exhausted, loop stalled, or empty answer: one
+        // forced-final call with tools disabled, answering from results.
+        if (!finalText.trim()) {
+          const verifyRecord = { step: task.steps.length + 1, status: "running", tools: [], phase: "final" };
+          task.steps.push(verifyRecord);
+          emit({ event: "step", status: "started", step: verifyRecord.step, phase: "final" });
+          const finalContents = stopReason
+            ? [...contents, { role: "user", parts: [{ text: FINAL_ANSWER_NUDGES[stopReason] }] }]
+            : contents;
+          const reply = await callModel(finalContents, "NONE");
+          finalText = reply.text || "";
+          verifyRecord.status = "completed";
+          emit({ event: "step", status: "completed", step: verifyRecord.step, phase: "final" });
+        }
+        if (stopReason) task.stopReason = stopReason;
+      } catch (err) {
+        // Manifest failures are never papered over by a fallback
+        // provider: the round/attempt did not durably record, so the
+        // honest outcome is the retryable manifest error itself.
+        if (err instanceof ManifestError) throw err;
+        const fallbackText = await finishWithFallback(err, contents);
+        if (fallbackText === null) throw err;
+        finalText = fallbackText;
+        if (stopReason) task.stopReason = stopReason;
+        emit({
+          event: "step", status: "completed", phase: "fallback",
+          provider: task.fallback.provider,
+        });
+      }
+
+      // Strip invented sandbox: links and retrieval-date claims before
+      // verification/footer: the footer below is the only place a
+      // retrieval date may appear, from recorded source records.
+      finalText = sanitizeFinalText(finalText);
+
+      // Deterministic final verification.
+      finalChecks = [
+        { name: "answer_non_empty", ok: Boolean(finalText.trim()) },
+        { name: "step_budget", ok: task.steps.length <= maxSteps + 1 },
+        {
+          name: "artifacts_well_formed",
+          ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string" && a.content.length > 0 && a.verified === true && (typeof a.downloadUrl === "string" && a.downloadUrl || a.encoding === "base64")),
+        },
+      ];
+      emit({
+        event: "step", status: finalChecks.every((c) => c.ok) ? "completed" : "failed",
+        phase: "verify", checks: finalChecks,
+      });
+
+      if (task.sources.some(s => s.kind !== "browser_page")) {
+        task.verification = verifyResearch(finalText, task.sources);
+        // Honest gate: unverified research is labelled, never upgraded.
+        if (finalText.trim()) finalText += deliveryFooter({ sources: task.sources, artifacts: task.artifacts, verification: task.verification, arabic: /[\u0600-\u06FF]/.test(finalText) });
+      } else if (artifacts.some(a => a.verification?.status === "failed") && finalText.trim()) {
+        finalText += deliveryFooter({ artifacts: task.artifacts, arabic: /[\u0600-\u06FF]/.test(finalText) });
+      }
+      if (!finalText.trim()) {
+        if (artifacts.length > 0) {
+          finalText = `Created ${artifacts.map((a) => a.filename).join(", ")} — attached for download.`;
+        } else {
+          throw new ProviderError(
+            502,
+            "provider_empty_response",
+            "The AI provider returned an empty response. Please try again."
+          );
+        }
+      }
+
+      // Final-answer seal: actual text/artifacts/sources/verification
+      // durable before return (browser cleanup in the finally still
+      // runs before the caller sees the result). A seal failure is
+      // retryable; recovery regenerates only the unsealed final.
+      if (manifestStore) {
+        manifest.final = {
+          sealedAt: new Date().toISOString(),
+          text: finalText,
+          artifacts: cloneJson(artifacts),
+          sources: cloneJson(task.sources),
+          verification: {
+            checks: cloneJson(finalChecks),
+            research: cloneJson(task.verification),
+          },
+          providerId: task.fallback?.provider || "gemini",
+          model: task.fallback?.model || effectiveModel || null,
+          toolsUsed,
+          stopReason: stopReason || null,
+          fallback: task.fallback ? cloneJson(task.fallback) : null,
+        };
+        await commitManifest();
       }
     }
 
@@ -1045,9 +1719,14 @@ export async function runAgent(opts = {}) {
     });
     failure.task = JSON.parse(JSON.stringify(task));
     failure.artifacts = artifacts;
+    failure.sources = task.sources;
+    failure.verification = task.verification;
     failure.toolsUsed = toolsUsed;
-    // Fallback to plain providers is only safe before any tool ran.
-    failure.preToolFailure = !toolsUsed && !cancelled;
+    // Fallback to plain providers is only safe before any tool ran,
+    // and never for a manifest failure (that outcome must stay the
+    // honest retryable manifest error, not an unsealed answer).
+    failure.preToolFailure =
+      !toolsUsed && !cancelled && !(failure instanceof ManifestError);
     throw failure;
   }
 
@@ -1063,9 +1742,11 @@ export async function runAgent(opts = {}) {
   });
   return {
     text: finalText,
-    providerId: task.fallback?.provider || "gemini",
-    model: task.fallback?.model || model,
+    providerId: task.fallback?.provider || task.provider || "gemini",
+    model: task.fallback?.model || effectiveModel,
     artifacts,
+    sources: task.sources,
+    verification: task.verification,
     task: JSON.parse(JSON.stringify(task)),
     toolsUsed,
   };

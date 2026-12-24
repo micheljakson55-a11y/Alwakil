@@ -262,10 +262,10 @@ test("quota: day rolls over at midnight Riyadh (UTC+3)", () => {
   assert.equal(quotaDay(Date.UTC(2026, 11, 24, 21, 1)), "2026-12-25");
 });
 
-test("quota: KV failure fails open", async () => {
+test("quota: KV failure fails closed", async () => {
   const env = { RATE_LIMIT: { async get() { throw new Error("kv down"); }, async put() {} } };
   const r = await checkDailyQuota(env, { ip: "1.1.1.1" });
-  assert.equal(r.allowed, true);
+  assert.equal(r.allowed, false);
   assert.equal(r.degraded, true);
 });
 

@@ -18,11 +18,18 @@
 //                        owner/task/context fields are rejected first
 //   }
 //
-// Execution path (executeTool): known tool? -> configured? -> schema
-// validation -> tool.validate -> approval gate -> handler. Model
-// supplied arguments never reach a handler unvalidated, and disabled
-// adapters (browser/code/execute/order) refuse with an honest 503
-// instead of pretending. Only enabled tools are declared to Gemini.
+// Execution path: prepareToolCall (known tool? -> configured? ->
+// schema validation -> tool.validate -> approval gate; NEVER the
+// handler) then executePreparedTool (handler only). executeTool is
+// the prepare+execute wrapper preserving the original throwing
+// contract. The split lets the orchestrator write a manifest round
+// ahead of any invocation: prepared errors are honest tool responses
+// recorded before execution, and a recovered prepared invocation can
+// execute its exact validated args without re-deciding approval.
+// Model supplied arguments never reach a handler unvalidated, and
+// disabled adapters (browser/code/execute/order) refuse with an
+// honest 503 instead of pretending. Only enabled tools are declared
+// to Gemini.
 
 import { ToolError, isRetryableToolError } from "./errors.js";
 import { validateAgainstSchema, toGeminiParameters } from "./validate.js";
@@ -91,37 +98,72 @@ export function geminiFunctionDeclarations(env, registry = toolRegistry) {
   }));
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
-  const tool = registry?.get?.(name);
-  if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${name}".`);
-  if (!tool.isConfigured(env)) {
-    throw new ToolError(
-      503,
-      "tool_not_configured",
-      `${name} is not enabled yet. Say so honestly and help plan or prepare instead; do not claim it was done.`
+// Prepare one tool call without executing it. Returns either
+//   { ok: true, name, args: cleanArgs, tool }
+// or
+//   { ok: false, name, args: rawArgs, error }
+// where error is exactly what executeTool used to throw for unknown
+// tool / not configured / schema / custom validate / approval
+// failures. The handler is never invoked here, and tool.validate /
+// evaluateApproval are pure by contract.
+export function prepareToolCall(registry, { name, args, env } = {}) {
+  const rawArgs = args ?? {};
+  try {
+    const tool = registry?.get?.(name);
+    if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${name}".`);
+    if (!tool.isConfigured(env)) {
+      throw new ToolError(
+        503,
+        "tool_not_configured",
+        `${name} is not enabled yet. Say so honestly and help plan or prepare instead; do not claim it was done.`
+      );
+    }
+    const schemaClean = validateAgainstSchema(
+      tool.inputSchema || { type: "object" },
+      rawArgs
     );
+    const clean = tool.validate ? tool.validate(schemaClean) : schemaClean;
+    const gate = evaluateApproval({ tool, args: clean });
+    if (gate.decision !== "allow") {
+      throw new ToolError(
+        403,
+        gate.reason,
+        gate.decision === "needs_approval"
+          ? `${name} needs the user's explicit approval, which is not available yet. Ask the user to confirm the exact action, and do not claim it was done.`
+          : `${name} is not allowed.`
+      );
+    }
+    return { ok: true, name, args: clean, tool };
+  } catch (error) {
+    return { ok: false, name, args: rawArgs, error };
   }
-  const schemaClean = validateAgainstSchema(
-    tool.inputSchema || { type: "object" },
-    args ?? {}
-  );
-  const clean = tool.validate ? tool.validate(schemaClean) : schemaClean;
-  const gate = evaluateApproval({ tool, args: clean });
-  if (gate.decision !== "allow") {
-    throw new ToolError(
-      403,
-      gate.reason,
-      gate.decision === "needs_approval"
-        ? `${name} needs the user's explicit approval, which is not available yet. Ask the user to confirm the exact action, and do not claim it was done.`
-        : `${name} is not allowed.`
-    );
+}
+
+// Execute a prepared call: handler only, with the exact prepared
+// args. A failed preparation rethrows its recorded error. A prepared
+// call reconstructed from the write-ahead manifest ({ ok:true, name,
+// args } with no tool ref) resolves the handler by name and does NOT
+// re-run schema/validate/approval — that decision was made and
+// persisted before the original execution attempt.
+export async function executePreparedTool(registry, prepared, { env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
+  if (!prepared?.ok) {
+    throw prepared?.error ||
+      new ToolError(400, "unknown_tool", `Unknown tool "${prepared?.name}".`);
   }
+  const tool = prepared.tool || registry?.get?.(prepared.name);
+  if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${prepared.name}".`);
   // Re-canonicalize at the handler boundary: exact fields only,
-  // frozen, malformed -> null. Model args (`clean`) have no path
-  // into this value.
-  return tool.handler(clean, {
+  // frozen, malformed -> null. Model args have no path into this value.
+  return tool.handler(prepared.args, {
     env, signal, fetchImpl, origin, projectStore,
     projectContext: normalizeProjectContext(projectContext),
+  });
+}
+
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext } = {}) {
+  const prepared = prepareToolCall(registry, { name, args, env });
+  return executePreparedTool(registry, prepared, {
+    env, signal, fetchImpl, origin, projectStore, projectContext,
   });
 }
 

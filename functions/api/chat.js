@@ -130,6 +130,7 @@ import { checkDailyQuota } from "../_security/quota.js";
 import { createChatLog, logOnComplete } from "../_security/log.js";
 import { guestBindingError, isBackgroundWorker, toPublicStoredTask } from "../_security/gate.js";
 import { handleBackgroundStep } from "../_security/idempotency.js";
+import { handleForegroundIdempotent } from "../_security/foreground-idempotency.js";
 import {
   foregroundProjectContext, normalizeProjectContext,
 } from "../_security/project-context.js";
@@ -1402,7 +1403,7 @@ async function handleChat(context, log) {
       execute: (projectContext) => handleChatInner(context, log, projectContext),
     });
   }
-  return handleChatInner(context, log);
+  return handleForegroundIdempotent({ request, env, execute: () => handleChatInner(context, log) });
 }
 
 // backgroundProjectContext is server-internal: it arrives only from

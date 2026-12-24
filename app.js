@@ -50,7 +50,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -2218,8 +2218,8 @@
     { icon: "M8 6l-6 6 6 6M16 6l6 6-6 6", title: "toolCode", desc: "toolCodeDesc", status: "via", action: "code" },
     { icon: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z", title: "toolImageGen", desc: "toolImageGenDesc", status: "soon" },
     { icon: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3", title: "toolVoice", desc: "toolVoiceDesc", status: "available", action: "voice" },
-    { icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z", title: "toolSearch", desc: "toolSearchDesc", status: "soon" },
-    { icon: "M12 3v3M5 21v-3a7 7 0 0 1 14 0v3M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", title: "toolAgents", desc: "toolAgentsDesc", status: "soon" }
+    { icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z", title: "toolSearch", desc: "toolSearchDesc", status: "via", action: "search" },
+    { icon: "M12 3v3M5 21v-3a7 7 0 0 1 14 0v3M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", title: "toolAgents", desc: "toolAgentsDesc", status: "via", action: "agents" }
   ];
   function renderTools() {
     els.toolGrid.textContent = "";
@@ -2255,8 +2255,10 @@
       /* Dictation writes into the composer without focusing it, so the
          on-screen keyboard does not pop up over the mic flow. */
       startDictation();
-    } else if (action === "writing" || action === "code") {
-      els.composerInput.value = t(action === "writing" ? "promptWriting" : "promptCode");
+    } else if (action === "writing" || action === "code" || action === "search" || action === "agents") {
+      els.composerInput.value = t(action === "writing" ? "promptWriting"
+        : action === "code" ? "promptCode"
+        : action === "search" ? "promptSearch" : "promptAgents");
       autoResize(); els.composerInput.focus();
     } else {
       els.composerInput.focus();
@@ -3741,6 +3743,51 @@
     window.location.reload();
   });
 
+  /* Server-data deletion + feedback (/api/account). Both need the
+     signed session bound to this guest; apiJson starts one (with
+     Turnstile when configured) and retries once on session_required.
+     Deletion clears the local mirrors of server state only on a
+     confirmed complete response; chats/preferences on this device
+     are untouched, as the Settings copy says. */
+  function accountNote(el, msg) { if (el) el.textContent = msg; }
+  if (els.deleteServerBtn) els.deleteServerBtn.addEventListener("click", function () {
+    if (!window.confirm(t("confirmDeleteServer"))) return;
+    els.deleteServerBtn.disabled = true;
+    accountNote(els.serverDataNote, "");
+    apiJson("/api/account", { method: "POST", timeoutMs: 60000,
+      body: { action: "delete", confirm: "DELETE", guestId: guest.id } })
+      .then(function (data) {
+        var total = data && typeof data.total === "number" ? data.total : 0;
+        if (data && data.complete) {
+          prefs.memories = []; savePrefs(); renderMemories();
+          serverTasks = []; cacheServerTasks(); renderServerTasks(true);
+          try { localStorage.removeItem("fateen_session_exp_v1"); } catch (e) { /* ignore */ }
+          accountNote(els.serverDataNote, t("deleteServerDone") + " (" + total + ")");
+        } else {
+          accountNote(els.serverDataNote, t("deleteServerPartial") + " (" + total + ")");
+        }
+      }, function (err) {
+        accountNote(els.serverDataNote,
+          err && err.status === 207 ? t("deleteServerPartial") : t("deleteServerFailed"));
+      })
+      .then(function () { els.deleteServerBtn.disabled = false; });
+  });
+  if (els.feedbackBtn) els.feedbackBtn.addEventListener("click", function () {
+    var message = els.feedbackInput ? els.feedbackInput.value.trim() : "";
+    if (message.length < 3) { accountNote(els.feedbackNote, t("feedbackTooShort")); return; }
+    els.feedbackBtn.disabled = true;
+    accountNote(els.feedbackNote, "");
+    apiJson("/api/account", { method: "POST",
+      body: { action: "feedback", message: message, lang: prefs.lang, guestId: guest.id } })
+      .then(function () {
+        if (els.feedbackInput) els.feedbackInput.value = "";
+        accountNote(els.feedbackNote, t("feedbackDone"));
+      }, function (err) {
+        accountNote(els.feedbackNote, apiErrorMessage(err, "feedbackFailed"));
+      })
+      .then(function () { els.feedbackBtn.disabled = false; });
+  });
+
   /* ---------------- offline indicator ---------------- */
   function renderOnline() {
     if (els.offlineBanner) els.offlineBanner.hidden = navigator.onLine !== false;
@@ -3984,18 +4031,7 @@
       finishFtue();
     });
     on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
-    on("ftuePrivacyBtn", function () {
-      els.ftueLegalText.hidden = false; els.ftueLegalText.dataset.legalKey = "ftuePrivacyText"; els.ftueLegalText.textContent = t("ftuePrivacyText");
-    });
-    on("ftueTermsBtn", function () {
-      els.ftueLegalText.hidden = false; els.ftueLegalText.dataset.legalKey = "ftueTermsText"; els.ftueLegalText.textContent = t("ftueTermsText");
-    });
-    on("landingPrivacyBtn", function () {
-      if (els.landingLegalText) { els.landingLegalText.hidden = false; els.landingLegalText.dataset.legalKey = "ftuePrivacyText"; els.landingLegalText.textContent = t("ftuePrivacyText"); }
-    });
-    on("landingTermsBtn", function () {
-      if (els.landingLegalText) { els.landingLegalText.hidden = false; els.landingLegalText.dataset.legalKey = "ftueTermsText"; els.landingLegalText.textContent = t("ftueTermsText"); }
-    });
+    /* Privacy/Terms are plain links to /privacy.html and /terms.html. */
     if (els.replayIntroBtn) els.replayIntroBtn.addEventListener("click", function () {
       closePanels(true);
       closeSidebar();

@@ -896,3 +896,18 @@ invocation ids yet, and in-memory `projectStore` behavior is
 unchanged. Covered by `tests/idempotency.test.mjs` and
 `tests/project-context.test.mjs` (mock/unit evidence, not production
 deployment).
+
+
+## Agent pillars batch (2026-12-24)
+
+See `docs/agent-pillars-plan.md`. Implemented as one coherent batch:
+server invocation IDs, prepare/execute separation, write-ahead manifest
+(blobs first, SHA-256 verified, recoverability re-read before execution,
+exact Gemini modelContent/functionResponse, final-answer seal), browser
+unknown outcomes never auto-repeated for click/type, persistent KV project
+store with operation state machine/counters/secret rejection/task-project
+association, foreground scoped idempotency, quota fail-closed on KV error,
+stronger browser consequential approval, honest UI promises, legal pages,
+server-side guest delete and minimal feedback. KV remains best-effort (no
+CAS); Durable Object/D1 atomicity is required before send/purchase tools.
+Subscriptions, paid accounts and cosmetic menus remain later work.
