@@ -1,0 +1,28 @@
+// GET /api/config — public, non-secret client configuration.
+//
+// Lets the frontend learn, without a redeploy, whether the owner has
+// turned on bot protection:
+//   { turnstileSiteKey: string|null,  // TURNSTILE_SITE_KEY (public by design)
+//     sessionRequired: boolean,       // REQUIRE_SESSION=1
+//     dailyLimit: number|null }       // DAILY_LIMIT when the KV quota is on
+// Never returns secrets. With nothing configured the app behaves exactly
+// as before (no widget, no session).
+
+import { envString, flagOn, errorResponse, jsonResponse } from "../_security/flags.js";
+import { quotaLimits } from "../_security/quota.js";
+
+export function publicConfig(env) {
+  const siteKey = envString(env, "TURNSTILE_SITE_KEY");
+  return {
+    turnstileSiteKey: siteKey || null,
+    sessionRequired: flagOn(env, "REQUIRE_SESSION"),
+    dailyLimit: env?.RATE_LIMIT ? quotaLimits(env).session : null,
+  };
+}
+
+export async function onRequest({ request, env }) {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return errorResponse(405, "method_not_allowed", "Only GET is supported.", { Allow: "GET, HEAD" });
+  }
+  return jsonResponse(publicConfig(env));
+}

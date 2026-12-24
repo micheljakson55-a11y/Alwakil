@@ -11,11 +11,13 @@
 //      links expire (7 days) and very large files are refused.
 //      Bind R2 (FATEEN_FILES) for durable storage; no code change.
 //
-// Signing key: env.FILE_SIGNING_SECRET if set, otherwise derived
-// from GEMINI_API_KEY with domain separation (HMAC over a fixed
-// label). The derived key never leaves the server; set a dedicated
-// FILE_SIGNING_SECRET in production so rotating the Gemini key does
-// not invalidate outstanding links.
+// Signing key: env.FILE_SIGNING_SECRET if set. Only when it is NOT set
+// (legacy deployments) is a key derived from GEMINI_API_KEY with domain
+// separation (HMAC over a fixed label). Once FILE_SIGNING_SECRET is set
+// the Gemini-derived key is neither used to sign nor accepted when
+// verifying, so rotating the Gemini key and the signing secret are
+// independent, and links signed with the old derived key stop working
+// (they expire after 7 days anyway).
 
 import { ToolError } from "./errors.js";
 
@@ -50,13 +52,13 @@ export async function sha256Hex(bytes) {
 }
 
 function secretVariants(env) {
-  // Cross-isolate robustness: signing prefers FILE_SIGNING_SECRET,
-  // but verification accepts either configured secret (and trimmed /
-  // unquoted dashboard-paste variants). A Pages deployment or env
-  // propagation skew between the chat isolate that signed a link
-  // and the download isolate must not invalidate it.
+  // FILE_SIGNING_SECRET, when configured, is the ONLY accepted key;
+  // the GEMINI_API_KEY-derived key is the legacy fallback used only
+  // when no dedicated secret exists. Trimmed / unquoted dashboard-paste
+  // variants of the chosen secret are still accepted for robustness.
+  const dedicated = env?.FILE_SIGNING_SECRET != null && String(env.FILE_SIGNING_SECRET).trim() !== "";
   const out = [];
-  for (const raw of [env?.FILE_SIGNING_SECRET, env?.GEMINI_API_KEY]) {
+  for (const raw of dedicated ? [env.FILE_SIGNING_SECRET] : [env?.GEMINI_API_KEY]) {
     if (raw == null || String(raw) === "") continue;
     const value = String(raw);
     const trimmed = value.trim().replace(/^["']|["']$/g, "").trim();

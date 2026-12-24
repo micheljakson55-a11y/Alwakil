@@ -887,3 +887,8 @@ body.ftue-open .skip-link{display:none}
   margin-top:12px;color:var(--faint);font-size:12.5px}
 @media (forced-colors:active){.task-card,.task-artifact-btn{border:1px solid ButtonText}
   .task-step-icon.is-completed{background:Highlight;color:HighlightText}}
+
+/* Cloudflare Turnstile (only rendered when the owner enables it; usually
+   invisible, shown only if Cloudflare needs a click). */
+.turnstile-box{position:fixed;inset-block-end:96px;inset-inline-start:50%;transform:translateX(-50%);z-index:1000}
+[dir="rtl"] .turnstile-box{transform:translateX(50%)}

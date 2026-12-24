@@ -56,8 +56,11 @@ test("_headers: security + cache rules", () => {
     "Cache-Control: no-store",
     "/icons/*",
   ]) assert.ok(h.includes(needle), `missing ${needle}`);
-  // CSP must not allow arbitrary script origins
-  assert.ok(!/script-src[^;]*https:/.test(h));
+  // CSP must not allow arbitrary script origins: the only external
+  // script origin is Cloudflare Turnstile (loaded only when configured).
+  const scriptSrc = h.match(/script-src([^;]*)/)[1];
+  assert.ok(!/https:/.test(scriptSrc.replace(" https://challenges.cloudflare.com", "")), scriptSrc);
+  assert.match(h, /frame-src https:\/\/challenges\.cloudflare\.com;/);
 });
 
 test("index.html: SEO/social/PWA meta + no duplicate ids", () => {
@@ -147,7 +150,7 @@ test("redesign: stop is icon-only, fonts + CSP aligned", () => {
   assert.match(html, /family=Inter/);
   assert.match(h, /style-src[^;]*https:\/\/fonts\.googleapis\.com/);
   assert.match(h, /font-src 'self' https:\/\/fonts\.gstatic\.com/);
-  assert.ok(!/script-src[^;]*https:/.test(h));
+  assert.ok(!/script-src[^;]*https:(?!\/\/challenges\.cloudflare\.com[ ;])/.test(h));
   // Modern message/composer hooks
   for (const cls of [".suggestion-icon", ".typing-dots", ".composer:focus-within"]) {
     assert.ok(css.includes(cls), `missing ${cls}`);

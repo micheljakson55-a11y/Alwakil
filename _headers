@@ -1,6 +1,11 @@
 # Cloudflare Pages headers — security + caching.
 # CSP: no inline scripts (theme-init.js is external). Only external origins:
-# Google Fonts CSS (fonts.googleapis.com) + font files (fonts.gstatic.com).
+# Google Fonts CSS (fonts.googleapis.com) + font files (fonts.gstatic.com),
+# and Cloudflare Turnstile (challenges.cloudflare.com: script + iframe).
+# app.js loads the Turnstile script ONLY when /api/config returns a
+# TURNSTILE_SITE_KEY, so with the flag off nothing extra is ever fetched;
+# the origin is allowed statically because _headers cannot read env vars
+# and turning Turnstile on must not need a redeploy.
 # style-src keeps 'unsafe-inline' for style attributes set by app.js;
 # data: images for attachment previews; connect-src 'self' (same-origin API).
 # NOTE: _headers applies to static assets only — /api/* Functions set their
@@ -13,7 +18,7 @@
   Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=(), usb=(), display-capture=(), autoplay=(), encrypted-media=(), gyroscope=(), magnetometer=(), midi=(), picture-in-picture=(), screen-wake-lock=(), xr-spatial-tracking=()
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src 'none'; font-src 'self' https://fonts.gstatic.com; media-src 'none'; object-src 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; frame-src https://challenges.cloudflare.com; font-src 'self' https://fonts.gstatic.com; media-src 'none'; object-src 'none'
 
 # HTML + service worker: always revalidate so updates land immediately.
 /index.html

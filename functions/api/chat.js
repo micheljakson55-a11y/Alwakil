@@ -4,7 +4,9 @@
 //   {
 //     "messages":    [{ "role": "user" | "assistant", "content": "..." }],
 //     "model":       "gemini-flash-lite-latest" | "gemini-2.5-flash",
-//                    (optional, defaults to gemini-flash-lite-latest)
+//                    (optional, defaults to gemini-flash-lite-latest; the
+//                    client-facing id is mapped server-side to a pinned
+//                    model version, see _providers/gemini.js)
 //     "memory":      "optional user context string" (or string[] / object),
 //     "attachments": [{ "mimeType": "image/png", "data": "<base64>",
 //                       "name": "optional.png" }],
@@ -15,9 +17,14 @@
 //
 // Agent mode: when Gemini is configured (and "agent" is not false),
 // the request runs through the agent orchestrator (_agent): Gemini
-// function calling over the enabled tools (web_search, fetch_page,
-// create_file; browser/code/execute/order adapters are disabled and
-// never declared). Streaming replies interleave task events with the
+// function calling over the tools enabled for this deployment. Always
+// on: web_search, fetch_page, create_file. Browser tools (browser_*)
+// are live when BROWSER_RUNTIME_URL + BROWSER_RUNTIME_TOKEN point at
+// the browser runtime (browser-worker/); the code tools (create_project,
+// write_code, execute_code, run_tests, ...) are live via the public
+// Wandbox / Judge0 sandboxes (see _tools/code.js). Tools that are not
+// configured (and the execute/order adapters) are never declared.
+// Streaming replies interleave task events with the
 // usual text chunks, so existing clients that only read {"text"}
 // keep working unchanged. Each orchestrator event
 // {type:"task",event:"plan"|"step"|"tool"|"artifact"|"error"|"done"}
@@ -37,9 +44,21 @@
 // involved, so an ordinary no-tool answer stays plain chat with no
 // task card. Non-streaming agent replies are JSON
 // { text, model, provider, artifacts, task } with artifacts/task in
-// the same frontend shape (task also keeps backend metadata such as
-// persistence; see _agent/storage.js for the D1/KV/R2 persistence
-// interfaces — nothing is stored durably yet).
+// the same frontend shape. Internal task metadata (toolsAvailable,
+// step budgets, persistence, loop-guard and cleanup counters, the
+// fallback provider list) is stripped from everything sent to the
+// client unless DEBUG_TASKS=1. Nothing is stored durably yet (see
+// _agent/storage.js for the planned D1/KV/R2 interfaces).
+//
+// Access control (all OFF until the owner sets the env vars; see
+// .dev.vars.example and the README "Phase 1 hardening" section):
+//   - Same-origin only; STRICT_ORIGIN=1 also refuses a missing Origin.
+//   - REQUIRE_SESSION=1: a signed guest session cookie (SESSION_SECRET,
+//     issued by POST /api/session after Turnstile) is required.
+//   - KV binding RATE_LIMIT: per-session/per-IP daily quota
+//     (DAILY_LIMIT, default 50); otherwise only the in-memory
+//     per-minute limit below applies.
+//   - One JSON log line per request (_security/log.js), no user content.
 // If Gemini fails BEFORE any tool ran, the request falls back to
 // plain-chat providers; after a tool has run there is no fallback.
 //
@@ -74,6 +93,11 @@ import {
 } from "../_providers/index.js";
 import { agentCapabilityNote } from "../_tools/index.js";
 import { runAgent } from "../_agent/index.js";
+import { flagOn, originCheck } from "../_security/flags.js";
+import { sessionFromRequest } from "../_security/session.js";
+import { checkDailyQuota } from "../_security/quota.js";
+import { createChatLog, logOnComplete } from "../_security/log.js";
+import { resolveGeminiModel } from "../_providers/gemini.js";
 
 // ---------------------------------------------------------------- limits
 const LIMITS = {
@@ -360,20 +384,6 @@ function clientIp(request) {
   );
 }
 
-// Same-origin only: the frontend is served from this same Pages project,
-// so cross-origin browser calls are rejected and no
-// Access-Control-Allow-Origin header is ever emitted. Non-browser
-// clients (no Origin header) are allowed through to the other checks.
-function isCrossOrigin(request) {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
-  try {
-    return new URL(origin).origin !== new URL(request.url).origin;
-  } catch {
-    return true;
-  }
-}
-
 function toErrorResponse(err) {
   if (err instanceof ValidationError) {
     return errorResponse(err.status, err.code, err.message);
@@ -387,7 +397,7 @@ function toErrorResponse(err) {
   return errorResponse(500, "internal_error", "Something went wrong. Please try again.");
 }
 
-function sseResponse(firstChunk, iterator) {
+function sseResponse(firstChunk, iterator, log) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -407,6 +417,7 @@ function sseResponse(firstChunk, iterator) {
           err && typeof err.code === "string"
             ? { code: err.code, message: err.message }
             : { code: "stream_failed", message: "The response was interrupted. Please try again." };
+        log?.error(safe.code);
         try {
           send(JSON.stringify({ error: safe }));
         } catch {
@@ -530,6 +541,84 @@ export function toFrontendArtifact(artifact) {
         : {}),
     content: typeof artifact.content === "string" ? artifact.content : "",
   };
+}
+
+// ------------------------------------------------ public (client) view
+// Anonymous callers get only what the app renders. Internal metadata
+// (toolsAvailable, maxSteps/budgets, persistence and storage bindings,
+// loop guard, context compaction, model retries, browser cleanup
+// internals, verify checks, the fallback provider list) is dropped
+// unless DEBUG_TASKS=1. app.js reads: task {id,status,step,tool,
+// message,title,steps[{label,status}],browserUsage} and, on raw
+// events, taskId/event/status/step/phase/tool/argsPreview/summary/
+// error/durationMs/artifact(s)/browserUsage.
+const PUBLIC_EVENT_KEYS = [
+  "type", "event", "taskId", "at", "status", "step", "phase", "tool",
+  "argsPreview", "summary", "error", "durationMs", "artifact",
+  "artifacts", "browserUsage", "task", "text",
+];
+const PUBLIC_TASK_KEYS = ["id", "status", "step", "tool", "message", "title", "steps", "browserUsage"];
+
+function debugTasks(env) {
+  return flagOn(env, "DEBUG_TASKS");
+}
+
+function publicError(error) {
+  if (!error || typeof error !== "object") return undefined;
+  const out = {};
+  if (typeof error.code === "string") out.code = error.code;
+  if (typeof error.message === "string") out.message = error.message;
+  return out;
+}
+
+function publicBrowserUsage(usage) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined;
+  const out = {};
+  for (const [k, v] of Object.entries(usage)) {
+    if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+  }
+  return out;
+}
+
+export function toPublicTask(task, env) {
+  if (!task || typeof task !== "object" || debugTasks(env)) return task;
+  const out = {};
+  for (const key of PUBLIC_TASK_KEYS) {
+    if (task[key] === undefined) continue;
+    if (key === "steps") {
+      out.steps = Array.isArray(task.steps)
+        ? task.steps.map((st) => ({ label: st?.label, status: st?.status }))
+        : [];
+    } else if (key === "browserUsage") {
+      const usage = publicBrowserUsage(task.browserUsage);
+      if (usage) out.browserUsage = usage;
+    } else {
+      out[key] = task[key];
+    }
+  }
+  const err = publicError(task.error);
+  if (err) out.error = err;
+  return out;
+}
+
+export function toPublicEvent(payload, env) {
+  if (!payload || typeof payload !== "object" || debugTasks(env)) return payload;
+  const out = {};
+  for (const key of PUBLIC_EVENT_KEYS) {
+    if (payload[key] === undefined) continue;
+    if (key === "error") {
+      const err = publicError(payload.error);
+      if (err) out.error = err;
+    } else if (key === "task") {
+      out.task = toPublicTask(payload.task, env);
+    } else if (key === "browserUsage") {
+      const usage = publicBrowserUsage(payload.browserUsage);
+      if (usage) out.browserUsage = usage;
+    } else {
+      out[key] = payload[key];
+    }
+  }
+  return out;
 }
 
 // Backend task object (JSON replies / post-tool errors) -> frontend
@@ -758,7 +847,7 @@ export function createTaskEventTranslator() {
 // sent as ordinary {"text"} chunks, and post-tool failures are
 // reported in-band with task state and artifacts.
 async function agentStreamingResponse({
-  env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin,
+  env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -786,7 +875,8 @@ async function agentStreamingResponse({
     timeoutMs: agentTimeoutMs(env),
     fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
     onEvent: (event) => {
-      const payload = translator.translate(event);
+      log?.event(event);
+      const payload = toPublicEvent(translator.translate(event), env);
       buffered.push(payload);
       if (liveSend) liveSend(payload);
       if (event.event === "tool" || event.event === "artifact") {
@@ -802,16 +892,18 @@ async function agentStreamingResponse({
 
   if (!outcome) {
     // A tool is running: go live.
-    return sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
+    return sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log,
       setLiveSend: (send) => { liveSend = send; } });
   }
 
   cleanup();
   if (outcome.ok) {
+    noteAgentResult(log, outcome.result);
     return sseFromBuffered(buffered, outcome.result.text);
   }
 
   const err = outcome.err;
+  noteAgentError(log, err);
   if (adapterOpts.signal?.aborted) {
     return errorResponse(499, "client_disconnected", "The client disconnected.");
   }
@@ -820,18 +912,20 @@ async function agentStreamingResponse({
     if (fallbackChain.length > 0) {
       try {
         const started = await streamWithFallback(fallbackChain, plainOpts);
+        log?.clearError();
+        log?.set({ provider: started.providerId, model: started.model, fallback: true });
         const events = [
           ...buffered,
-          translator.translate({
+          toPublicEvent(translator.translate({
             type: "task",
             event: "error",
             taskId: err.task?.id,
             status: "fallback",
             error: safeStreamError(err),
             fallback: fallbackChain.map((entry) => entry.provider.id),
-          }),
+          }), env),
         ];
-        return sseFromBufferedAndIterator(events, started.firstChunk, started.iterator);
+        return sseFromBufferedAndIterator(events, started.firstChunk, started.iterator, log);
       } catch (fallbackErr) {
         if (adapterOpts.signal?.aborted) {
           return errorResponse(499, "client_disconnected", "The client disconnected.");
@@ -865,7 +959,7 @@ function sseFromBuffered(events, text) {
   return new Response(body, { status: 200, headers: SSE_HEADERS });
 }
 
-function sseFromBufferedAndIterator(events, firstChunk, iterator) {
+function sseFromBufferedAndIterator(events, firstChunk, iterator, log) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -880,6 +974,7 @@ function sseFromBufferedAndIterator(events, firstChunk, iterator) {
           if (value) sseTextChunks(sendJson, value);
         }
       } catch (err) {
+        log?.error(safeStreamError(err).code);
         try {
           sendJson({ error: safeStreamError(err) });
         } catch { /* client gone */ }
@@ -897,7 +992,7 @@ function sseFromBufferedAndIterator(events, firstChunk, iterator) {
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
 }
 
-function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, setLiveSend }) {
+function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log, setLiveSend }) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -917,12 +1012,14 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
       try {
         const outcome = await runPromise;
         if (outcome.ok) {
+          noteAgentResult(log, outcome.result);
           sseTextChunks(sendJson, outcome.result.text);
         } else if (!abort.signal.aborted) {
+          noteAgentError(log, outcome.err);
           sendJson({
             error: streamErrorFor(outcome.err, hasAttachments),
             ...(outcome.err?.task
-              ? { task: toFrontendTask(outcome.err.task) }
+              ? { task: toPublicTask(toFrontendTask(outcome.err.task), env) }
               : {}),
             ...(outcome.err?.artifacts?.length
               ? {
@@ -965,13 +1062,54 @@ function streamErrorFor(err, hasAttachments) {
   return safeStreamError(err);
 }
 
+// ---------------------------------------------------------------- logging
+function upstreamModel(providerId, model, env) {
+  return providerId === "gemini" ? resolveGeminiModel(model, env) : model;
+}
+
+function noteAgentResult(log, result) {
+  if (!log || !result) return;
+  log.fromTask(result.task);
+  log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, log.env) });
+}
+
+function noteAgentError(log, err) {
+  if (!log) return;
+  log.fromTask(err?.task);
+  log.error(err?.code || (err?.name === "AbortError" ? "client_disconnected" : "agent_failed"));
+}
+
 // ---------------------------------------------------------------- handler
+// Wraps the request so exactly one JSON log line is written per request
+// (when the response, or its stream, completes). See _security/log.js.
 export async function onRequest(context) {
+  const log = createChatLog(context.env);
+  log.env = context.env;
+  let response;
+  try {
+    response = await handleChat(context, log);
+  } catch (err) {
+    log.error(err?.code || "internal_error");
+    log.finish({ status: 500, outcome: "error" });
+    throw err;
+  }
+  const type = (response.headers.get("content-type") || "").toLowerCase();
+  if (response.status >= 400 && type.includes("application/json")) {
+    try {
+      const data = await response.clone().json();
+      if (data?.error?.code) log.error(data.error.code);
+    } catch {
+      /* ignore */
+    }
+  }
+  return logOnComplete(response, log);
+}
+
+async function handleChat(context, log) {
   const { request, env } = context;
 
-  if (isCrossOrigin(request)) {
-    return errorResponse(403, "cross_origin_forbidden", "Cross-origin requests are not allowed.");
-  }
+  const originError = originCheck(request, env);
+  if (originError) return originError;
 
   if (request.method === "OPTIONS") {
     // Same-origin preflight (unusual, but harmless to answer).
@@ -986,6 +1124,26 @@ export async function onRequest(context) {
   const contentType = request.headers.get("content-type") || "";
   if (!contentType.toLowerCase().startsWith("application/json")) {
     return errorResponse(415, "unsupported_media_type", 'Content-Type must be "application/json".');
+  }
+
+  // Guest session: verified whenever SESSION_SECRET is set (it keys the
+  // per-session quota), required only with REQUIRE_SESSION=1.
+  const session = await sessionFromRequest(request, env);
+  log.set({ session: Boolean(session) });
+  if (flagOn(env, "REQUIRE_SESSION") && !session) {
+    if (!env?.SESSION_SECRET) {
+      return errorResponse(
+        503,
+        "session_not_configured",
+        "Guest sessions are required but not configured on the server."
+      );
+    }
+    return errorResponse(
+      401,
+      "session_required",
+      "Please refresh the page to start a new session.",
+      { "WWW-Authenticate": 'Cookie realm="fateen"' }
+    );
   }
 
   const rate = checkRateLimit(clientIp(request));
@@ -1036,10 +1194,28 @@ export async function onRequest(context) {
     );
   }
 
+  const quota = await checkDailyQuota(env, { ip: clientIp(request), sid: session?.sid });
+  if (quota.enforced) log.set({ quota: true });
+  if (!quota.allowed) {
+    return errorResponse(
+      429,
+      "daily_limit_reached",
+      "You have reached today's message limit. Please come back tomorrow.",
+      { "Retry-After": String(quota.retryAfterSeconds) }
+    );
+  }
+
   // Agent mode needs Gemini function calling; without a Gemini key
   // the plain provider chain (Groq/OpenRouter) answers as before.
   const geminiConfigured = chain.some((entry) => entry.provider.id === "gemini");
   const agentEnabled = parsed.agent && geminiConfigured;
+  log.set({
+    mode: agentEnabled ? "agent" : "chat",
+    stream: parsed.stream,
+    attachments: parsed.attachments.length,
+    provider: chain[0]?.provider?.id || null,
+    model: upstreamModel(chain[0]?.provider?.id, chain[0]?.model || parsed.model, env),
+  });
 
   const adapterOpts = {
     env,
@@ -1072,7 +1248,7 @@ export async function onRequest(context) {
   if (agentEnabled && parsed.stream) {
     return agentStreamingResponse({
       origin: new URL(request.url).origin,
-      env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure,
+      env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, log,
     });
   }
 
@@ -1089,16 +1265,21 @@ export async function onRequest(context) {
         signal: request.signal,
         timeoutMs: agentTimeoutMs(env),
         fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
-        onEvent: (event) => events.push(event),
+        onEvent: (event) => {
+          log.event(event);
+          events.push(event);
+        },
       });
+      noteAgentResult(log, result);
       return jsonResponse({
         text: result.text,
         model: result.model,
         provider: result.providerId,
         artifacts: result.artifacts.map(toFrontendArtifact).filter(Boolean),
-        task: toFrontendTask(result.task),
+        task: toPublicTask(toFrontendTask(result.task), env),
       });
     } catch (err) {
+      noteAgentError(log, err);
       if (request.signal?.aborted) {
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
@@ -1107,12 +1288,14 @@ export async function onRequest(context) {
         if (fallbackChain.length > 0) {
           try {
             const result = await generateWithFallback(fallbackChain, plainOpts);
+            log.clearError();
+            log.set({ provider: result.providerId, model: result.model, fallback: true });
             return jsonResponse({
               text: result.text,
               model: result.model,
               provider: result.providerId,
               artifacts: [],
-              task: toFrontendTask(err.task),
+              task: toPublicTask(toFrontendTask(err.task), env),
               fallback: true,
             });
           } catch (fallbackErr) {
@@ -1130,7 +1313,7 @@ export async function onRequest(context) {
           {
             error: streamErrorFor(err, hasAttachments),
             artifacts: (err.artifacts || []).map(toFrontendArtifact).filter(Boolean),
-            task: toFrontendTask(err.task),
+            task: toPublicTask(toFrontendTask(err.task), env),
           },
           hasAttachments && isRetryableProviderError(err) ? 503 : status
         );
@@ -1142,6 +1325,7 @@ export async function onRequest(context) {
   if (!parsed.stream) {
     try {
       const result = await generateWithFallback(chain, plainOpts);
+      log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
       return jsonResponse({
         text: result.text,
         model: result.model,
@@ -1161,7 +1345,8 @@ export async function onRequest(context) {
   // no provider switching (see _providers/router.js).
   try {
     const started = await streamWithFallback(chain, adapterOpts);
-    return sseResponse(started.firstChunk, started.iterator);
+    log.set({ provider: started.providerId, model: upstreamModel(started.providerId, started.model, env) });
+    return sseResponse(started.firstChunk, started.iterator, log);
   } catch (err) {
     if (request.signal?.aborted) {
       return errorResponse(499, "client_disconnected", "The client disconnected.");
@@ -1181,6 +1366,7 @@ export async function onRequest(context) {
       // fail identically and only burn more quota.
       try {
         const result = await generateWithFallback(chain, adapterOpts);
+        log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
         return jsonResponse({
           text: result.text,
           model: result.model,
