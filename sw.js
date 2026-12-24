@@ -4,7 +4,7 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v14";
+var VERSION = "alwakil-shell-v15";
 var SHELL = [
   "/",
   "/index.html",
@@ -17,7 +17,8 @@ var SHELL = [
   "/icons/icon-512.png",
   "/icons/icon-maskable-512.png",
   "/icons/apple-touch-icon.png",
-  "/icons/favicon-32.png"
+  "/icons/favicon-32.png",
+  "/character.jpg"
 ];
 
 self.addEventListener("install", function (event) {

@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v14/);
+  assert.match(read("sw.js"), /alwakil-shell-v15/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -342,7 +342,7 @@ test("FATEEN brand + FTUE honest auth", () => {
   assert.match(html, /فطين/); assert.match(html, /FATEEN/);
   assert.doesNotMatch(html, /الوكيل(?! الذكي)/);
   assert.match(html, /data-ftue-screen="welcome"/);
-  assert.match(html, /data-ftue-screen="discover"/);
+  assert.ok(!html.includes('data-ftue-screen="discover"'));
   assert.match(html, /data-ftue-screen="auth"/);
   assert.match(html, /data-ftue-screen="personal"/);
   assert.match(i18n, /ذكاء يفهمك، ويساعدك على إنجاز المزيد/);
@@ -351,55 +351,51 @@ test("FATEEN brand + FTUE honest auth", () => {
   assert.match(app, /alwakil_prefs_v1/);
 });
 
-test("rich landing: first-time always, returning direct, preview/replay/logout/clear", () => {
+test("minimal landing: first-time always, returning direct, preview/replay/logout/clear", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
-  // Rich scrollable landing structure
-  for (const id of ["landingDiscover","landingFeatures","landingHow","landingFaq","ftueHeaderStartBtn","ftueFinalStartBtn","landingPrivacyBtn","landingTermsBtn","replayIntroBtn"])
+  for (const id of ["landingDiscover","landingCompare","ftueStartBtn","landingStart","landingPrivacyBtn","landingTermsBtn","replayIntroBtn"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
-  assert.match(html, /landing-hero/); assert.match(html, /landing-footer/);
-  assert.match(html, /<details><summary data-i18n="landingFaq1Q"/);
+  for (const gone of ["landingFeatures","landingHow","landingFaq","landing-compare","landing-grid"])
+    assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
+  assert.match(html, /landing-hero-mark/); assert.match(html, /character\.jpg/);
+  assert.match(html, /empty-character/);
+  assert.ok(!/\.landing-section\{[^}]*border-top/.test(css), "no divider lines");
   assert.match(css, /\.ftue-top\{position:sticky/);
   assert.match(css, /\.ftue\{[^}]*overflow-y:auto/);
-  assert.match(i18n, /landingFeaturesTitle/); assert.match(i18n, /replayIntroBtn/);
-  // First-time: no chats auto-skip (owner bug), only completed onboarding returns direct
+  assert.match(i18n, /أهلاً بك في فطين/); assert.match(i18n, /replayIntroBtn/);
   assert.match(app, /if \(welcomePreview \|\| !prefs\.onboardingDone\) showFtue\("welcome"\)/);
   assert.ok(!/!prefs\.onboardingDone && !chats\.length/.test(app), "chats must not skip landing");
-  assert.ok(!/else if \(!prefs\.onboardingDone\) \{ prefs\.onboardingDone = true/.test(app), "no silent completion");
-  // Preview + replay + return-to-workspace for completed users
   assert.match(app, /bootParams\.get\("welcome"\) === "1"/);
   assert.match(app, /replayIntroBtn[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
-  // Logout returns to auth entry with onboarding reset; clear-all removes prefs then reloads to landing
   assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
-  // Landing CTAs go to honest auth, discover scrolls within landing
-  assert.match(app, /ftueHeaderStartBtn[\s\S]*ftueScreen\("auth"\)/);
+  assert.match(app, /ftueStartBtn[\s\S]*scrollLandingTo\("landingStart"\)/);
   const themeInit = read("theme-init.js");
   assert.match(themeInit, /ftue-pending/);
   assert.match(css, /html\.ftue-pending #ftue\{display:block!important\}/);
   assert.match(app, /ftueDiscoverBtn[\s\S]*scrollLandingTo\("landingDiscover"\)/);
 });
 
-test("layered greys, landing sign-in preview, honest comparison", () => {
+test("layered greys, compact honest sign-in, simple difference", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
   assert.match(css, /--bg:#000000; --bg-soft:#111111; --surface:#111111; --surface-2:#1a1a1a;\s+--surface-3:#242424; --border:#2a2a2a/);
   assert.match(css, /--user-bubble:#242424/);
-  assert.match(css, /\.landing-auth\{background:var\(--surface\)/);
-  assert.match(css, /\.landing-compare\{/);
-  // sign-in visible on first screen, before definitions
-  assert.ok(html.indexOf('id="landingAuthForm"') < html.indexOf('id="landingDiscover"'));
-  assert.ok(html.indexOf('id="landingCompare"') > html.indexOf('id="landingFeatures"'));
-  assert.ok(html.indexOf('id="landingCompare"') < html.indexOf('id="landingHow"'));
-  for (const id of ["landingGuestBtn","landingGoogleBtn","landingEmailInput","landingPassword","landingAuthStatus","ftueGoogleBtn","ftueEmailInput","ftuePassword","ftueAuthStatus"])
+  assert.match(css, /\.landing-signin\{/);
+  assert.ok(html.indexOf('id="landingGuestBtn"') > html.indexOf('id="landingCompare"'));
+  assert.ok(html.indexOf('id="landingCompare"') > html.indexOf('id="landingDiscover"'));
+  for (const id of ["landingGuestBtn","landingGoogleBtn","landingEmailBtn","landingAuthStatus","ftueGoogleBtn","ftueEmailInput","ftuePassword","ftueAuthStatus"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
-  assert.equal((html.match(/type="password"/g) || []).length, 2);
-  assert.equal((html.match(/type="email"/g) || []).length, 2);
-  assert.match(html, /<form class="ftue-auth-form" id="landingAuthForm" novalidate autocomplete="off">/);
-  assert.ok(!/<input id="(landing|ftue)(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name");
+  assert.equal((html.match(/type="password"/g) || []).length, 1);
+  assert.equal((html.match(/type="email"/g) || []).length, 1);
+  assert.ok(!/<input id="ftue(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name");
   assert.match(app, /function clearAuthFields/);
   assert.match(app, /e\.preventDefault\(\); showAuthSoon/);
-  assert.match(i18n, /الفرق بين فطين وChatGPT وClaude/);
-  assert.match(i18n, /How Fateen differs from ChatGPT and Claude/);
-  assert.match(i18n, /ما الوكيل الذكي؟/);
-  assert.match(read("sw.js"), /alwakil-shell-v14/);
+  assert.match(i18n, /الفرق ببساطة/);
+  assert.match(i18n, /The difference, simply/);
+  assert.match(i18n, /ما هو الوكيل الذكي؟/);
+  assert.ok(existsSync(join(ROOT, "character.jpg")));
+  assert.ok(read("generate-icons.py").includes("'character.jpg'"));
+  assert.match(read("sw.js"), /alwakil-shell-v15/);
+  assert.match(read("sw.js"), /character\.jpg/);
 });

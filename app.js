@@ -1756,7 +1756,7 @@
 
 
   /* ---------------- FATEEN first-time experience ----------------
-     Welcome -> Discover -> Auth (guest works; Google/email honestly
+     Welcome -> Auth (guest works; Google/email honestly
      disabled until Supabase Auth is configured) -> optional
      personalization -> workspace. Only a completed onboarding (guest
      completion or a future registered account) goes straight to the
@@ -1778,9 +1778,6 @@
       el.hidden = el.getAttribute("data-ftue-screen") !== name;
     });
     if (els.ftue) els.ftue.scrollTop = 0;
-    var headerCta = $("ftueHeaderStartBtn");
-    if (headerCta) headerCta.hidden = name !== "welcome";
-    document.querySelectorAll("[data-landing-scroll]").forEach(function (btn) { btn.hidden = name !== "welcome"; });
     var first = document.querySelector('[data-ftue-screen="' + name + '"] button:not(:disabled), [data-ftue-screen="' + name + '"] input');
     if (first && finePointer()) first.focus();
   }
@@ -1816,12 +1813,12 @@
   function bindFtue() {
     if (!els.ftue) return;
     var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
-    on("ftueHeaderStartBtn", function () { ftueScreen("auth"); });
-    on("ftueFinalStartBtn", function () { ftueScreen("auth"); });
+    on("ftueStartBtn", function () { scrollLandingTo("landingStart"); });
     on("landingGuestBtn", function () { ftueScreen("personal"); });
     on("landingGoogleBtn", function () { showAuthSoon("landingAuthStatus"); });
     on("ftueGoogleBtn", function () { showAuthSoon("ftueAuthStatus"); });
-    [["landingAuthForm", "landingAuthStatus"], ["ftueAuthForm", "ftueAuthStatus"]].forEach(function (pair) {
+    on("landingEmailBtn", function () { ftueScreen("auth"); });
+    [["ftueAuthForm", "ftueAuthStatus"]].forEach(function (pair) {
       var form = $(pair[0]);
       if (form) form.addEventListener("submit", function (e) { e.preventDefault(); showAuthSoon(pair[1]); });
     });
@@ -1829,13 +1826,6 @@
     window.addEventListener("pageshow", function (e) { if (e.persisted) clearAuthFields(); });
     on("ftueReturnBtn", finishFtue);
     on("ftueDiscoverBtn", function () { scrollLandingTo("landingDiscover"); });
-    document.querySelectorAll("[data-landing-scroll]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        if (document.querySelector('[data-ftue-screen="welcome"]').hidden) ftueScreen("welcome");
-        scrollLandingTo(btn.getAttribute("data-landing-scroll"));
-      });
-    });
-    on("ftueDiscoverContinue", function () { ftueScreen("auth"); });
     on("ftueGuestBtn", function () { ftueScreen("personal"); });
     on("ftueSkipBtn", finishFtue);
     on("ftueFinishBtn", function () {
