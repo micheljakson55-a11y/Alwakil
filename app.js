@@ -1793,8 +1793,8 @@
         landingRotateIndex = (landingRotateIndex + 1) % phrases.length;
         el.textContent = t(phrases[landingRotateIndex]);
         el.classList.remove("is-fading");
-      }, 560);
-    }, 3200);
+      }, 920);
+    }, 4000);
   }
   function ftueScreen(name) {
     clearAuthFields();
