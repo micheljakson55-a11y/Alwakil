@@ -227,7 +227,7 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v9/);
+  assert.match(read("sw.js"), /alwakil-shell-v10/);
   // icon-only nav: DOM Ideas,Chat,Goals + direction:ltr pins visual
   // Ideas-left, Chat-center, Goals-right in Arabic AND English
   const navStart = html.indexOf('id="bottomNav"');
@@ -298,4 +298,32 @@ test("neutral monochrome, alignment, markdown tables", async () => {
   assert.match(app, /md-table-wrap/);
   assert.match(html, /id="topNewChatBtn"/);
   assert.ok(html.indexOf('id="langToggle"') < html.indexOf('class="main"'), "lang toggle in sidebar, not topbar");
+});
+
+test("scroll pin/preserve + keyboard never reopens after reply", () => {
+  const app = read("app.js");
+  const css = read("styles.css");
+  // stick-to-bottom state with hysteresis + stale-pin cancellation
+  assert.match(app, /var stickToBottom = true/);
+  assert.match(app, /dist > 160\) stickToBottom = false/);
+  assert.match(app, /dist < 80\) stickToBottom = true/);
+  assert.match(app, /seq !== scrollIntentSeq/);
+  assert.match(css, /\.chat-scroll\{[^}]*overflow-anchor:none/);
+  // bottom on load, conversation open, send, view return, re-entry
+  assert.match(app, /if \(activeChat\(\)\) scrollToBottom\(\);/);
+  assert.match(app, /renderMessages\(\{ scroll: "bottom" \}\)/);
+  assert.ok((app.match(/renderMessages\(\{ scroll: "bottom" \}\)/g) || []).length >= 3);
+  assert.match(app, /addEventListener\("pageshow"/);
+  assert.match(app, /document\.fonts\.ready/);
+  // renderMessages preserves scrolled-up position by default
+  assert.match(app, /function renderMessages\(opts\)/);
+  assert.match(app, /pendingChatScroll/);
+  // streaming follows only while pinned, never writes hidden scroller
+  assert.match(app, /if \(stickToBottom && currentView === "chat"\)/);
+  // keyboard: no refocus at stream finish, modality-aware focus rescue
+  assert.ok(!/scrollToBottom\(\); els\.composerInput\.focus\(\)/.test(app),
+    "finish handler must not refocus composer");
+  assert.match(app, /keyboardModality \|\| finePointer\(\)/);
+  assert.match(app, /ae\.blur\(\)/);
+  assert.ok(!/chatWasNearBottom/.test(app), "stale near-bottom state removed");
 });

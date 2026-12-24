@@ -40,6 +40,14 @@
       var top = vv ? vv.offsetTop : 0;
       if (h > 0) root.style.setProperty("--app-h", Math.round(h) + "px");
       root.style.setProperty("--app-top", Math.round(top) + "px");
+      /* Keyboard/rotation/resize changes the visible height: a user who
+         was pinned to the latest message stays pinned above the keyboard.
+         (stickToBottom/currentView are declared below; both are falsy on
+         the very first apply() call, so this is a no-op then.) */
+      if (typeof stickToBottom !== "undefined" && stickToBottom &&
+          typeof currentView !== "undefined" && currentView === "chat") {
+        scrollToBottom();
+      }
     }
     apply();
     if (window.visualViewport) {
@@ -115,7 +123,30 @@
   var lastFocused = null;
   var currentView = "chat"; /* session-only: always boot into Chat */
   var savedChatScrollTop = 0;
-  var chatWasNearBottom = true;
+  /* Scroll intent: stickToBottom means "keep me at the latest message".
+     It starts true (re-entering lands at the bottom), turns false only
+     when the user deliberately scrolls up, and true again when they
+     scroll back near the bottom, send, open a conversation, or return
+     to the Chat view. pendingChatScroll defers a restore that was
+     requested while Chat was hidden (scroll metrics are 0 then). */
+  var stickToBottom = true;
+  var pendingChatScroll = null; /* "bottom" | scrollTop number */
+  var restoringScroll = false;
+  var scrollIntentSeq = 0;      /* cancels stale rAF pins */
+  /* Input modality for focus rescue: programmatic refocus must never
+     reopen the on-screen keyboard for touch users, while keyboard /
+     fine-pointer users keep sensible focus. */
+  var keyboardModality = false;
+  document.addEventListener("pointerdown", function () { keyboardModality = false; }, true);
+  document.addEventListener("keydown", function (e) {
+    if (["Tab", "Enter", " ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].indexOf(e.key) !== -1) {
+      keyboardModality = true;
+    }
+  }, true);
+  function finePointer() {
+    return !!(window.matchMedia &&
+      matchMedia("(hover: hover) and (pointer: fine)").matches);
+  }
 
   function t(key) {
     return (I18N[prefs.lang] && I18N[prefs.lang][key]) || I18N.ar[key] || key;
@@ -331,7 +362,8 @@
       open.addEventListener("click", function () {
         if (generating) return;
         stopDictation();
-        setView("chat"); activeChatId = chat.id; savePrefs(); renderHistory(); renderMessages(); closeSidebar();
+        activeChatId = chat.id; savePrefs(); setView("chat");
+        renderHistory(); renderMessages({ scroll: "bottom" }); closeSidebar();
       });
       var del = document.createElement("button");
       del.type = "button"; del.className = "history-del";
@@ -348,19 +380,69 @@
     });
   }
 
-  function scrollToBottom() {
-    requestAnimationFrame(function () { els.chatScroll.scrollTop = els.chatScroll.scrollHeight; });
+  function distFromBottom() {
+    return els.chatScroll.scrollHeight - els.chatScroll.scrollTop -
+      els.chatScroll.clientHeight;
   }
+  /* Pin to the latest message: synchronously (layout is valid right after
+     a rebuild/unhide) plus one guarded rAF pass for late layout shifts
+     (webfont swap, composer resize). The sequence token cancels stale
+     pins so a queued frame can never yank a user who has since scrolled
+     up, switched view, or opened another conversation. */
+  function scrollToBottom() {
+    stickToBottom = true;
+    if (currentView !== "chat") { pendingChatScroll = "bottom"; return; }
+    var seq = ++scrollIntentSeq;
+    els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+    savedChatScrollTop = els.chatScroll.scrollTop;
+    requestAnimationFrame(function () {
+      if (seq !== scrollIntentSeq || currentView !== "chat" || !stickToBottom) return;
+      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      savedChatScrollTop = els.chatScroll.scrollTop;
+    });
+  }
+  /* Track deliberate scroll intent with hysteresis: unstick after
+     scrolling up >160px, re-stick within 80px of the bottom. */
+  els.chatScroll.addEventListener("scroll", function () {
+    if (restoringScroll || currentView !== "chat") return;
+    var dist = distFromBottom();
+    if (stickToBottom && dist > 160) stickToBottom = false;
+    else if (!stickToBottom && dist < 80) stickToBottom = true;
+    savedChatScrollTop = els.chatScroll.scrollTop;
+  }, { passive: true });
 
-  function renderMessages() {
+  /* Rebuilding the message DOM collapses scrollHeight and clamps
+     scrollTop to 0, so every render must restore position explicitly:
+       {scroll:"bottom"}  -> latest message (load, open, send, return)
+       default "preserve" -> bottom if pinned, else the exact position
+                             the user was reading (stream finish, delete
+                             another chat, language switch, import…)
+     While Chat is hidden, metrics are 0: defer via pendingChatScroll. */
+  function renderMessages(opts) {
+    var mode = (opts && opts.scroll) || "preserve";
+    var wasStick = stickToBottom;
+    var prevTop = currentView === "chat" ? els.chatScroll.scrollTop : savedChatScrollTop;
     var chat = activeChat();
     els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName"); els.chatTitle.title = els.chatTitle.textContent;
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     if (currentView !== "chat") syncViewChrome();
     els.emptyState.hidden = !!(chat && chat.messages.length);
+    restoringScroll = true;
     els.messages.textContent = "";
-    if (!chat) return;
-    chat.messages.forEach(function (msg, idx) { els.messages.appendChild(buildMessage(chat, msg, idx)); });
+    if (chat) {
+      chat.messages.forEach(function (msg, idx) { els.messages.appendChild(buildMessage(chat, msg, idx)); });
+    }
+    if (currentView !== "chat") {
+      pendingChatScroll = (mode === "bottom" || wasStick) ? "bottom" : prevTop;
+    } else if (mode === "bottom" || wasStick) {
+      scrollToBottom();
+    } else {
+      scrollIntentSeq++; /* cancel any queued pin */
+      els.chatScroll.scrollTop = Math.min(prevTop,
+        Math.max(0, els.chatScroll.scrollHeight - els.chatScroll.clientHeight));
+      savedChatScrollTop = els.chatScroll.scrollTop;
+    }
+    restoringScroll = false;
   }
 
   function buildMessage(chat, msg, idx) {
@@ -530,7 +612,9 @@
       }
       els.fileInput.click();
     } else if (action === "voice") {
-      els.composerInput.focus(); startDictation();
+      /* Dictation writes into the composer without focusing it, so the
+         on-screen keyboard does not pop up over the mic flow. */
+      startDictation();
     } else if (action === "writing" || action === "code") {
       els.composerInput.value = t(action === "writing" ? "promptWriting" : "promptCode");
       autoResize(); els.composerInput.focus();
@@ -564,8 +648,9 @@
     return (bytes / (1024 * 1024)).toFixed(1) + " MB";
   }
   function showNotice(text) {
-    if (!text) { els.notice.hidden = true; els.notice.textContent = ""; return; }
-    els.notice.textContent = text; els.notice.hidden = false;
+    if (!text) { els.notice.hidden = true; els.notice.textContent = ""; }
+    else { els.notice.textContent = text; els.notice.hidden = false; }
+    if (stickToBottom && currentView === "chat") scrollToBottom();
   }
   function readFileAsBase64(file) {
     return new Promise(function (resolve, reject) {
@@ -622,6 +707,7 @@
       chip.appendChild(rm);
       els.attachPreview.appendChild(chip);
     });
+    if (stickToBottom && currentView === "chat") scrollToBottom();
   }
 
   /* ---------------- chat request ---------------- */
@@ -656,8 +742,17 @@
     if (els.micBtn) els.micBtn.hidden = generating;
     var ae = document.activeElement;
     if (ae && ae.hidden) {
-      var next = generating ? els.stopBtn : els.composerInput;
-      if (next && !next.hidden) next.focus();
+      /* Focus rescue when the focused control hides (Send/Mic -> Stop ->
+         done). Touch users must NEVER be refocused into the composer:
+         that reopens the keyboard after the reply finishes. They get a
+         blur (keyboard stays down until they tap the composer);
+         keyboard / fine-pointer users keep sensible focus. */
+      if (keyboardModality || finePointer()) {
+        var next = generating ? els.stopBtn : els.composerInput;
+        if (next && !next.hidden) next.focus();
+      } else if (ae.blur) {
+        ae.blur();
+      }
     }
   }
   function autoResize() {
@@ -665,6 +760,8 @@
     var h = els.composerInput.scrollHeight;
     els.composerInput.style.height = Math.min(h, 180) + "px";
     els.composerForm.classList.toggle("is-multiline", h > 58);
+    /* Composer growth shrinks the messages area; stay pinned if pinned. */
+    if (stickToBottom && currentView === "chat") scrollToBottom();
   }
 
   /* ---------------- voice dictation (speech-to-text into composer) ----
@@ -782,7 +879,7 @@
     });
     chat.updatedAt = Date.now();
     lastRequest = { chatId: chat.id, userContent: text, attachments: attachments.slice() };
-    saveChats(); savePrefs(); renderHistory(); renderMessages(); scrollToBottom();
+    saveChats(); savePrefs(); renderHistory(); renderMessages({ scroll: "bottom" });
     performRequest(chat, attachments);
   }
 
@@ -812,7 +909,7 @@
     var assistant = { role: "assistant", content: "", status: "streaming" };
     chat.messages.push(assistant);
     chat.updatedAt = Date.now();
-    saveChats(); renderMessages(); scrollToBottom();
+    saveChats(); renderMessages({ scroll: "bottom" });
     setGenerating(true);
     els.liveStatus.textContent = t("thinking");
     abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -946,14 +1043,18 @@
         streamNode = els.messages.querySelector(
           '[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
       }
-      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop -
-        els.chatScroll.clientHeight < 240;
       if (streamNode && assistant.content) {
         streamNode.className = "msg-body md"; streamNode.dir = "auto";
         streamNode.innerHTML = renderMarkdown(assistant.content);
         if (!reducedMotion()) updateFadeLedger(streamNode);
       }
-      if (nearBottom) els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      /* Follow the stream only while pinned; a user who scrolled up to
+         re-read is left exactly where they are. Hidden Chat: metrics are
+         0, so never write scrollTop there (return-to-Chat re-pins). */
+      if (stickToBottom && currentView === "chat") {
+        els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+        savedChatScrollTop = els.chatScroll.scrollTop;
+      }
     }
     function finishDrain() {
       if (rafId) cancelAnimationFrame(rafId);
@@ -1060,12 +1161,11 @@
       if (currentView !== "chat") {
         if (els.viewAnnouncer) els.viewAnnouncer.textContent =
           assistant.status === "error" ? t("errorTitle") : t("replyReady");
-        chatWasNearBottom = true;
-      } else {
-        var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
-          - els.chatScroll.clientHeight < 320;
-        if (nearBottom) { scrollToBottom(); els.composerInput.focus(); }
       }
+      /* No composer focus here, ever: renderMessages() above already
+         restored bottom-if-pinned / preserved-if-scrolled-up, and
+         refocusing would reopen the on-screen keyboard the user had
+         dismissed. Keyboard stays down until they tap the composer. */
     });
   }
 
@@ -1151,8 +1251,6 @@
     if (["chat", "ideas", "goals"].indexOf(view) === -1 || view === currentView) return;
     if (currentView === "chat") {
       savedChatScrollTop = els.chatScroll.scrollTop;
-      chatWasNearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
-        - els.chatScroll.clientHeight < 240;
     }
     if (view !== "chat") stopDictation();
     currentView = view;
@@ -1171,11 +1269,14 @@
     if (els.viewAnnouncer) els.viewAnnouncer.textContent =
       t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : "navGoals");
     if (view === "chat") {
-      requestAnimationFrame(function () {
-        els.chatScroll.scrollTop = chatWasNearBottom
-          ? els.chatScroll.scrollHeight : savedChatScrollTop;
-        autoResize();
-      });
+      /* Returning to Chat lands on the latest message. autoResize first
+         (composer height changes clientHeight), then pin; the guarded
+         rAF inside scrollToBottom covers late layout. Any deferred
+         pendingChatScroll from renders while hidden is consumed here. */
+      pendingChatScroll = null;
+      stickToBottom = true;
+      autoResize();
+      scrollToBottom();
     }
   }
   if (els.bottomNav) {
@@ -1265,6 +1366,13 @@
          would jump the page, so return focus to the menu button instead. */
       var target = lastFocused;
       if (target && els.sidebar.contains(target) && window.innerWidth < 900) target = els.menuBtn;
+      /* Restoring focus to a text field on touch would reopen the
+         keyboard the user had dismissed; land on the menu instead. */
+      if (target && !finePointer() && !keyboardModality &&
+          (target === els.composerInput || target.tagName === "TEXTAREA" ||
+           (target.tagName === "INPUT" && target.type === "text"))) {
+        target = els.menuBtn;
+      }
       if (target && target.focus && document.contains(target)) target.focus();
     }
   }
@@ -1635,6 +1743,26 @@
   setModel(prefs.model);
   applyI18n();
   autoResize();
+  /* Re-entering the app lands on the latest message, not the start of
+     the conversation. Re-pin once webfonts arrive (height changes),
+     on BFCache restore, and after a longer absence in the background;
+     brief interruptions (file picker, permission prompt) keep position. */
+  if (activeChat()) scrollToBottom();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(function () {
+      if (stickToBottom && currentView === "chat") scrollToBottom();
+    });
+  }
+  window.addEventListener("pageshow", function () {
+    if (currentView === "chat" && activeChat()) scrollToBottom();
+  });
+  var hiddenAt = 0;
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && Date.now() - hiddenAt > 30000 &&
+        currentView === "chat" && activeChat()) scrollToBottom();
+    hiddenAt = 0;
+  });
   renderOnline();
   renderInstall();
   registerServiceWorker();
