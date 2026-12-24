@@ -401,11 +401,11 @@ async function withGemini(replyText, fn) {
   }
 }
 
-function chat(body, env) {
+function chat(body, env, headers = {}) {
   return chatRequest({
     request: new Request(`${ORIGIN}/api/chat`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     }),
     env,
@@ -449,25 +449,38 @@ test("chat: guestId injects relevant memories and saves task summary", async () 
 });
 
 test("chat: background flag skips memory retrieval and saving", async () => {
-  const { env } = envWithKv();
+  const { env, kv } = envWithKv();
   env.GEMINI_API_KEY = "test-key";
+  env.FATEEN_BACKGROUND_TOKEN = "bg-token-1234567890";
   await createMemory(env, GUEST, {
     text: "User drinks coffee every morning", kind: "preference",
   });
+  // Phase A Step 1: background execution requires the authenticated
+  // worker + a verified claimed task/step record.
+  const taskId = "bg-memory-task";
+  const key = `fateen-task:${taskId}:step:step-1`;
+  const now = Date.now();
+  kv.store.set(`task:${GUEST}:${taskId}`, JSON.stringify({
+    id: taskId, userId: GUEST, guestId: GUEST, status: "running", currentStep: 0,
+    plan: [{ id: "step-1", label: "step", status: "running", idempotencyKey: key }],
+    lease: { owner: "w1", claimedAt: new Date(now - 1000).toISOString(),
+      expiresAt: new Date(now + 120000).toISOString() },
+  }));
   await withGemini("Background answer about coffee.", async (requests) => {
     const res = await chat({
       messages: [{ role: "user", content: "Which coffee roast suits me?" }],
       stream: false,
       guestId: GUEST,
       background: true,
-    }, env);
+    }, env, { authorization: "Bearer bg-token-1234567890",
+      "x-fateen-task-id": taskId, "idempotency-key": key });
+    assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.memory, undefined, "no memory report for background runs");
     assert.ok(!JSON.stringify(requests[0].body).includes("drinks coffee"),
       "no memory injected for background runs");
   });
   assert.equal((await listMemories(env, GUEST)).length, 1, "nothing new saved");
-  assert.equal((await listTasks(env, GUEST)).length, 0);
 });
 
 test("chat: guestId without KV answers honestly; bad guestId rejected", async () => {

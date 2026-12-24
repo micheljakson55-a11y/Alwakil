@@ -11,6 +11,7 @@ import {
   DEFAULT_CONFIG,
   approvalHash,
 } from "../tasks-worker/src/index.js";
+import { handleBackgroundStep } from "../functions/_security/idempotency.js";
 
 const T0 = Date.parse("2026-12-24T09:00:00Z");
 const iso = (ms) => new Date(ms).toISOString();
@@ -351,4 +352,81 @@ test("worker entry: scheduled runs a tick, /health only over HTTP", async () => 
   const health = await worker.fetch(new Request("https://fateen-tasks.example/health"));
   assert.deepEqual(await health.json(), { ok: true, service: "fateen-tasks" });
   assert.equal((await worker.fetch(new Request("https://fateen-tasks.example/tasks"))).status, 404);
+});
+
+test("integration: execution_outcome_unknown retries same key, side effect once, then failed", async () => {
+  // Worker and idempotency path share one KV, exactly as in production:
+  // the worker claims/checkpoints the step, then its chat call is routed
+  // through the real handleBackgroundStep. The inner execute performs a
+  // side effect and then throws, so the outcome is ambiguous.
+  const kv = mockKv();
+  kv.seedTask("guest-abc", baseTask());
+  let tickNow = T0;
+  let sideEffects = 0;
+  const seen = [];
+  const fetchImpl = async (url, init) => {
+    const request = new Request(url, {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+    });
+    const response = await handleBackgroundStep({
+      request,
+      env: { FATEEN_KV: kv, FATEEN_BACKGROUND_TOKEN: "test-token" },
+      body: JSON.parse(init.body),
+      now: tickNow,
+      execute: async () => {
+        sideEffects += 1; // the potentially consequential action
+        throw new Error("crash after side effect");
+      },
+    });
+    const payload = await response.clone().json();
+    seen.push({
+      status: response.status,
+      code: payload?.error?.code,
+      key: init.headers["idempotency-key"],
+    });
+    return response;
+  };
+  const config = { backgroundToken: "test-token" };
+
+  tickNow = T0;
+  await runTick({ kv, fetchImpl, now: tickNow, ownerId: "tick-a", config });
+  let task = kv.task("task:guest-abc:t1");
+  assert.equal(task.status, "pending");
+  assert.equal(task.attempts, 1);
+  assert.equal(task.error, "chat_api_503:execution_outcome_unknown");
+  assert.equal(sideEffects, 1);
+
+  tickNow = T0 + 60_000; // backoff after attempt 1
+  await runTick({ kv, fetchImpl, now: tickNow, ownerId: "tick-b", config });
+  task = kv.task("task:guest-abc:t1");
+  assert.equal(task.status, "pending");
+  assert.equal(task.attempts, 2);
+  assert.equal(sideEffects, 1); // recoverable_unknown: never re-executed
+
+  tickNow = T0 + 180_000; // backoff after attempt 2
+  await runTick({ kv, fetchImpl, now: tickNow, ownerId: "tick-c", config });
+  task = kv.task("task:guest-abc:t1");
+  assert.equal(task.status, "failed"); // attempt budget (3) exhausted
+  assert.equal(task.attempts, 3);
+  assert.equal(task.plan[0].status, "failed");
+  assert.equal(task.error, "chat_api_503:execution_outcome_unknown");
+  assert.equal(sideEffects, 1);
+
+  // Every attempt reached idempotency with the same key and got the
+  // honest 503; no attempt repeated the side effect.
+  assert.equal(seen.length, 3);
+  assert.ok(seen.every((s) => s.status === 503 && s.code === "execution_outcome_unknown"));
+  assert.ok(seen.every((s) => s.key === "fateen-task:t1:step:s1"));
+  const idemKeys = [...kv.store.keys()].filter((k) => k.startsWith("idem:bg:"));
+  assert.equal(idemKeys.length, 1);
+  assert.equal(JSON.parse(kv.store.get(idemKeys[0])).state, "recoverable_unknown");
+
+  // Terminal: further ticks make no call at all.
+  tickNow = T0 + 999_000;
+  const after = await runTick({ kv, fetchImpl, now: tickNow, config });
+  assert.equal(after.executed, 0);
+  assert.equal(seen.length, 3);
+  assert.equal(sideEffects, 1);
 });

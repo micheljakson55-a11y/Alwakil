@@ -128,6 +128,7 @@ import { sessionFromRequest } from "../_security/session.js";
 import { checkDailyQuota } from "../_security/quota.js";
 import { createChatLog, logOnComplete } from "../_security/log.js";
 import { guestBindingError, isBackgroundWorker, toPublicStoredTask } from "../_security/gate.js";
+import { handleBackgroundStep } from "../_security/idempotency.js";
 import { resolveGeminiModel } from "../_providers/gemini.js";
 import { classifyRequest } from "../_agent/unified.js";
 import { specialistPrompt } from "../_agent/specialists.js";
@@ -1379,37 +1380,19 @@ export async function onRequest(context) {
 
 async function handleChat(context, log) {
   const { request, env } = context;
-  let isBackground = false;
-  try { isBackground = (await request.clone().json())?.background === true; } catch {}
-  if (isBackground && env?.FATEEN_BACKGROUND_TOKEN && !isBackgroundWorker(request, env)) {
-    return errorResponse(401, "worker_unauthorized", "Background execution requires worker authentication.");
-  }
-  const idemKey = request.headers.get("idempotency-key") || "";
-  const kv = env?.FATEEN_KV;
-  const validKey = /^[A-Za-z0-9:_-]{8,200}$/.test(idemKey);
-  if (isBackground && validKey && kv?.get) {
-    const storeKey = `idem:${idemKey}`;
-    try {
-      const existing = JSON.parse((await kv.get(storeKey)) || "null");
-      if (existing?.state === "completed" && existing.body) {
-        return jsonResponse(existing.body, existing.status || 200, { "Idempotency-Replayed": "true" });
-      }
-      if (existing?.state === "running" && Date.now() - existing.at < 180000) {
-        return errorResponse(409, "idempotency_in_progress", "This step is already executing.", { "Retry-After": "30" });
-      }
-      await kv.put(storeKey, JSON.stringify({ state: "running", at: Date.now() }), { expirationTtl: 86400 });
-    } catch {}
-    const response = await handleChatInner(context, log);
-    if (response.status < 500) {
-      try {
-        const body = await response.clone().json();
-        await kv.put(storeKey, JSON.stringify({ state: "completed", at: Date.now(), status: response.status, body }),
-          { expirationTtl: 86400 });
-      } catch {}
-    } else {
-      try { await kv.delete(storeKey); } catch {}
-    }
-    return response;
+  let body = null;
+  try { body = await request.clone().json(); } catch {}
+  if (body?.background === true) {
+    // Phase A Step 1: scoped, auth-first idempotency. The worker is
+    // authenticated before any replay, the owner is derived from the
+    // stored task record (body guestId is only a lookup hint), and
+    // retryable outcomes are never cached as completed. See
+    // _security/idempotency.js. Foreground requests are unchanged and
+    // have no cross-request deduplication.
+    return handleBackgroundStep({
+      request, env, body,
+      execute: () => handleChatInner(context, log),
+    });
   }
   return handleChatInner(context, log);
 }
