@@ -17,7 +17,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
-  ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
+  ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty","historySearch",
    "usageMini","chatTitle","topNewChatBtn","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
@@ -350,9 +350,20 @@
     return t("earlier");
   }
   function renderHistory() {
+    var norm = function (v) { return String(v || "").toLowerCase()
+      .replace(/[\u064B-\u065F\u0640]/g, "")
+      .replace(/[إأآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه"); };
+    var query = els.historySearch ? norm(els.historySearch.value.trim()) : "";
     var sorted = chats.slice().sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+    if (query) sorted = sorted.filter(function (chat) {
+      if (norm(chat.title).indexOf(query) !== -1) return true;
+      return (chat.messages || []).some(function (m) {
+        return norm(m.content).indexOf(query) !== -1;
+      });
+    });
     els.historyList.textContent = "";
     els.historyEmpty.hidden = sorted.length > 0;
+    els.historyEmpty.textContent = t(query ? "noSearchResults" : "noHistory");
     var lastGroup = null;
     sorted.forEach(function (chat) {
       var group = dayGroup(chat.updatedAt || chat.createdAt || 0);
@@ -1243,6 +1254,12 @@
      Switching only flips `hidden` on existing nodes: draft, attachments,
      message DOM, history and streaming all survive untouched. */
   function syncViewChrome() {
+    document.querySelectorAll("[data-view-target]").forEach(function (btn) {
+      var active = btn.getAttribute("data-view-target") === currentView;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
     if (!els.chatTitle) return;
     if (currentView === "ideas") els.chatTitle.textContent = t("navIdeas");
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
@@ -1315,6 +1332,28 @@
         next = (idx + step + btns.length) % btns.length;
       }
       btns[next].focus();
+    });
+  }
+
+  /* Sidebar TABS duplicate the bottom nav (one main chat surface);
+     setView early-returns on the current view, so close explicitly. */
+  els.sidebar.addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("[data-view-target]") : null;
+    if (!btn) return;
+    setView(btn.getAttribute("data-view-target"));
+    closeSidebar();
+  });
+  if (els.historySearch) {
+    els.historySearch.addEventListener("input", renderHistory);
+    els.historySearch.addEventListener("focus", function () {
+      if (els.historyList) els.historyList.scrollIntoView({ block: "start" });
+    });
+    els.historySearch.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && els.historySearch.value) {
+        e.stopPropagation();
+        els.historySearch.value = "";
+        renderHistory();
+      }
     });
   }
 
@@ -1439,7 +1478,7 @@
   }
   els.newChatBtn.addEventListener("click", newChat);
   if (els.topNewChatBtn) els.topNewChatBtn.addEventListener("click", newChat);
-  els.brandHome.addEventListener("click", function (e) { e.preventDefault(); newChat(); });
+  els.brandHome.addEventListener("click", function (e) { e.preventDefault(); setView("chat"); closeSidebar(); });
 
   els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
   els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });

@@ -32,6 +32,10 @@ Chat-center / Ideas-left, English Goals-left / Chat-center /
 Ideas-right — labels kept for assistive tech) switches between Chat (الدردشة), Ideas (الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
 "coming soon" views for now, and switching preserves chat draft,
 attachments, scroll and any in-flight streaming reply. The whole
+sidebar is Muse-style: agent name on top, Tabs (one main chat,
+Ideas, Goals), More (library & tools, connectors soon, subscription,
+profile), searchable conversation history, and a fixed bottom bar
+(settings / search chats / new chat). The whole
 chrome mirrors with UI language (sidebar side, menus, composer
 +/mic/send sides, message sides — user inline-start, assistant
 inline-end) via logical CSS properties; only code blocks stay LTR.

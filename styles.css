@@ -78,7 +78,7 @@ svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke
   background:color-mix(in srgb,var(--bg-soft) 92%,transparent);
   backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
   border-inline-end:1px solid var(--border);
-  display:flex;flex-direction:column;gap:16px;
+  display:flex;flex-direction:column;gap:10px;
   padding:calc(18px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));
   transform:translateX(105%);transition:transform .34s var(--ease);
 }
@@ -95,22 +95,25 @@ html[dir="ltr"] .sidebar{transform:translateX(-105%)}
 }
 .brand-mark{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;background:#fff;border:1px solid var(--border-strong,#383838);flex:none}
 .brand-text{display:flex;flex-direction:column;line-height:1.35}
-.brand-text strong{font-size:18px;font-weight:600}
+.brand-text strong{font-size:27px;font-weight:700;line-height:1.15}
 .brand-text small{color:var(--muted);font-size:12px}
 .sidebar-nav{display:flex;flex-direction:column;gap:2px}
 .nav-item{
-  display:flex;align-items:center;gap:11px;min-height:46px;padding:9px 12px;width:100%;
-  background:none;border:0;border-radius:13px;text-align:start;font-size:14.5px;font-weight:500;
+  display:flex;align-items:center;gap:13px;min-height:52px;padding:10px 12px;width:100%;
+  background:none;border:0;border-radius:15px;text-align:start;font-size:16px;font-weight:500;
   color:var(--muted);transition:background .18s ease,color .18s ease;
 }
-.nav-item svg{width:19px;height:19px}
+.nav-item svg{width:23px;height:23px;flex:none}
 .nav-item:hover{background:var(--surface-2);color:var(--text)}
+.nav-item.is-active{background:var(--surface-2);color:var(--text);font-weight:600}
+.nav-item:disabled{opacity:.55;cursor:not-allowed}
+.nav-item:disabled:hover{background:none;color:var(--muted)}
 .nav-item:active{transform:scale(.99)}
 .nav-item .badge{margin-inline-start:auto}
-.sidebar-section{font-size:11.5px;color:var(--faint);margin:4px 12px 0;font-weight:600;text-transform:uppercase}
+.sidebar-section{font-size:11.5px;color:var(--faint);margin:18px 12px 8px;font-weight:600;text-transform:uppercase}
 html[dir="rtl"] .sidebar-section{text-transform:none;font-size:12.5px}
 html[lang="en"] .sidebar-section{letter-spacing:.08em}
-.history{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:2px;min-height:0;padding-inline-end:2px;scrollbar-width:thin}
+.history{overflow:visible;display:flex;flex-direction:column;gap:2px;min-height:0;padding-inline-end:2px;scrollbar-width:thin}
 .history-empty{color:var(--muted);font-size:13.5px;margin:0;padding:2px 12px}
 .history-group{font-size:11.5px;color:var(--faint);font-weight:600;margin:14px 12px 4px}
 .history-item{display:flex;align-items:center;gap:2px;border-radius:13px;padding-inline-start:2px;
@@ -139,6 +142,25 @@ html[lang="en"] .sidebar-section{letter-spacing:.08em}
 .profile-meta{display:flex;flex-direction:column;line-height:1.4;min-width:0}
 .profile-meta strong{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .profile-meta small{color:var(--muted);font-size:12px}
+
+/* Muse-style sidebar: scrollable sections, fixed bottom bar */
+.sidebar-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;padding-inline-end:2px;padding-bottom:8px}
+.sidebar-scroll .sidebar-section:first-child{margin-top:14px}
+.avatar-sm{width:34px;height:34px;font-size:15px;flex:none}
+.profile-nav .profile-meta strong{font-size:16px}
+.sidebar-foot{border-top:1px solid var(--border);padding-top:10px}
+.sidebar-foot .usage-mini{flex:1;min-width:0}
+.sidebar-bottombar{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;gap:10px;align-items:center}
+.sidebar-round{width:48px;height:48px;border-radius:50%;background:var(--surface-2);color:var(--text)}
+.sidebar-round:hover{background:var(--surface-3,var(--surface-2))}
+.sidebar-search{display:flex;align-items:center;gap:9px;min-height:48px;padding:0 16px;
+  border-radius:99px;background:var(--surface-2);color:var(--muted)}
+.sidebar-search svg{width:19px;height:19px;flex:none}
+.sidebar-search input{flex:1;min-width:0;border:0;background:none;color:var(--text);
+  font:inherit;font-size:15px;outline:none}
+.sidebar-search input::placeholder{color:var(--muted)}
+.sidebar-search:focus-within{box-shadow:0 0 0 2px var(--border-strong)}
 
 /* ---------- Buttons / badges ---------- */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;

@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v23/);
+  assert.match(read("sw.js"), /alwakil-shell-v24/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v23/);
+  assert.match(read("sw.js"), /alwakil-shell-v24/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -439,7 +439,7 @@ test("black-on-white F logo everywhere, capabilities deleted, smart banner", () 
     assert.ok(gen.includes(`'${f}'`), `embedded ${f}`);
 });
 
-test("icon cache-bust v23: every reference versioned, old caches purged", () => {
+test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches purged", () => {
   const html = read("index.html"), sw = read("sw.js"), headers = read("_headers");
   const manifest = read("manifest.webmanifest");
   for (const src of [html, sw, manifest]) {
@@ -452,8 +452,8 @@ test("icon cache-bust v23: every reference versioned, old caches purged", () => 
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v23/);
-  assert.ok(!sw.includes("alwakil-shell-v22"), "old SW version gone");
+  assert.match(sw, /alwakil-shell-v24/);
+  assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
   assert.match(sw, /caches\.delete\(key\)/);
@@ -464,4 +464,37 @@ test("icon cache-bust v23: every reference versioned, old caches purged", () => 
   assert.match(headers, /\/icons\/\*\n {2}Cache-Control: no-cache/);
   assert.match(headers, /\/og-image\.png\n {2}Cache-Control: no-cache/);
   assert.match(headers, /\/manifest\.webmanifest\n {2}Cache-Control: no-cache/);
+});
+
+test("Muse-style sidebar: tabs, more, one main chat, search, bottom bar", () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
+  const sidebar = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('class="scrim"'));
+  // order: brand -> Tabs -> More -> history -> bottom bar
+  const order = ['id="brandHome"', 'data-i18n="sidebarTabs"', 'data-i18n="mainChat"',
+    'data-i18n="sidebarMore"', 'data-i18n="library"', 'data-i18n="connectors"',
+    'data-i18n="history"', 'id="historyList"', 'id="historySearch"', 'id="newChatBtn"'];
+  for (let i = 1; i < order.length; i++)
+    assert.ok(sidebar.indexOf(order[i - 1]) < sidebar.indexOf(order[i]), `sidebar order ${order[i]}`);
+  // tabs switch the single chat surface + ideas/goals; soon badges honest
+  for (const v of ["chat", "ideas", "goals"])
+    assert.ok(sidebar.includes(`data-view-target="${v}"`), `sidebar tab ${v}`);
+  assert.match(sidebar, /data-view-target="ideas"[\s\S]*?badge-soon/);
+  assert.match(sidebar, /disabled aria-disabled="true"[\s\S]*?data-i18n="connectors"[\s\S]*?badge-soon/);
+  // panels preserved via static openers; profile ids kept
+  for (const panel of ["explorePanel", "settingsPanel", "subscriptionPanel", "profilePanel"])
+    assert.ok(sidebar.includes(`data-open-panel="${panel}"`), `opener ${panel}`);
+  for (const id of ["sidebarAvatar", "sidebarProfileName", "themeToggle", "langToggle", "usageMini", "historyEmpty"])
+    assert.ok(sidebar.includes(`id="${id}"`), `kept ${id}`);
+  // exactly one static aria-current (bottom nav); JS syncs sidebar tabs
+  assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
+  assert.match(app, /els\.sidebar\.addEventListener\("click"[\s\S]*?data-view-target[\s\S]*?closeSidebar\(\)/);
+  assert.match(app, /historySearch\.addEventListener\("input", renderHistory\)/);
+  assert.match(app, /noSearchResults/);
+  assert.match(css, /\.sidebar-scroll\{flex:1;min-height:0;overflow-y:auto/);
+  assert.match(css, /\.nav-item\.is-active\{background:var\(--surface-2\)/);
+  assert.match(css, /\.sidebar-bottombar\{display:grid;grid-template-columns:48px minmax\(0,1fr\) 48px/);
+  assert.match(css, /\.brand-text strong\{font-size:27px/);
+  for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "searchChats", "noSearchResults"])
+    assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
+  assert.match(read("sw.js"), /alwakil-shell-v24/);
 });

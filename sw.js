@@ -4,7 +4,7 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v23";
+var VERSION = "alwakil-shell-v24";
 var SHELL = [
   "/",
   "/index.html",
