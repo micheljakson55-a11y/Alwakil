@@ -314,11 +314,13 @@ see Deployment needs.)
     honestly without it. HTML artifacts are
     download-only, never injected into the app origin.
   - `browser_open/inspect/click/type/scroll/screenshot/close`:
-    real Playwright via the separate `browser-service/` runtime,
-    declared to Gemini ONLY when `BROWSER_RUNTIME_URL` +
-    `BROWSER_RUNTIME_TOKEN` are set (see browser-service/README.md
-    for hosting/activation). Isolated sessions, SSRF guards,
-    consequential actions blocked pending approval.
+    real Playwright via a separate runtime — `browser-worker/`
+    (Cloudflare Worker + Browser Run binding, free 10 browser-min/day;
+    preferred) or `browser-service/` (Node/Docker) — declared to
+    Gemini ONLY when `BROWSER_RUNTIME_URL` + `BROWSER_RUNTIME_TOKEN`
+    are set (see browser-worker/README.md for deploy/activation).
+    Isolated sessions, SSRF guards, consequential actions blocked
+    pending approval.
   - Disabled, never declared to the model, handlers refuse with 503:
     `run_code`, `execute_task`, `place_order`.
 - **Prompt-injection guard**: search/fetch output is wrapped as
