@@ -1,14 +1,19 @@
-// Secure code execution via Judge0 CE public instance.
-// Code never runs in Workers/app server. Judge0 sandbox: network
-// disabled, cpu/wall/memory/process/output caps, no env/secrets sent.
+// Secure code execution via external sandboxes: Wandbox primary
+// (verified live; Judge0 CE public instance returned 502), Judge0
+// fallback. Code never runs in Workers/app server and no env/secrets
+// are sent. Judge0 gets explicit network-off/cpu/memory caps; Wandbox
+// enforces its own sandbox CPU/memory limits (no per-request knobs),
+// so we additionally cap input/output sizes and wall time client-side
+// and never claim limits the provider did not confirm.
 import { ToolError } from "./errors.js";
 import { storeFile } from "./file-store.js";
 
 export const JUDGE0_BASE = "https://ce.judge0.com";
+export const WANDBOX_BASE = "https://wandbox.org";
 export const CODE_LANGUAGES = {
-  python: { judge0Id: 100, label: "Python 3.12.5", entry: "main.py", exts: [".py"] },
-  javascript: { judge0Id: 102, label: "Node.js 22.08.0", entry: "main.js", exts: [".js", ".mjs", ".cjs"] },
-  html: { judge0Id: null, label: "HTML/CSS/JS (browser artifact, not server-executed)", entry: "index.html", exts: [".html", ".htm", ".css", ".js"] },
+  python: { judge0Id: 100, wandboxCompiler: "cpython-3.12.16", label: "Python 3.12.16 (Wandbox) / 3.12.5 (Judge0)", entry: "main.py", exts: [".py"] },
+  javascript: { judge0Id: 102, wandboxCompiler: "nodejs-20.17.0", label: "Node.js 20.17.0 (Wandbox) / 22.08.0 (Judge0)", entry: "main.js", exts: [".js", ".mjs", ".cjs"] },
+  html: { judge0Id: null, wandboxCompiler: null, label: "HTML/CSS/JS (browser artifact, not server-executed)", entry: "index.html", exts: [".html", ".htm", ".css", ".js"] },
 };
 const MAX_FILES = 20, MAX_FILE_CHARS = 50_000, MAX_PROJECT_CHARS = 150_000;
 const MAX_EXECUTIONS_PER_TASK = 8;
@@ -119,6 +124,97 @@ export async function runJudge0(ctx, { language, source, stdin = "", additionalF
   }
 }
 
+const capOut = (v) => String(v ?? "").slice(0, 12000);
+
+export async function runWandbox(ctx, { language, source, stdin = "", additionalFiles = null }) {
+  const spec = CODE_LANGUAGES[language];
+  if (!spec?.wandboxCompiler) throw bad(`language ${language} is not server-executable.`);
+  const fetchImpl = ctx.fetchImpl || fetch;
+  const base = String(ctx.env?.WANDBOX_BASE_URL || WANDBOX_BASE).replace(/\/$/, "");
+  const body = {
+    compiler: spec.wandboxCompiler,
+    code: source,
+    stdin: String(stdin ?? "").slice(0, 10000),
+    // Multi-file: Wandbox `codes` places extra files alongside the
+    // entry source, so imports/requires of sibling modules work.
+    ...(additionalFiles?.length
+      ? { codes: additionalFiles.map(([file, code]) => ({ file, code })) }
+      : {}),
+    save: false,
+  };
+  // Client-side wall cap: Wandbox has no per-request timeout knob and
+  // an infinite loop can hang the response.
+  const timeoutMs = Math.min(Math.max(Number(ctx.env?.WANDBOX_TIMEOUT_MS) || 25_000, 1_000), 60_000);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error("wandbox_timeout")), timeoutMs);
+  const onAbort = () => ctrl.abort(ctx.signal?.reason);
+  ctx.signal?.addEventListener?.("abort", onAbort, { once: true });
+  let res;
+  try {
+    res = await fetchImpl(`${base}/api/compile.json`, {
+      method: "POST", signal: ctrl.signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    if (ctx.signal?.aborted) throw e;
+    if (ctrl.signal.aborted) throw new ToolError(504, "code_execution_timeout",
+      `Wandbox execution exceeded ${Math.round(timeoutMs / 1000)}s wall limit (possible infinite loop). Do not claim the code completed.`);
+    throw new ToolError(502, "code_provider_unreachable", "Wandbox sandbox is unreachable. Do not claim the code ran.");
+  } finally {
+    clearTimeout(timer);
+    ctx.signal?.removeEventListener?.("abort", onAbort);
+  }
+  const text = await res.text();
+  let data; try { data = JSON.parse(text); } catch { data = null; }
+  if (!res.ok || !data || data.status === undefined) {
+    const quota = res.status === 429;
+    throw new ToolError(quota ? 429 : 502, quota ? "code_quota_exhausted" : "code_provider_error",
+      `Wandbox sandbox returned HTTP ${res.status}. Do not claim the code ran; ${quota ? "quota/rate limit, do not retry repeatedly" : "provider may be down"}.`);
+  }
+  const exitCode = Number.parseInt(data.status, 10);
+  const signal = data.signal ? String(data.signal) : null;
+  const ok = exitCode === 0 && !signal;
+  return {
+    provider: "Wandbox (wandbox.org)",
+    compiler: spec.wandboxCompiler,
+    status: ok ? "Accepted" : signal ? `Terminated (${signal})` : "Runtime Error",
+    statusId: null,
+    stdout: capOut(data.program_output),
+    stderr: capOut(data.program_error),
+    compileOutput: capOut(data.compiler_error || data.compiler_message),
+    message: capOut(signal || ""),
+    exitCode: Number.isNaN(exitCode) ? null : exitCode,
+    timeSec: null, memoryKb: null, ok,
+  };
+}
+
+// Provider order: Wandbox primary, Judge0 fallback on provider-level
+// failure only (unreachable/5xx/quota). A real execution result —
+// including a nonzero exit / traceback — is returned as-is and never
+// re-run on the other provider. Execution timeout is also returned
+// honestly without fallback (likely infinite loop; re-running would
+// just burn the second provider). Env ALWAKIL_CODE_PROVIDER may force
+// "wandbox" or "judge0".
+export async function runCode(ctx, opts) {
+  const forced = String(ctx.env?.ALWAKIL_CODE_PROVIDER || "").toLowerCase();
+  const providers = forced === "judge0" ? ["judge0"]
+    : forced === "wandbox" ? ["wandbox"] : ["wandbox", "judge0"];
+  let lastErr = null;
+  for (const name of providers) {
+    try {
+      const r = name === "wandbox" ? await runWandbox(ctx, opts) : await runJudge0(ctx, opts);
+      return name === "judge0" ? { provider: "Judge0 CE (ce.judge0.com)", ...r } : r;
+    } catch (e) {
+      if (ctx.signal?.aborted) throw e;
+      if (!(e instanceof ToolError) || e.code === "invalid_args" || e.code === "code_execution_timeout") throw e;
+      lastErr = e;
+    }
+  }
+  throw new ToolError(lastErr?.status || 502, lastErr?.code || "code_provider_error",
+    `All code sandbox providers failed (${providers.join(", ")}). Last error: ${lastErr?.message || "unknown"} Do not claim the code ran.`);
+}
+
 async function executeProject(ctx, p, { entry, stdin, kind }) {
   const s = store(ctx);
   if (s.executions >= MAX_EXECUTIONS_PER_TASK) throw new ToolError(429, "code_quota_exhausted", `Execution limit for this task reached (${MAX_EXECUTIONS_PER_TASK}). Stop and report.`);
@@ -132,10 +228,18 @@ async function executeProject(ctx, p, { entry, stdin, kind }) {
   }
   const others = [...p.files.entries()].filter(([path]) => path !== entryPath);
   s.executions += 1;
-  const r = await runJudge0(ctx, { language: p.language, source, stdin, additionalFiles: others.length ? others : null });
-  const result = { kind, entry: entryPath, provider: "Judge0 CE (ce.judge0.com)", network: "disabled", limits: LIMITS, ...r,
-    ...(others.length ? { additionalFiles: others.map(([path]) => path), note: "Multi-file: entry source submitted with other files as additional_files; imports depend on Judge0 working directory layout." } : {}) };
-  p.history.push({ kind, entry: entryPath, status: r.status, ok: r.ok, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, compileOutput: r.compileOutput, at: new Date().toISOString() });
+  const r = await runCode(ctx, { language: p.language, source, stdin, additionalFiles: others.length ? others : null });
+  const isWandbox = r.provider?.startsWith("Wandbox");
+  const result = { kind, entry: entryPath,
+    network: isWandbox ? "provider sandbox (Wandbox); no app secrets sent" : "disabled",
+    limits: isWandbox
+      ? { wall_time_limit_sec: 25, stdin_max_chars: 10000, output_max_chars: 12000, executions_per_task: MAX_EXECUTIONS_PER_TASK, note: "CPU/memory enforced by Wandbox sandbox; no per-request knobs available." }
+      : LIMITS,
+    ...r,
+    ...(others.length ? { additionalFiles: others.map(([path]) => path), note: isWandbox
+      ? "Multi-file: entry source sent as code, other files via Wandbox codes[] alongside it; sibling imports/requires should resolve."
+      : "Multi-file: entry source submitted with other files as additional_files; imports depend on Judge0 working directory layout." } : {}) };
+  p.history.push({ kind, entry: entryPath, provider: r.provider, status: r.status, ok: r.ok, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, compileOutput: r.compileOutput, at: new Date().toISOString() });
   return result;
 }
 
@@ -169,7 +273,7 @@ export const codeTools = [
       p.files.set(path, String(args.content)); p.version += 1;
       return summary(p);
     }),
-  base("execute_code", "Execute the project entry file in the Judge0 isolated sandbox (network disabled, 2s CPU, 128MB). Returns real stdout/stderr/status. HTML is not server-executed.",
+  base("execute_code", "Execute the project entry file in an isolated external sandbox (Wandbox primary, Judge0 fallback; per-task execution cap, output caps, no app secrets). Returns real stdout/stderr/status/provider. HTML is not server-executed.",
     { projectId, entry: { type: "string", maxLength: 120 }, stdin: { type: "string", maxLength: 10000 } }, [],
     async (args, ctx) => ({ project: summary(getProject(ctx, args.projectId)), execution: await executeProject(ctx, getProject(ctx, args.projectId), { ...args, kind: "run" }) })),
   base("read_execution_output", "Read the latest execution output/history for the project.",

@@ -101,7 +101,7 @@ functions/_tools/              Tool registry + approval gate + SSRF
    │                           create_file enabled; browser_* enabled
    │                           only with BROWSER_RUNTIME_URL+TOKEN
    │                           (browser-service/ Playwright runtime);
-   │                           code tools via Judge0 CE sandbox;
+   │                           code tools via Wandbox/Judge0 sandboxes;
    │                           execute_task / place_order disabled and never declared to the model
    ▼
 functions/_providers/index.js  Adapter registry + model allowlist
@@ -323,16 +323,22 @@ see Deployment needs.)
     pending approval.
   - Code execution (V3): `create_project`, `write_code`,
     `execute_code`, `read_execution_output`, `inspect_errors`,
-    `run_tests`, `export_project` — Python 3.12 / Node 22 run in the
-    Judge0 CE public sandbox (ce.judge0.com, free, no key; optional
-    `JUDGE0_BASE_URL`/`JUDGE0_API_KEY` for a private instance),
-    network disabled, 2s CPU / 5s wall / 128MB / 30 processes,
-    max 8 executions per task, project state per task, zip export
-    artifact. HTML projects are browser artifacts, not
-    server-executed. Public Judge0 has no SLA/quota guarantee and
-    its submission host can return 502 — failures are reported
-    honestly, never as success. Kill switch:
-    `ALWAKIL_CODE_EXECUTION=false`.
+    `run_tests`, `export_project` — Python / Node run in external
+    sandboxes, never in Workers: **Wandbox primary**
+    (wandbox.org/api/compile.json, free, no key;
+    `cpython-3.12.16`, `nodejs-20.17.0`, multi-file via `codes[]`,
+    25s client wall cap, stdin/output caps; CPU/memory enforced by
+    its sandbox, no per-request knobs), **Judge0 CE fallback** on
+    provider-level failure only (ce.judge0.com; optional
+    `JUDGE0_BASE_URL`/`JUDGE0_API_KEY`; network disabled, 2s CPU /
+    5s wall / 128MB / 30 processes). A real nonzero-exit result is
+    never re-run on the other provider. Force one with
+    `ALWAKIL_CODE_PROVIDER=wandbox|judge0`. Max 8 executions per
+    task, project state per task, zip export artifact. HTML
+    projects are browser artifacts, not server-executed. Neither
+    public sandbox has an SLA/quota guarantee (Judge0 returned 502
+    live) — failures are reported honestly, never as success.
+    Kill switch: `ALWAKIL_CODE_EXECUTION=false`.
   - Disabled, never declared to the model, handlers refuse with 503:
     `execute_task`, `place_order`.
 - **Prompt-injection guard**: search/fetch output is wrapped as
