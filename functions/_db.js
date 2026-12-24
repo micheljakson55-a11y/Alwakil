@@ -481,7 +481,17 @@ export async function createTask(env, user, input = {}) {
   }
   const status = input.status === undefined ? "pending" : input.status;
   if (!TASK_STATUSES.has(status)) throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
-  const id = input.id !== undefined ? requireId(input.id) : newId();
+  // Idempotent create: a clientRequestId (or explicit id) that already
+  // exists returns the existing record instead of duplicating the task
+  // when a create is retried after a network failure / page close.
+  const clientRequestId = input.clientRequestId !== undefined
+    ? requireId(input.clientRequestId, "clientRequestId") : null;
+  const id = input.id !== undefined ? requireId(input.id)
+    : clientRequestId || newId();
+  if (input.id !== undefined || clientRequestId) {
+    const existing = await kvGetJson(kv, taskKey(user, id));
+    if (existing) return { ...existing, deduped: true };
+  }
   const ts = nowIso();
   const task = {
     id,
@@ -497,6 +507,7 @@ export async function createTask(env, user, input = {}) {
     ...(input.metadata && typeof input.metadata === "object"
       ? { metadata: redactSecretsDeep(input.metadata) }
       : {}),
+    ...(clientRequestId ? { clientRequestId } : {}),
     createdAt: ts,
     updatedAt: ts,
   };
@@ -730,7 +741,17 @@ export async function createArtifact(env, user, input = {}) {
   requireGuestId(user);
   const name = cleanShortText(input.name ?? input.filename, "name",
     LIMITS.maxArtifactNameChars, { required: true });
-  const id = input.id !== undefined ? requireId(input.id) : newId();
+  // Idempotent create: a clientRequestId (or explicit id) that already
+  // exists returns the existing record instead of duplicating the task
+  // when a create is retried after a network failure / page close.
+  const clientRequestId = input.clientRequestId !== undefined
+    ? requireId(input.clientRequestId, "clientRequestId") : null;
+  const id = input.id !== undefined ? requireId(input.id)
+    : clientRequestId || newId();
+  if (input.id !== undefined || clientRequestId) {
+    const existing = await kvGetJson(kv, taskKey(user, id));
+    if (existing) return { ...existing, deduped: true };
+  }
   const downloadPath = cleanDownloadPath(input.downloadUrl ?? input.downloadPath);
   const artifact = {
     id,

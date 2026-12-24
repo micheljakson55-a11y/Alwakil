@@ -505,3 +505,14 @@ test("chat: streaming agent success emits memory event", async () => {
   });
   assert.ok((await listMemories(env, GUEST)).some((m) => m.kind === "task_summary"));
 });
+
+test("tasks: retried create with same clientRequestId dedupes, no duplicate", async () => {
+  const { env, kv } = envWithKv();
+  const body = { guestId: GUEST, prompt: "Research X", clientRequestId: "req-abc123" };
+  const first = await (await api(tasksRequest, "/api/tasks", { method: "POST", body, env })).json();
+  const second = await (await api(tasksRequest, "/api/tasks", { method: "POST", body, env })).json();
+  assert.equal(second.task.id, first.task.id);
+  assert.equal(second.deduped, true);
+  const tasks = await listTasks(env, GUEST);
+  assert.equal(tasks.length, 1);
+});

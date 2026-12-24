@@ -3,7 +3,7 @@
 //   GET   ?guestId=<id>[&limit=50][&status=pending] -> { tasks: [...] }
 //   GET   ?guestId=<id>&id=<taskId>                 -> { task } | 404
 //   POST  { guestId, title?, prompt?/goal?, steps?/plan?, background? }
-//         -> 201 { task, execution: "pending", note }
+//         -> 201 { task, execution, deduped, note }
 //         The task is recorded as "pending" with its plan steps
 //         (a default 4-step plan when none is supplied). Honest
 //         limit: no background runner is wired yet, so a pending
@@ -66,11 +66,15 @@ export async function onRequest(context) {
     }
     if (request.method === "POST") {
       const task = await createTask(env, guestId, body);
-      try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {}
+      // Deduped retry of an earlier create: do not enqueue twice.
+      if (!task.deduped) {
+        try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {}
+      }
       return jsonResponse(
         {
           task,
-          execution: "pending",
+          execution: task.deduped ? task.status : "pending",
+          deduped: !!task.deduped,
           note: "Task recorded as pending. The fateen-tasks background worker picks it up on its next cron tick.",
         },
         201

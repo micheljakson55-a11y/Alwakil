@@ -147,7 +147,13 @@
       return m && (m.role === "user" || m.role === "assistant")
         && typeof m.content === "string";
     }).map(function (m) {
-      if (m.status === "streaming") m.status = m.content ? "stopped" : "error";
+      if (m.status === "streaming") {
+        /* Page closed/left mid-stream: this was a foreground chat run,
+           NOT a background task. Say so precisely instead of the
+           generic connection error; keep any partial text/artifacts. */
+        m.status = (m.content || (m.artifacts && m.artifacts.length)) ? "stopped" : "error";
+        if (m.status === "error") { m.errorKind = "interrupted"; delete m.errorMessage; }
+      }
       if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
       if (m.role === "assistant" && m.task) {
         m.task = sanitizeTask(m.task);
@@ -544,6 +550,42 @@
     }, function (e) { if (timer) clearTimeout(timer); throw e; });
   }
   function guestQuery() { return "guestId=" + encodeURIComponent(guest.id); }
+  /* Error categories: never collapse every failure into "check your
+     connection". Network (fetch threw / offline), auth, rate limit,
+     backend (5xx) and task-recovery are distinct user messages. */
+  function classifyApiError(err) {
+    var status = err && typeof err.status === "number" ? err.status : 0;
+    if (status === 401 || status === 403) return "auth";
+    if (status === 429) return "rate";
+    if (status >= 500) return "backend";
+    if (status > 0) return "backend";
+    return "network"; /* fetch rejected: offline, DNS, abort/timeout */
+  }
+  function apiErrorMessage(err, fallbackKey) {
+    var kind = classifyApiError(err);
+    return t(kind === "auth" ? "errorAuth" : kind === "rate" ? "errorRateLimit"
+      : kind === "network" ? "errorNetwork" : (fallbackKey || "errorServer"));
+  }
+  function isRetryableApiError(err) {
+    var kind = classifyApiError(err);
+    return kind === "network" || kind === "backend" || kind === "rate";
+  }
+  /* Bounded retry with exponential backoff + jitter. Only for
+     idempotent reads (or creates carrying a clientRequestId the
+     backend dedupes); auth/validation failures never retry. */
+  function apiJsonRetry(path, opts, attempts) {
+    attempts = attempts || 3;
+    function attempt(n) {
+      return apiJson(path, opts).catch(function (err) {
+        if (n >= attempts || !isRetryableApiError(err)) throw err;
+        var delay = Math.min(8000, 700 * Math.pow(2, n - 1)) +
+          Math.floor(Math.random() * 300);
+        return new Promise(function (resolve) { setTimeout(resolve, delay); })
+          .then(function () { return attempt(n + 1); });
+      });
+    }
+    return attempt(1);
+  }
 
   /* Memory sync: local list is the UI source of truth; the server copy
      (keyed by guestId) merges in on load, adds/edits/deletes push up,
@@ -1324,8 +1366,33 @@
      history above stays as this device's record of in-chat agent runs.
      The panel polls only while open; a failed fetch keeps the last list
      on screen and says so instead of pretending the server answered. */
-  var serverTasks = [];
-  var serverTasksState = "idle"; /* idle | loading | ok | error */
+  var SERVER_TASKS_CACHE_KEY = "alwakil_server_tasks_v1";
+  /* Last known server tasks survive reload/close on this device, so
+     reopening shows results/artifacts immediately even if the first
+     recovery fetch fails; the fetch then merges fresh state in. */
+  var serverTasks = (function () {
+    var raw = loadJSON(SERVER_TASKS_CACHE_KEY, []);
+    return (Array.isArray(raw) ? raw : []).map(sanitizeServerTask).filter(Boolean).slice(0, 50);
+  })();
+  var serverTasksState = serverTasks.length ? "ok" : "idle"; /* idle | loading | ok | error */
+  var serverTasksErrorKind = "";
+  function cacheServerTasks() {
+    saveJSON(SERVER_TASKS_CACHE_KEY, serverTasks.slice(0, 50));
+  }
+  /* Union merge by id, newer updatedAt wins: a stale/empty/eventually-
+     consistent list response can never discard a known completed
+     result or its artifacts. */
+  function mergeServerTasks(incoming) {
+    var byId = {};
+    serverTasks.forEach(function (task) { byId[task.id] = task; });
+    incoming.forEach(function (task) {
+      var prev = byId[task.id];
+      if (!prev || task.updatedAt >= prev.updatedAt) byId[task.id] = task;
+    });
+    serverTasks = Object.keys(byId).map(function (id) { return byId[id]; })
+      .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+    cacheServerTasks();
+  }
   var serverTasksInFlight = false;
   var serverTaskPollTimer = null;
   var serverTaskActionPending = {};
@@ -1413,7 +1480,12 @@
     if (!els.serverTaskNote) return;
     els.serverTaskNote.textContent = serverTasksState === "loading" && !serverTasks.length
       ? t("taskServerLoading")
-      : serverTasksState === "error" ? t("taskServerError") : "";
+      : serverTasksState === "error"
+        ? (serverTasks.length ? t("errorTaskRecovery")
+          : apiErrorMessage({ status: serverTasksErrorKind === "auth" ? 403
+              : serverTasksErrorKind === "rate" ? 429
+              : serverTasksErrorKind === "backend" ? 503 : 0 }, "taskServerError"))
+        : "";
     els.serverTaskNote.classList.toggle("is-local", serverTasksState === "error");
   }
   function serverTaskActions(task) {
@@ -1497,17 +1569,20 @@
     serverTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
   }
   function fetchServerTasks() {
-    if (serverTasksInFlight || document.hidden) return Promise.resolve(false);
+    if (serverTasksInFlight) return Promise.resolve(false);
     serverTasksInFlight = true;
     if (serverTasksState === "idle") { serverTasksState = "loading"; renderServerTasks(); }
-    return apiJson("/api/tasks?" + guestQuery()).then(function (data) {
-      serverTasks = extractServerTaskList(data);
-      serverTasksState = "ok";
+    /* Independent of chat restoration; bounded retry so a transient
+       failure on reopen recovers by itself. */
+    return apiJsonRetry("/api/tasks?" + guestQuery(), {}, 3).then(function (data) {
+      mergeServerTasks(extractServerTaskList(data));
+      serverTasksState = "ok"; serverTasksErrorKind = "";
       serverTasksInFlight = false;
       renderServerTasks();
       return true;
-    }, function () {
-      serverTasksState = "error"; /* keep last list; note explains */
+    }, function (err) {
+      serverTasksState = "error"; /* keep last known list + results */
+      serverTasksErrorKind = classifyApiError(err);
       serverTasksInFlight = false;
       renderServerTasks(true);
       return false;
@@ -1515,7 +1590,7 @@
   }
   function upsertServerTask(raw) {
     if (raw && (Array.isArray(raw.tasks) || Array.isArray(raw.items))) {
-      serverTasks = extractServerTaskList(raw);
+      mergeServerTasks(extractServerTaskList(raw));
       serverTasksState = "ok";
       renderServerTasks(true);
       return true;
@@ -1524,6 +1599,7 @@
     if (!task) return false;
     serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
     serverTasks.unshift(task);
+    cacheServerTasks();
     serverTasksState = "ok";
     renderServerTasks(true);
     return true;
@@ -1537,11 +1613,11 @@
       .then(function (data) {
         delete serverTaskActionPending[task.id];
         if (!upsertServerTask(data)) { renderServerTasks(true); fetchServerTasks(); }
-      }, function () {
+      }, function (err) {
         delete serverTaskActionPending[task.id];
         renderServerTasks(true);
         if (els.serverTaskNote) {
-          els.serverTaskNote.textContent = t("taskActionError");
+          els.serverTaskNote.textContent = apiErrorMessage(err, "taskActionError");
           els.serverTaskNote.classList.add("is-local");
         }
       });
@@ -1550,18 +1626,23 @@
     if (serverTaskCreating) return;
     serverTaskCreating = true;
     if (els.bgTaskBtn) { els.bgTaskBtn.disabled = true; els.bgTaskBtn.textContent = t("taskCreating"); }
-    apiJson("/api/tasks", { method: "POST", timeoutMs: 30000,
-      body: { guestId: guest.id, prompt: prompt, lang: prefs.lang } })
+    /* clientRequestId makes a retried create idempotent server-side:
+       if the first POST landed but its response was lost (page
+       closed), the retry returns the same task, never a duplicate. */
+    var clientRequestId = "req-" + uid() + uid();
+    apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
+      body: { guestId: guest.id, prompt: prompt, lang: prefs.lang,
+        clientRequestId: clientRequestId } }, 3)
       .then(function (data) {
         serverTaskCreating = false;
         if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
         if (els.bgTaskInput) els.bgTaskInput.value = "";
         if (!upsertServerTask(data)) fetchServerTasks();
-      }, function () {
+      }, function (err) {
         serverTaskCreating = false;
         if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
         if (els.serverTaskNote) {
-          els.serverTaskNote.textContent = t("taskCreateError");
+          els.serverTaskNote.textContent = apiErrorMessage(err, "taskCreateError");
           els.serverTaskNote.classList.add("is-local");
         }
       });
@@ -1753,7 +1834,9 @@
     if (msg.status === "error") {
       var err = document.createElement("div"); err.className = "msg-error"; err.setAttribute("role", "alert");
       var strong = document.createElement("strong"); strong.textContent = t("errorTitle");
-      var p = document.createElement("span"); p.textContent = msg.errorMessage || t("errorGeneric");
+      var p = document.createElement("span");
+      p.textContent = msg.errorKind === "interrupted" ? t("errorInterrupted")
+        : msg.errorMessage || t("errorGeneric");
       err.append(strong, p); wrap.appendChild(err);
     }
 
@@ -2510,9 +2593,10 @@
     var msg = data && (data.error || data.message);
     if (typeof msg === "object" && msg) msg = msg.message;
     var err = new Error("request failed");
+    err.status = status;
     err.userMessage = (typeof msg === "string" && msg.trim())
       ? msg.trim().slice(0, 300)
-      : (status >= 500 ? t("errorServer") : t("errorGeneric"));
+      : apiErrorMessage(err);
     return err;
   }
 
@@ -3157,7 +3241,7 @@
     prefs.memories.forEach(function (m) {
       if (m.serverId) syncMemoryDelete(m.serverId, true);
     });
-    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY].forEach(function (k) {
+    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1"].forEach(function (k) {
       try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
     });
     window.location.reload();
@@ -3172,7 +3256,7 @@
     renderOnline();
     els.liveStatus.textContent = t("onlineBack");
     loadServerMemories();
-    if (openPanelId === "tasksPanel") fetchServerTasks();
+    fetchServerTasks(); /* recover task state on reconnect, panel or not */
   });
 
   /* ---------------- PWA install prompt ---------------- */
@@ -3459,11 +3543,14 @@
   var hiddenAt = 0;
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
-    if (hiddenAt && Date.now() - hiddenAt > 30000 &&
-        currentView === "chat" && activeChat()) scrollToBottom();
+    if (hiddenAt && Date.now() - hiddenAt > 30000) {
+      fetchServerTasks(); /* returning after an absence: refresh tasks */
+      if (currentView === "chat" && activeChat()) scrollToBottom();
+    }
     hiddenAt = 0;
   });
   loadServerMemories();
+  fetchServerTasks(); /* task recovery is independent of chat restore */
   bindFtue();
   /* First-time (no completed onboarding) always lands on the intro,
      even if local chats exist. Returning completed users and future
