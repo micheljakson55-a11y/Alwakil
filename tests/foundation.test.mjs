@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v18/);
+  assert.match(read("sw.js"), /alwakil-shell-v19/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -357,7 +357,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
   for (const gone of ["landingFaq","landing-grid"])
     assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
-  assert.match(html, /landing-hero-mark/); assert.match(html, /character\.png/); assert.ok(!html.includes("character.jpg"));
+  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand" role="img" aria-label="FATEEN"><span class="brand-mark" aria-hidden="true">F</span></span>'), "header F only, no duplicate top word"); assert.match(css, /\.landing-character-wrap\{position:absolute;top:-82px;inset-inline-end:-16px/); assert.ok(html.indexOf("landing-character-wrap") > html.indexOf("landing-signin-card"), "character at card corner"); assert.ok(!html.includes("landing-final-character"), "no repeated character"); assert.match(html, /character\.png/); assert.ok(!html.includes("character.jpg"));
   assert.match(html, /empty-character/);
   assert.ok(!/\.landing-section\{[^}]*border-top/.test(css), "no divider lines");
   assert.match(css, /\.ftue-top\{position:sticky/);
@@ -395,12 +395,12 @@ test("layered greys, compact honest sign-in, simple difference", () => {
   assert.ok(!/<input id="(ftue|landing)(EmailInput|Password)"[^>]*\bname=/.test(html), "auth inputs must have no name"); assert.match(app,/landingRotate5/); assert.match(app,/prefers-reduced-motion/); assert.ok(!i18n.includes("بالعربية أولاً؛ اليوم")); assert.ok(!i18n.includes("is Arabic-first; today"));
   assert.match(app, /function clearAuthFields/);
   assert.match(app, /e\.preventDefault\(\); showAuthSoon/);
-  assert.match(i18n, /الفرق ببساطة/);
-  assert.match(i18n, /The difference, simply/);
+  assert.match(i18n, /landingCompareTitle: "الفرق"/); assert.ok(!i18n.includes("خطوة بخطوة") && !i18n.includes("هدفك القادم") && !i18n.includes("دون تعقيد"), "no cliché filler");
+  assert.match(i18n, /landingCompareTitle: "The difference"/);
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v18/);
+  assert.match(read("sw.js"), /alwakil-shell-v19/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /landing-title-lead\{display:block\}/); assert.match(css, /\.landing-rotator\{display:block;min-height:2\.7em\}/);
 });
