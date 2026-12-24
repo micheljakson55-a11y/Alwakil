@@ -209,15 +209,22 @@ test("worker: due schedules fire and task completion notifies", async () => {
 test("owner health: dormant without token, aggregates with token", async () => {
   const kv = mockKv();
   const env = envWith(kv, { GEMINI_API_KEY: "configured-for-test" });
-  const dormant = await healthApi({
+  const pub = await healthApi({
     request: new Request("https://alwakil.pages.dev/api/health"), env,
+  });
+  assert.equal(pub.status, 200);
+  assert.deepEqual(await pub.json(), { ok: true, service: "fteen" });
+  const dormant = await healthApi({
+    request: new Request("https://alwakil.pages.dev/api/health", {
+      headers: { "x-fateen-owner-token": "presented-but-unconfigured-token" },
+    }), env,
   });
   assert.equal(dormant.status, 503);
   assert.equal((await dormant.json()).error.code,
     "owner_dashboard_not_configured");
 
   await recordProviderOutcome(env, { provider: "gemini", outcome: "ok",
-    latency_ms: 1200 });
+    latency_ms: 1200 }, { sampleOkRate: 1 });
   await recordProviderOutcome(env, { provider: "gemini", outcome: "error",
     error_code: "provider_quota_exceeded", latency_ms: 300 });
   await kv.put(`feedback:${GID}:f1`, JSON.stringify({
@@ -234,7 +241,9 @@ test("owner health: dormant without token, aggregates with token", async () => {
   const token = "owner-token-for-tests-0123456789";
   const authedEnv = { ...env, OWNER_DASHBOARD_TOKEN: token };
   const denied = await healthApi({
-    request: new Request("https://alwakil.pages.dev/api/health"),
+    request: new Request("https://alwakil.pages.dev/api/health", {
+      headers: { "x-fateen-owner-token": "wrong-owner-token-0123456789abcd" },
+    }),
     env: authedEnv,
   });
   assert.equal(denied.status, 401);

@@ -876,7 +876,7 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       checkpoint(task, plan, plan.length, now, cfg);
       await writeTask(kv, key, task);
       await emitTaskNotification(kv, key, task, "task_completed", now);
-      summary.outcomes.push({ key, outcome: "completed" });
+      summary.outcomes.push({ outcome: "completed" });
       continue;
     }
     if (!(await approvalValid(task, plan[stepIndex], now))) {

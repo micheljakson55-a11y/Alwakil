@@ -140,11 +140,11 @@ Key properties:
   `gemini-3.5-flash-lite`) and `gemini-2.5-flash`.
   The Claude/OpenAI stubs expose no models and are not registered, so
   no client request can reach them.
-- **Stateless.** The backend stores nothing durably. Conversation
-  history and `memory` are sent by the client on each request; agent
-  task state lives in one isolate plus the client's local task
-  history. Durable persistence (D1/KV/R2, Supabase below) is a later
-  phase — see Agent Architecture V1.
+- **Stateful where it matters.** Chat history is client-sent, but
+  memories, background tasks/checkpoints, projects, schedules,
+  notifications, feedback and health aggregates persist in
+  Cloudflare KV under the bound guest id; optional email accounts
+  sync via Supabase when configured (see setup docs).
 - **Honest errors.** Every failure is JSON
   `{ "error": { "code", "message" } }` with a matching HTTP status.
   Missing key → `503 provider_not_configured`. Upstream quota →
@@ -570,11 +570,12 @@ Notes:
   enabled: each provider's terms govern resale/embedding in a product,
   acceptable use, and data retention.
 
-## Supabase schema (planned persistence — not wired yet)
+## Supabase schema (accounts/sync — wired, dormant until configured)
 
-The backend is stateless today. When accounts and saved conversations
-land, use Supabase (Postgres + Auth) with Row Level Security so users
-can only ever read their own data. Run this in the Supabase SQL editor:
+Authoritative schema: `supabase/schema.sql`; owner steps:
+`docs/accounts-supabase-setup.md` and `docs/google-connectors-setup.md`.
+The historical sketch below is kept for reference only; do not run it
+instead of the authoritative file:
 
 ```sql
 create extension if not exists pgcrypto;
@@ -708,13 +709,13 @@ Integration rules when this is wired up:
   it resets on recycle, is not shared across isolates/regions, and
   many-IP abuse bypasses it. Before public launch add Cloudflare Rate
   Limiting rules and/or auth + per-user quotas.
-- **No authentication yet.** Anyone who knows the URL can call
-  `/api/chat` and spend provider quota. Keep the URL unadvertised
-  until auth, quotas, and edge rate limiting are in place.
-- **No persistence, no token accounting.** History/memory come from the
-  client each request; provider `usageMetadata` is not yet recorded.
-  Agent task state/artifacts are likewise local-only (see Agent
-  Architecture V1 audit).
+- **Guest-first auth.** Signed bound guest sessions + Turnstile +
+  daily quotas protect the free service; email accounts are wired
+  but dormant until Supabase is configured. A leaked guest id is
+  still a device capability until accounts are live.
+- **Persistence.** Memories/tasks/projects/schedules/notifications
+  persist in KV; provider token accounting is aggregate health
+  counters only, not billing truth.
 
 ## Roadmap
 
@@ -800,7 +801,8 @@ Production baseline reconciled 2026-12-24: deployed commit
   preferred, domain-separated derivation otherwise; `SESSION_SECRET_PREVIOUS`
   accepted during rotation). Daily quota uses `RATE_LIMIT` or falls back to
   `FATEEN_KV`. Turnstile is env-gated (`TURNSTILE_SITE_KEY` +
-  `TURNSTILE_SECRET_KEY`); no site key exists yet, so it is not active.
+  `TURNSTILE_SECRET_KEY`); active in production since 2026-12-24
+  (session issuance without a token returns 403).
 - Worker auth: when `FATEEN_BACKGROUND_TOKEN` is set on Pages, background
   chat without it is 401. Set the same secret on Pages and fateen-tasks
   Worker (single-secret method, never echo secret names in an env PATCH),
@@ -915,7 +917,7 @@ Subscriptions, paid accounts and cosmetic menus remain later work.
 ## Core UI package (2026-12-24)
 
 Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
-`app.js`; service worker shell `alwakil-shell-v38` precaches it.
+`app.js`; service worker shell (current `alwakil-shell-v44`) precaches it.
 
 - **Smart start**: empty chat leads with «ماذا ننجز اليوم؟» /
   "What shall we get done today?", a time-of-day greeting (name only
@@ -981,8 +983,12 @@ Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
   provider outcomes (ok/error/latency/last error code, no message
   text) recorded from the chat log into daily KV counters; summary
   scans tasks/schedules/feedback (capped 1000 each) plus config
-  flags. Served only behind `OWNER_DASHBOARD_TOKEN` (secret, min 24
-  chars); dormant `503 owner_dashboard_not_configured` until set.
+  flags. Served only behind `OWNER_DASHBOARD_TOKEN` (secret, min 32
+  chars); `GET /api/health` without a token is public liveness
+  `{ok,service}` only, and with a token is dormant
+  `503 owner_dashboard_not_configured` until the secret is set.
+  Success outcomes are sampled 1-in-10 (scaled) to protect the free
+  KV write quota; errors are recorded exactly.
   Settings → "Fteen health (owner)" renders it; the token is kept
   only in `sessionStorage`. `/api/config` reports
   `schedules:{enabled,defaultTimezone,push:false}` and

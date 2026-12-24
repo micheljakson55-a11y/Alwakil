@@ -88,15 +88,11 @@ test("worker runtime: auth, SSRF, tampered/expired session, action limit", async
   assert.equal(isConsequential({ text: "اشتر الآن" }), true);
 });
 
-test("worker runtime: health reports configuration", async () => {
+test("worker runtime: public health is minimal liveness only", async () => {
   const handle = createHandler(mockDeps());
   const res = await handle(new Request("https://bw.example.com/health"), env());
   const body = await res.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.configured, true);
-  assert.equal(body.runtime, "cloudflare-browser-run");
-  assert.equal(body.sessionInactivityMs, 60000);
-  assert.equal(body.maxSessions, 3);
+  assert.deepEqual(body, { ok: true, service: "fteen-browser" });
 });
 
 test("V2.1: SESSION_INACTIVITY_MS configures keep_alive and token expiry slides on activity", async () => {

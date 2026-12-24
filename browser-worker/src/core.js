@@ -361,14 +361,9 @@ export function createHandler(deps) {
       const url = new URL(request.url);
       const parts = url.pathname.split("/").filter(Boolean);
       if (request.method === "GET" && url.pathname === "/health") {
-        let sessions = null;
-        if (env.BROWSER && deps.sessions)
-          sessions = await deps.sessions(env.BROWSER)
-            .then((s) => (Array.isArray(s) ? s.length : null)).catch(() => null);
-        const lim = limits(env);
-        return json(200, { ok: true, runtime: "cloudflare-browser-run",
-          configured: Boolean(env.BROWSER_RUNTIME_TOKEN && env.BROWSER), sessions,
-          maxSessions: lim.maxSessions, sessionInactivityMs: lim.inactivityMs });
+        // Public liveness only; configured/session detail stays
+        // behind the runtime token (/usage).
+        return json(200, { ok: true, service: "fteen-browser" });
       }
       if (!(await authed(request, env))) return json(401, { code: "unauthorized", error: "Unauthorized." });
 

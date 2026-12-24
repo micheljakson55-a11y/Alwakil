@@ -1,22 +1,26 @@
-// GET /api/health — owner-only health summary.
+// GET /api/health — public liveness + owner health summary.
 //
-// Auth: OWNER_DASHBOARD_TOKEN (server secret, min 24 chars) sent as
-// "Authorization: Bearer <token>" or "x-fateen-owner-token". Without
-// the secret configured the endpoint is dormant: 503
-// owner_dashboard_not_configured, and /api/config reports
-// ownerDashboard:false so the UI can say so honestly. The token is
-// never stored by the app beyond the browser session the owner
-// typed it in, and never appears in logs or responses.
+// No token presented: minimal public { ok, service } for uptime
+// monitors (no names, counts or flags). With a token presented
+// ("Authorization: Bearer" or "x-fateen-owner-token") it serves the
+// owner summary behind OWNER_DASHBOARD_TOKEN (server secret, min 32
+// chars); unconfigured -> 503 owner_dashboard_not_configured, and
+// /api/config reports ownerDashboard:false so the UI says so
+// honestly. The token never appears in logs or responses.
 import { checkRateLimit, errorResponse, jsonResponse } from "../_db.js";
 import { envString } from "../_security/flags.js";
 import { ownerDashboardConfigured, ownerHealthSummary } from "../_health.js";
 
-function timingSafeEqual(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
-    return false;
-  }
+async function timingSafeEqual(a, b) {
+  // Hash first: comparison time must not leak token length.
+  const enc = new TextEncoder();
+  const [ha, hb] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(String(a || ""))),
+    crypto.subtle.digest("SHA-256", enc.encode(String(b || ""))),
+  ]);
+  const va = new Uint8Array(ha), vb = new Uint8Array(hb);
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
   return diff === 0;
 }
 
@@ -31,18 +35,29 @@ export async function onRequest({ request, env }) {
     return errorResponse(429, "rate_limited", "Too many requests.",
       { "Retry-After": String(rate.retryAfterSeconds) });
   }
-  if (!ownerDashboardConfigured(env)) {
-    return errorResponse(503, "owner_dashboard_not_configured",
-      "Owner dashboard is not configured. Set OWNER_DASHBOARD_TOKEN (a long random secret) in Cloudflare Pages variables and redeploy.");
-  }
-  const expected = envString(env, "OWNER_DASHBOARD_TOKEN");
   const bearer = /^Bearer\s+(\S+)$/i
     .exec((request.headers.get("authorization") || "").trim())?.[1] || "";
   const presented = bearer ||
     (request.headers.get("x-fateen-owner-token") || "").trim();
-  if (!timingSafeEqual(presented, expected)) {
+  if (!presented) return jsonResponse({ ok: true, service: "fteen" });
+  const origin = request.headers.get("origin");
+  if (origin) {
+    try {
+      if (new URL(origin).host !== new URL(request.url).host) {
+        return errorResponse(403, "origin_required",
+          "Requests must come from the Fteen app.");
+      }
+    } catch { return errorResponse(403, "origin_required",
+      "Requests must come from the Fteen app."); }
+  }
+  if (!ownerDashboardConfigured(env)) {
+    return errorResponse(503, "owner_dashboard_not_configured",
+      "Owner dashboard is not configured. Set OWNER_DASHBOARD_TOKEN (a long random secret, 32+ chars) in Cloudflare Pages variables and redeploy.");
+  }
+  const expected = envString(env, "OWNER_DASHBOARD_TOKEN");
+  if (!(await timingSafeEqual(presented, expected))) {
     return errorResponse(401, "owner_unauthorized",
-      "Owner token required.");
+      "Owner token required.", { "WWW-Authenticate": "Bearer" });
   }
   return jsonResponse(await ownerHealthSummary(env));
 }

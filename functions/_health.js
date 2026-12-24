@@ -28,10 +28,16 @@ async function getJson(kv, key) {
 // Best-effort: health recording must never break chat. Read-modify-
 // write counters can undercount under concurrency (KV has no CAS);
 // the dashboard labels them as observed counts, not billing truth.
-export async function recordProviderOutcome(env, line) {
+export async function recordProviderOutcome(env, line, { sampleOkRate = 0.1 } = {}) {
   const kv = kvOf(env);
   if (!kv || !line || !PROVIDERS.includes(line.provider)) return;
   if (line.outcome !== "ok" && line.outcome !== "error") return;
+  // KV write budget: errors always recorded; successes sampled
+  // (default 1-in-10, scaled) so monitoring cannot exhaust the free
+  // KV write quota. Counts are observed estimates, labelled as such.
+  const rate = Math.min(1, Math.max(0.01, sampleOkRate));
+  if (line.outcome === "ok" && Math.random() >= rate) return;
+  const weight = line.outcome === "ok" ? Math.round(1 / rate) : 1;
   const day = dayKey();
   const key = `health:provider:${day}:${line.provider}`;
   try {
@@ -42,7 +48,7 @@ export async function recordProviderOutcome(env, line) {
     };
     const now = new Date().toISOString();
     if (line.outcome === "ok") {
-      current.ok += 1;
+      current.ok += weight;
       current.lastOkAt = now;
     } else {
       current.error += 1;
@@ -51,18 +57,12 @@ export async function recordProviderOutcome(env, line) {
         ? line.error_code.slice(0, 80) : "error";
     }
     if (Number.isFinite(line.latency_ms)) {
-      current.latencyMsTotal += Math.max(0, Math.floor(line.latency_ms));
-      current.samples += 1;
+      current.latencyMsTotal += Math.max(0, Math.floor(line.latency_ms)) * weight;
+      current.samples += weight;
     }
     current.updatedAt = now;
     await kv.put(key, JSON.stringify(current),
       { expirationTtl: 35 * 24 * 60 * 60 });
-    await kv.put("health:last-chat", JSON.stringify({
-      at: now, provider: line.provider, outcome: line.outcome,
-      errorCode: current.lastErrorCode && line.outcome === "error"
-        ? current.lastErrorCode : null,
-      latencyMs: Number.isFinite(line.latency_ms) ? line.latency_ms : null,
-    }), { expirationTtl: 35 * 24 * 60 * 60 });
   } catch { /* monitoring never breaks the request */ }
 }
 
@@ -71,10 +71,11 @@ async function scanPrefix(kv, prefix, cap = 1000) {
   let cursor;
   let truncated = false;
   while (records.length < cap) {
-    const page = await kv.list({
+    let page;
+    try { page = await kv.list({
       prefix, limit: Math.min(1000, cap - records.length),
       ...(cursor ? { cursor } : {}),
-    });
+    }); } catch { return { records, truncated: true, storageError: true }; }
     const keys = (Array.isArray(page?.keys) ? page.keys : [])
       .map((k) => (typeof k === "string" ? k : k?.name))
       .filter((k) => typeof k === "string" && k.startsWith(prefix));
@@ -99,7 +100,7 @@ function countBy(records, field) {
 }
 
 export function ownerDashboardConfigured(env) {
-  return envString(env, "OWNER_DASHBOARD_TOKEN").length >= 24;
+  return envString(env, "OWNER_DASHBOARD_TOKEN").length >= 32;
 }
 
 export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
@@ -125,11 +126,12 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
       accountsConfigured: supabaseConfig(env).configured,
       googleConnectorsConfigured:
         googleConfig(env, "https://alwakil.pages.dev/").configured,
-      browserConfigured: Boolean(envString(env, "BROWSER_RUNTIME_URL")),
+      browserConfigured: Boolean(envString(env, "BROWSER_RUNTIME_URL") && envString(env, "BROWSER_RUNTIME_TOKEN")),
       queueConfigured: Boolean(env?.TASK_QUEUE),
     },
     providers: PROVIDERS.map((provider) => ({
       provider, configured: providersConfigured[provider],
+      registered: provider !== "claude" && provider !== "openai",
       today: null, yesterday: null,
     })),
     lastChat: null,
@@ -137,7 +139,7 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
     schedules: { total: 0, byStatus: {}, dueNow: 0, truncated: false },
     feedback: { total: 0, byCategory: {}, recent: [], truncated: false },
     notes: [
-      "Provider counts are observed chat outcomes recorded in KV; concurrent writes can undercount.",
+      "Provider counts are observed chat outcomes (successes sampled 1-in-10 and scaled; errors exact); concurrent writes can undercount.",
       "Task/schedule/feedback scans are capped at 1000 records each.",
     ],
   };
@@ -154,7 +156,13 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
       }
     }
   }
-  summary.lastChat = await getJson(kv, "health:last-chat");
+  // Derived from provider buckets (no extra KV write per chat).
+  summary.lastChat = summary.providers
+    .map((e) => e.today).filter((b) => b && b.updatedAt)
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .map((b) => ({ at: b.updatedAt, provider: b.provider,
+      lastOkAt: b.lastOkAt, lastErrorAt: b.lastErrorAt,
+      lastErrorCode: b.lastErrorCode }))[0] || null;
 
   const tasks = await scanPrefix(kv, "task:");
   summary.tasks = {
