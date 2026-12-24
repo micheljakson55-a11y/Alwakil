@@ -73,7 +73,7 @@ function argsPreview(args) {
   if (!args || typeof args !== "object") return "";
   const parts = [];
   for (const [key, value] of Object.entries(args)) {
-    if (["content","text","value","password"].includes(key)) {
+    if (["content","text","value","password","sessionId"].includes(key)) {
       parts.push(`${key}: <${String(value ?? "").length} chars>`);
     } else if (typeof value === "string") {
       parts.push(`${key}: ${value.slice(0, 120)}`);
@@ -196,6 +196,7 @@ export async function runAgent(opts = {}) {
   };
   const artifacts = [];
   let toolsUsed = false;
+  let activeBrowserSessionId = null; // exact signed ID, server-side
   let finalText = "";
 
   const emit = (event) => {
@@ -259,14 +260,23 @@ export async function runAgent(opts = {}) {
     for (;;) {
       record.attempts += 1;
       try {
+        // The model must not retype the long signed session token:
+        // always substitute the exact ID returned by the runtime.
+        const effectiveArgs = call.name.startsWith("browser_") && call.name !== "browser_open" && activeBrowserSessionId
+          ? { ...call.args, sessionId: activeBrowserSessionId } : call.args;
         const result = await executeTool(registry, {
           name: call.name,
-          args: call.args,
+          args: effectiveArgs,
           env,
           signal: runSignal,
           fetchImpl: toolFetchImpl || fetchImpl,
           origin,
         });
+        if (call.name.startsWith("browser_")) {
+          if (call.name === "browser_close") activeBrowserSessionId = null;
+          else if (typeof result?.sessionId === "string" && result.sessionId)
+            activeBrowserSessionId = result.sessionId;
+        }
         record.status = "completed";
         record.durationMs = Date.now() - toolStarted;
         record.summary = resultSummary(call.name, result);
@@ -330,7 +340,10 @@ export async function runAgent(opts = {}) {
       task.steps.push(stepRecord);
       emit({ event: "step", status: "started", step, maxSteps });
 
-      const reply = await callModel(contents, "AUTO");
+      const lastUser = [...(messages || [])].reverse().find((m) => m.role === "user")?.content || "";
+      const forceTool = step === 1 && declarations.length &&
+        /(browser|متصفح|screenshot|لقطة شاشة)/i.test(String(lastUser));
+      const reply = await callModel(contents, forceTool ? "ANY" : "AUTO");
       if (reply.functionCalls.length === 0) {
         finalText = reply.text || "";
         stepRecord.status = "completed";
@@ -411,7 +424,7 @@ export async function runAgent(opts = {}) {
       { name: "step_budget", ok: task.steps.length <= maxSteps + 1 },
       {
         name: "artifacts_well_formed",
-        ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string" && a.verified === true && typeof a.downloadUrl === "string"),
+        ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string" && a.content.length > 0 && a.verified === true && (typeof a.downloadUrl === "string" && a.downloadUrl || a.encoding === "base64")),
       },
     ];
     emit({

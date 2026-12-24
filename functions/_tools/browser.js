@@ -34,7 +34,7 @@ async function callRuntime(ctx, path, body) {
   return data;
 }
 
-function tool(name, description, properties, required, path, prepare) {
+function tool(name, description, properties, required, path, prepare, postprocess) {
   return {
     name, description, risk: "external",
     permission: { level: "browser", requiresApproval: false },
@@ -42,10 +42,13 @@ function tool(name, description, properties, required, path, prepare) {
     inputSchema: { type: "object", properties, required, additionalProperties: false },
     isConfigured: browserConfigured,
     validate: prepare || ((a) => a),
-    handler: (args, ctx) => callRuntime(ctx, path(args), args),
+    handler: async (args, ctx) => {
+      const data = await callRuntime(ctx, path(args), args);
+      return postprocess ? postprocess(data) : data;
+    },
   };
 }
-const sessionId = { type: "string", minLength: 8, maxLength: 80 };
+const sessionId = { type: "string", minLength: 8, maxLength: 512, pattern: "^[A-Za-z0-9._-]+$" };
 const selector = { type: "string", minLength: 1, maxLength: 500 };
 
 export const browserTools = [
@@ -73,9 +76,25 @@ export const browserTools = [
     ["sessionId", "direction"],
     (a) => `/sessions/${encodeURIComponent(a.sessionId)}/scroll`),
   tool("browser_screenshot",
-    "Capture a PNG screenshot of the current page (returned as artifact metadata with base64).",
+    "Capture a PNG screenshot of the current page. The verified PNG is attached for the user to download.",
     { sessionId }, ["sessionId"],
-    (a) => `/sessions/${encodeURIComponent(a.sessionId)}/screenshot`),
+    (a) => `/sessions/${encodeURIComponent(a.sessionId)}/screenshot`,
+    null,
+    (data) => {
+      const b64 = String(data?.base64 || "");
+      // Verify PNG magic bytes (89 50 4E 47) before claiming success.
+      let head = "";
+      try { head = atob(b64.slice(0, 16)); } catch { /* invalid below */ }
+      if (!b64 || head.charCodeAt(0) !== 0x89 || head.slice(1, 4) !== "PNG")
+        throw new ToolError(502, "screenshot_invalid", "Screenshot failed verification; no image was captured.");
+      const sizeBytes = data.sizeBytes || Math.floor(b64.length * 3 / 4);
+      return { ...data, base64: undefined, verified: true, artifact: {
+        id: globalThis.crypto?.randomUUID?.() || `shot-${Date.now()}`,
+        kind: "file", filename: "screenshot.png", format: "png",
+        mimeType: "image/png", encoding: "base64", content: b64,
+        sizeBytes, verified: true, downloadUrl: "",
+      } };
+    }),
   tool("browser_close",
     "Close the browser session and free resources. Always close when finished.",
     { sessionId }, ["sessionId"],

@@ -63,7 +63,7 @@ test("registry: enabled tools declared, disabled adapters honest", async () => {
   assert.equal(declarations[0].parameters.additionalProperties, undefined);
   assert.deepEqual(declarations[0].parameters.required, ["query"]);
 
-  for (const name of ["browser_action", "run_code", "execute_task", "place_order"]) {
+  for (const name of ["run_code", "execute_task", "place_order"]) {
     const tool = toolRegistry.get(name);
     assert.equal(tool.isConfigured({}), false, name);
     assert.equal(evaluateApproval({ tool }).decision, "deny", name);
@@ -786,4 +786,39 @@ test("chat: non-streaming artifact is frontend-downloadable", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("browser sessionId: orchestrator injects exact ID for screenshot/close", async () => {
+  const exact = "eyJzaWQiOiJjZi1zZXNzLTEifQ.signature-part_123";
+  const png = Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,1,2,3]).toString("base64");
+  const runtimeCalls = [];
+  const toolFetchImpl = async (url) => {
+    runtimeCalls.push(String(url));
+    if (String(url).endsWith("/sessions"))
+      return jsonResponse({ sessionId: exact, url: "https://example.com/", title: "Example Domain", text: "hello" });
+    if (String(url).endsWith("/screenshot"))
+      return jsonResponse({ sessionId: exact, url: "https://example.com/", mimeType: "image/png", sizeBytes: 11, base64: png });
+    if (String(url).endsWith("/close"))
+      return jsonResponse({ closed: true, terminated: true });
+    return jsonResponse({ code: "not_found", error: "no" }, 404);
+  };
+  const replies = [
+    () => geminiFunctionCall("browser_open", { url: "https://example.com" }),
+    // Model mangles/truncates the long signed token — backend must fix it.
+    () => geminiFunctionCall("browser_screenshot", { sessionId: "eyJzaWQiOiJjZi1zZXNz" }),
+    () => geminiFunctionCall("browser_close", { sessionId: "wrong" }),
+    () => geminiReply([{ text: "Example Domain — screenshot attached, session closed." }]),
+  ];
+  const result = await runAgent({
+    env: { ...ENV, BROWSER_RUNTIME_URL: "https://browser.example.com", BROWSER_RUNTIME_TOKEN: "tok" },
+    model: "gemini-test", systemPrompt: "sys",
+    messages: [{ role: "user", content: "open example.com screenshot close" }],
+    fetchImpl: async () => replies.shift()(),
+    toolFetchImpl,
+  });
+  assert.ok(runtimeCalls[1].includes(encodeURIComponent(exact)), runtimeCalls[1]);
+  assert.ok(runtimeCalls[2].includes(encodeURIComponent(exact)), runtimeCalls[2]);
+  assert.equal(result.artifacts[0].filename, "screenshot.png");
+  assert.equal(result.artifacts[0].verified, true);
+  assert.match(result.text, /Example Domain/);
 });
