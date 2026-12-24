@@ -1,0 +1,24 @@
+name = "fateen-browser"
+main = "src/index.js"
+workers_dev = true
+compatibility_date = "2025-09-17"
+compatibility_flags = ["nodejs_compat"]
+
+# Cloudflare Browser Run binding (free plan: 10 browser-min/day,
+# 3 concurrent sessions). The binding name must match env.BROWSER.
+[browser]
+binding = "BROWSER"
+
+[vars]
+# Max concurrent Browser Run sessions this Worker will open.
+MAX_SESSIONS = "3"
+MAX_ACTIONS_PER_SESSION = "40"
+# Inactivity timeout: acquire() keep_alive and the signed session
+# token lifetime. The token expiry slides forward on every action, so
+# active sessions live on while idle ones close after 60s and stop
+# burning the daily browser-minute quota. (Legacy SESSION_TTL_MS is
+# still honoured by the code only if this var is absent.)
+SESSION_INACTIVITY_MS = "60000"
+
+# Secret (set with: npx wrangler secret put BROWSER_RUNTIME_TOKEN)
+# BROWSER_RUNTIME_TOKEN = "..."

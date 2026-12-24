@@ -809,16 +809,380 @@ test("browser sessionId: orchestrator injects exact ID for screenshot/close", as
     () => geminiFunctionCall("browser_close", { sessionId: "wrong" }),
     () => geminiReply([{ text: "Example Domain — screenshot attached, session closed." }]),
   ];
+  const events = [];
   const result = await runAgent({
     env: { ...ENV, BROWSER_RUNTIME_URL: "https://browser.example.com", BROWSER_RUNTIME_TOKEN: "tok" },
     model: "gemini-test", systemPrompt: "sys",
     messages: [{ role: "user", content: "open example.com screenshot close" }],
     fetchImpl: async () => replies.shift()(),
     toolFetchImpl,
+    onEvent: (e) => events.push(e),
   });
   assert.ok(runtimeCalls[1].includes(encodeURIComponent(exact)), runtimeCalls[1]);
   assert.ok(runtimeCalls[2].includes(encodeURIComponent(exact)), runtimeCalls[2]);
+  // Model closed it: guaranteed cleanup must not double-close.
+  assert.equal(runtimeCalls.length, 3);
+  assert.equal(result.task.browserCleanup.attempted, false);
+  assert.equal(result.task.browserCleanup.detail, "session_no_longer_active");
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 3, success: 3, failed: 0, rateLimitEvents: 0, totalMs: 0 }
+  );
+  assert.ok(!events.some((e) => e.event === "browser_cleanup"));
   assert.equal(result.artifacts[0].filename, "screenshot.png");
   assert.equal(result.artifacts[0].verified, true);
   assert.match(result.text, /Example Domain/);
+});
+
+// ------------------------------------------- V2.1 browser resilience
+
+const BROWSER_ENV = {
+  ...ENV,
+  BROWSER_RUNTIME_URL: "https://browser.example.com",
+  BROWSER_RUNTIME_TOKEN: "tok",
+  BROWSER_RETRY_BASE_MS: "1",
+};
+
+// Scripted Gemini replies + scripted browser runtime. Runtime
+// handler receives (url, opts, callsSoFar) and returns a Response.
+function browserHarness(replies, runtime) {
+  const runtimeCalls = [];
+  const modelRequests = [];
+  const events = [];
+  const opts = {
+    env: BROWSER_ENV,
+    model: "gemini-test",
+    systemPrompt: "sys",
+    messages: [{ role: "user", content: "use the browser" }],
+    fetchImpl: async (url, init) => {
+      modelRequests.push(JSON.parse(init.body));
+      const reply = replies.shift();
+      assert.ok(reply, "model called more times than scripted");
+      return typeof reply === "function" ? reply(url, init) : reply;
+    },
+    toolFetchImpl: async (url, init) => {
+      runtimeCalls.push({ url: String(url), signal: init?.signal });
+      return runtime(String(url), init, runtimeCalls);
+    },
+    onEvent: (e) => events.push(e),
+  };
+  return { opts, runtimeCalls, modelRequests, events };
+}
+
+const openReply = (url = "https://example.com") => geminiFunctionCall("browser_open", { url });
+const answerReply = (text = "Done.") => geminiReply([{ text }]);
+const hangUntilAbort = (url, init) =>
+  new Promise((_, reject) =>
+    init.signal.addEventListener(
+      "abort",
+      () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+      { once: true }
+    )
+  );
+const toolResponseOf = (harness, requestIndex) =>
+  harness.modelRequests[requestIndex].contents.at(-1).parts[0].functionResponse.response;
+
+test("browser cleanup: success without model close still closes, records usage", async () => {
+  const exact = "signed-session-token-123";
+  const h = browserHarness([openReply(), answerReply("Example Domain.")], (url) => {
+    if (url.endsWith("/sessions"))
+      return jsonResponse({ sessionId: exact, url: "https://example.com/", title: "Example", text: "hi" });
+    if (url.endsWith("/close")) return jsonResponse({ closed: true });
+    return jsonResponse({ code: "not_found", error: "no" }, 404);
+  });
+  const result = await runAgent(h.opts);
+  assert.equal(result.text, "Example Domain.");
+  assert.deepEqual(h.runtimeCalls.map((c) => c.url.split("/").at(-1)), ["sessions", "close"]);
+  assert.ok(h.runtimeCalls[1].url.includes(encodeURIComponent(exact)));
+  assert.equal(result.task.browserCleanup.attempted, true);
+  assert.equal(result.task.browserCleanup.status, "completed");
+  assert.equal(result.task.browserCleanup.reason, "task_completed");
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 2, success: 2, failed: 0, rateLimitEvents: 0, totalMs: 0 }
+  );
+  assert.ok(result.task.browserUsage.totalMs >= 0);
+  // Cleanup event fires before done; signed token never leaks into
+  // task state or events.
+  const kinds = h.events.map((e) => `${e.event}:${e.status}`);
+  assert.ok(kinds.indexOf("browser_cleanup:completed") < kinds.indexOf("done:completed"), kinds.join());
+  assert.ok(!JSON.stringify(result.task).includes(exact));
+  assert.ok(!JSON.stringify(h.events).includes(exact));
+});
+
+test("browser cleanup: task failure after open still closes", async () => {
+  const h = browserHarness(
+    [openReply(), jsonResponse({ error: {} }, 500)],
+    (url) =>
+      url.endsWith("/sessions")
+        ? jsonResponse({ sessionId: "sess-fail-123", url: "https://example.com/", text: "hi" })
+        : jsonResponse({ closed: true })
+  );
+  await assert.rejects(
+    () => runAgent(h.opts),
+    (e) =>
+      e.task.status === "failed" &&
+      e.task.browserCleanup.attempted === true &&
+      e.task.browserCleanup.status === "completed" &&
+      e.task.browserCleanup.reason === "task_failed" &&
+      e.task.browserUsage.ops === 2 &&
+      e.task.browserUsage.success === 2
+  );
+  assert.deepEqual(h.runtimeCalls.map((c) => c.url.split("/").at(-1)), ["sessions", "close"]);
+  assert.ok(h.events.some((e) => e.event === "browser_cleanup" && e.status === "completed"));
+});
+
+test("browser cleanup: client cancel closes with a fresh, unaborted signal", async () => {
+  const controller = new AbortController();
+  const h = browserHarness([openReply(), hangUntilAbort], (url) =>
+    url.endsWith("/sessions")
+      ? jsonResponse({ sessionId: "sess-cancel-1", url: "https://example.com/", text: "hi" })
+      : jsonResponse({ closed: true })
+  );
+  const promise = runAgent({ ...h.opts, signal: controller.signal });
+  while (h.runtimeCalls.length < 1) await new Promise((r) => setTimeout(r, 1));
+  controller.abort();
+  await assert.rejects(
+    promise,
+    (e) =>
+      e.task.status === "cancelled" &&
+      e.task.browserCleanup.status === "completed" &&
+      e.task.browserCleanup.reason === "task_cancelled"
+  );
+  const closeCall = h.runtimeCalls.at(-1);
+  assert.ok(closeCall.url.endsWith("/close"));
+  // The whole point: cleanup did not inherit the aborted run signal.
+  assert.equal(closeCall.signal.aborted, false);
+});
+
+test("browser cleanup: task timeout closes with a fresh, unaborted signal", async () => {
+  const h = browserHarness([openReply(), hangUntilAbort], (url) =>
+    url.endsWith("/sessions")
+      ? jsonResponse({ sessionId: "sess-timeout-1", url: "https://example.com/", text: "hi" })
+      : jsonResponse({ closed: true })
+  );
+  await assert.rejects(
+    () => runAgent({ ...h.opts, timeoutMs: 1000 }),
+    (e) =>
+      e.code === "agent_timeout" &&
+      e.task.browserCleanup.status === "completed" &&
+      e.task.browserCleanup.reason === "task_timed_out"
+  );
+  const closeCall = h.runtimeCalls.at(-1);
+  assert.ok(closeCall.url.endsWith("/close"));
+  assert.equal(closeCall.signal.aborted, false);
+});
+
+test("browser cleanup: close failure/timeout is best-effort and recorded, answer kept", async () => {
+  // Runtime refuses the cleanup close (500: not transient, no retry).
+  const h1 = browserHarness([openReply(), answerReply("Still answered.")], (url) =>
+    url.endsWith("/sessions")
+      ? jsonResponse({ sessionId: "sess-stuck-12", url: "https://example.com/", text: "hi" })
+      : jsonResponse({ code: "browser_error", error: "cannot close" }, 500)
+  );
+  const r1 = await runAgent(h1.opts);
+  assert.equal(r1.text, "Still answered.");
+  assert.equal(r1.task.status, "completed");
+  assert.equal(r1.task.browserCleanup.status, "failed");
+  assert.equal(r1.task.browserCleanup.error.code, "browser_error");
+  assert.deepEqual(
+    { ...r1.task.browserUsage, totalMs: 0 },
+    { ops: 2, success: 1, failed: 1, rateLimitEvents: 0, totalMs: 0 }
+  );
+  assert.ok(h1.events.some((e) => e.event === "browser_cleanup" && e.status === "failed"));
+
+  // Cleanup close hangs: its own fresh timeout cuts it off.
+  const h2 = browserHarness([openReply(), answerReply("Answered too.")], (url, init) => {
+    if (url.endsWith("/sessions"))
+      return jsonResponse({ sessionId: "sess-hangs-12", url: "https://example.com/", text: "hi" });
+    return new Promise((_, reject) =>
+      init.signal.addEventListener(
+        "abort",
+        () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+        { once: true }
+      )
+    );
+  });
+  const r2 = await runAgent({ ...h2.opts, browserCleanupTimeoutMs: 50 });
+  assert.equal(r2.text, "Answered too.");
+  assert.equal(r2.task.browserCleanup.status, "failed");
+  assert.equal(r2.task.browserCleanup.error.code, "browser_cleanup_timeout");
+});
+
+test("browser reuse: second open of same URL inspects the open session", async () => {
+  const h = browserHarness(
+    [openReply("https://example.com"), openReply("https://example.com/"), answerReply()],
+    (url) => {
+      if (url.endsWith("/sessions"))
+        return jsonResponse({ sessionId: "sess-reuse-12", url: "https://example.com/", text: "hi" });
+      if (url.endsWith("/inspect"))
+        return jsonResponse({ sessionId: "sess-reuse-12", url: "https://example.com/", text: "hi again", elements: [] });
+      if (url.endsWith("/close")) return jsonResponse({ closed: true });
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  // One open, one inspect (the reuse), one cleanup close. No leak.
+  assert.deepEqual(
+    h.runtimeCalls.map((c) => c.url.split("/").at(-1)),
+    ["sessions", "inspect", "close"]
+  );
+  assert.equal(toolResponseOf(h, 2).data.reusedSession, true);
+  assert.equal(result.task.steps[1].tools[0].reusedSession, true);
+  assert.equal(result.task.browserUsage.ops, 3);
+  assert.equal(result.task.browserUsage.success, 3);
+});
+
+test("browser reuse: open of a different URL closes old session first", async () => {
+  let opens = 0;
+  const h = browserHarness(
+    [openReply("https://example.com"), openReply("https://example.org/page"), answerReply()],
+    (url) => {
+      if (url.endsWith("/sessions")) {
+        opens++;
+        return jsonResponse({
+          sessionId: `sess-number-${opens}`,
+          url: opens === 1 ? "https://example.com/" : "https://example.org/page",
+          text: "hi",
+        });
+      }
+      if (url.endsWith("/close")) return jsonResponse({ closed: true });
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  assert.deepEqual(
+    h.runtimeCalls.map((c) => c.url.split("/").at(-1)),
+    ["sessions", "close", "sessions", "close"]
+  );
+  // Old session closed before the new open; cleanup closes the new.
+  assert.ok(h.runtimeCalls[1].url.includes("sess-number-1"));
+  assert.ok(h.runtimeCalls[3].url.includes("sess-number-2"));
+  assert.equal(result.task.steps[1].tools[0].replacedSession, true);
+  assert.equal(result.task.browserUsage.ops, 4); // open, close, open, cleanup close
+  assert.equal(result.task.browserUsage.success, 4);
+});
+
+test("browser reuse: if closing the old session fails, no new session is opened", async () => {
+  let closes = 0;
+  const h = browserHarness(
+    [openReply("https://example.com"), openReply("https://example.org"), answerReply("Could not switch.")],
+    (url) => {
+      if (url.endsWith("/sessions"))
+        return jsonResponse({ sessionId: "sess-only-one", url: "https://example.com/", text: "hi" });
+      if (url.endsWith("/close")) {
+        closes++;
+        return closes === 1
+          ? jsonResponse({ code: "browser_error", error: "close refused" }, 500)
+          : jsonResponse({ closed: true }); // final cleanup succeeds
+      }
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  assert.equal(result.text, "Could not switch.");
+  assert.equal(h.runtimeCalls.filter((c) => c.url.endsWith("/sessions")).length, 1);
+  assert.equal(toolResponseOf(h, 2).error.code, "browser_error");
+  // Old session stayed tracked, so cleanup retried the close.
+  assert.equal(result.task.browserCleanup.status, "completed");
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 3, success: 2, failed: 1, rateLimitEvents: 0, totalMs: 0 }
+  );
+});
+
+test("browser 429: quota error reaches the model intact, counted, not retried", async () => {
+  const h = browserHarness(
+    [openReply(), answerReply("Browser quota looks exhausted; answering without it.")],
+    () => jsonResponse({ code: "browser_quota_exhausted", error: "Daily limit reached." }, 429)
+  );
+  const result = await runAgent(h.opts);
+  assert.equal(h.runtimeCalls.length, 1); // no retry, no cleanup close (no session)
+  const error = toolResponseOf(h, 1).error;
+  assert.equal(error.status, 429);
+  assert.equal(error.code, "browser_quota_exhausted");
+  assert.match(error.message, /daily browser quota may be exhausted/);
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 1, success: 0, failed: 1, rateLimitEvents: 1, totalMs: 0 }
+  );
+  assert.equal(result.task.browserCleanup.attempted, false);
+  assert.equal(result.task.browserCleanup.detail, "no_active_session");
+});
+
+test("browser 429 mid-session: counted, cleanup still closes the session", async () => {
+  const h = browserHarness(
+    [
+      openReply(),
+      geminiFunctionCall("browser_inspect", { sessionId: "whatever" }),
+      answerReply("Hit the action limit."),
+    ],
+    (url) => {
+      if (url.endsWith("/sessions"))
+        return jsonResponse({ sessionId: "sess-limited1", url: "https://example.com/", text: "hi" });
+      if (url.endsWith("/inspect"))
+        return jsonResponse({ code: "action_limit", error: "Browser action limit reached." }, 429);
+      if (url.endsWith("/close")) return jsonResponse({ closed: true });
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  assert.equal(toolResponseOf(h, 2).error.status, 429);
+  assert.equal(toolResponseOf(h, 2).error.code, "action_limit");
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 3, success: 2, failed: 1, rateLimitEvents: 1, totalMs: 0 }
+  );
+  assert.equal(result.task.browserCleanup.status, "completed");
+});
+
+test("browser transient retry counts as one logical op in usage", async () => {
+  let inspects = 0;
+  const h = browserHarness(
+    [
+      openReply(),
+      geminiFunctionCall("browser_inspect", { sessionId: "whatever" }),
+      answerReply(),
+    ],
+    (url) => {
+      if (url.endsWith("/sessions"))
+        return jsonResponse({ sessionId: "sess-flaky-12", url: "https://example.com/", text: "hi" });
+      if (url.endsWith("/inspect")) {
+        inspects++;
+        return inspects < 3
+          ? jsonResponse({ code: "browser_runtime_error", error: "blip" }, 503)
+          : jsonResponse({ sessionId: "sess-flaky-12", url: "https://example.com/", text: "ok", elements: [] });
+      }
+      if (url.endsWith("/close")) return jsonResponse({ closed: true });
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  assert.equal(inspects, 3); // adapter retried twice internally
+  assert.deepEqual(
+    { ...result.task.browserUsage, totalMs: 0 },
+    { ops: 3, success: 3, failed: 0, rateLimitEvents: 0, totalMs: 0 }
+  );
+});
+
+test("browser session expired mid-task: no futile cleanup close", async () => {
+  const h = browserHarness(
+    [
+      openReply(),
+      geminiFunctionCall("browser_inspect", { sessionId: "whatever" }),
+      answerReply("Session expired."),
+    ],
+    (url) => {
+      if (url.endsWith("/sessions"))
+        return jsonResponse({ sessionId: "sess-expired1", url: "https://example.com/", text: "hi" });
+      if (url.endsWith("/inspect"))
+        return jsonResponse({ code: "session_expired", error: "Browser session expired." }, 404);
+      return jsonResponse({ code: "not_found", error: "no" }, 404);
+    }
+  );
+  const result = await runAgent(h.opts);
+  assert.ok(!h.runtimeCalls.some((c) => c.url.endsWith("/close")));
+  assert.equal(result.task.browserCleanup.attempted, false);
+  assert.equal(result.task.browserCleanup.detail, "session_no_longer_active");
+  assert.equal(result.task.browserUsage.failed, 1);
 });

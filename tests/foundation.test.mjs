@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v29/);
+  assert.match(read("sw.js"), /alwakil-shell-v30/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v29/);
+  assert.match(read("sw.js"), /alwakil-shell-v30/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -452,7 +452,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v29/);
+  assert.match(sw, /alwakil-shell-v30/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -528,7 +528,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v29/);
+  assert.match(read("sw.js"), /alwakil-shell-v30/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -585,7 +585,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v29/);
+  assert.match(read("sw.js"), /alwakil-shell-v30/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -594,4 +594,52 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
     "downloadArtifact", "taskHistory", "taskHistoryEmpty", "taskView", "taskDelete",
     "taskClearHistory", "confirmDeleteTask", "confirmClearTasks"])
     assert.ok(t.ar[k] && t.en[k], `i18n ${k}`);
+});
+
+test("browser usage dashboard: local history only, no worker secret", async () => {
+  const html = read("index.html"), app = read("app.js"), css = read("styles.css");
+  // Lives in Settings, after the daily-usage box, with the isolate note.
+  const settings = html.indexOf('id="settingsPanel"');
+  const box = html.indexOf('id="browserUsageBox"');
+  assert.ok(box > settings && box > html.indexOf('id="usageBox"'), "dashboard in Settings");
+  assert.ok(html.indexOf('data-i18n="browserUsageWorkerNote"') > box, "isolate note shown");
+  assert.match(html, /id="browserUsageBox" aria-live="polite"/);
+  // Derivation: browserUsage preferred, browser_* records inferred,
+  // legacy step labels counted, rate limits + open/close sessions.
+  for (const needle of [
+    "function sanitizeBrowserUsage", "function sanitizeToolRecords",
+    "function aggregateBrowserUsage", "function renderBrowserUsage",
+    "task.browserUsage", "browser_open", "browser_close",
+    "too_many_sessions", "action_limit", "statusCode === 429",
+    "browserUsageEmpty", "hasActivity",
+  ]) assert.ok(app.includes(needle), `missing ${needle}`);
+  assert.match(app, /\/\^browser_\[a-z_\]\+\$\//);
+  // Refresh on Settings open + whenever task history re-renders.
+  assert.match(app, /id === "settingsPanel"\) renderBrowserUsage\(\); \/\* fresh on open \*\//);
+  assert.match(app, /function renderTaskHistory\(\) \{\s*renderBrowserUsage\(\);/);
+  // No secret / no worker fetch from the browser; session tokens and
+  // tool args/summaries are never persisted by the sanitisers.
+  assert.ok(!/BROWSER_(WORKER|RUNTIME)_(SECRET|TOKEN|KEY)/.test(app + html));
+  assert.ok(!/fetch\([^)]*(browser|isolate|usage)/i.test(app), "no usage fetch");
+  const sanitisers = app.slice(app.indexOf("function sanitizeBrowserUsage"),
+    app.indexOf("function sanitizeArtifactName"));
+  assert.ok(!/argsPreview|summary:/.test(sanitisers), "args/summary not persisted");
+  assert.match(sanitisers, /never retain the tokens/);
+  // RTL-safe grid (logical, auto-fit) + empty state styling.
+  for (const cls of [".browser-usage-box{", ".browser-usage-grid{",
+    ".browser-usage-stat dd{", ".browser-usage-empty{"])
+    assert.ok(css.includes(cls), `missing ${cls}`);
+  assert.match(css, /\.browser-usage-grid\{[^}]*auto-fit/);
+  assert.ok(!/\.browser-usage[^}]*margin-(left|right)/.test(css), "logical props only");
+  // i18n ar/en for every dashboard string (parity test covers equality).
+  await import("../i18n.js");
+  const tr = globalThis.ALWAKIL_I18N;
+  for (const k of ["browserUsageTitle", "browserUsageDesc", "browserUsageEmpty",
+    "browserUsageActiveSessions", "browserUsageTotalTime", "browserUsageSuccessful",
+    "browserUsageFailed", "browserUsageRateLimit", "browserUsageWorkerNote"]) {
+    assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
+    assert.ok(html.includes(`data-i18n="${k}"`) || app.includes(`"${k}"`), `${k} used`);
+  }
+  assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
+  assert.match(read("sw.js"), /alwakil-shell-v30/);
 });

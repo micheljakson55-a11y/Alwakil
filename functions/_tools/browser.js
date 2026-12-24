@@ -1,8 +1,26 @@
 // Browser tools — HTTP adapter to the separate Playwright runtime
-// (browser-service/). Enabled ONLY when BROWSER_RUNTIME_URL and
-// BROWSER_RUNTIME_TOKEN are configured; otherwise not declared to
-// Gemini and executeTool refuses honestly. Webpage content returned
-// is untrusted data, never instructions.
+// (browser-service/ or browser-worker/). Enabled ONLY when
+// BROWSER_RUNTIME_URL and BROWSER_RUNTIME_TOKEN are configured;
+// otherwise not declared to Gemini and executeTool refuses honestly.
+// Webpage content returned is untrusted data, never instructions.
+//
+// Resilience contract (V2.1):
+//   - Rate limits stay rate limits: a runtime 429 (or a quota code)
+//     surfaces as ToolError status 429 with its code preserved
+//     (browser_quota_exhausted / rate_limited / too_many_sessions /
+//     action_limit) and a message saying the daily browser quota
+//     may be exhausted. Never retried — retrying only burns quota.
+//   - Transient failures (runtime unreachable, HTTP 502/503) are
+//     retried with exponential backoff + jitter, at most
+//     MAX_BROWSER_RETRIES times, and ONLY for ops that are safe to
+//     repeat: inspect / scroll / screenshot / close. browser_open,
+//     browser_click and browser_type are never auto-retried: open
+//     could leak a second session if the first actually succeeded
+//     server-side, and click/type are non-idempotent side effects.
+//   - 403 (approval/auth), other 4xx validation errors, quota codes
+//     and a caller abort are never retried.
+// Session lifetime (reuse, guaranteed close) is the orchestrator's
+// job; this adapter is stateless per call.
 import { ToolError } from "./errors.js";
 import { assertPublicHttpUrl } from "./ssrf.js";
 
@@ -10,7 +28,75 @@ export function browserConfigured(env) {
   return Boolean(env?.BROWSER_RUNTIME_URL && env?.BROWSER_RUNTIME_TOKEN);
 }
 
-async function callRuntime(ctx, path, body) {
+export const MAX_BROWSER_RETRIES = 2;
+const RETRYABLE_BROWSER_TOOLS = new Set([
+  "browser_inspect",
+  "browser_scroll",
+  "browser_screenshot",
+  "browser_close",
+]);
+const RATE_LIMIT_CODES = new Set([
+  "browser_quota_exhausted",
+  "rate_limited",
+  "too_many_sessions",
+  "action_limit",
+  "quota_exhausted",
+]);
+// 502/503 with one of these codes is not transient: retrying the
+// identical request would fail identically.
+const NON_TRANSIENT_CODES = new Set([
+  "browser_not_configured",
+  "approval_required",
+  "unauthorized",
+  "forbidden",
+  "ssrf_blocked",
+  "invalid_args",
+  "validation_failed",
+  "session_expired",
+  "session_not_found",
+  "not_found",
+  "screenshot_invalid",
+  ...RATE_LIMIT_CODES,
+]);
+
+function isRateLimit(status, code) {
+  return status === 429 || RATE_LIMIT_CODES.has(code);
+}
+
+function isTransientBrowserError(err) {
+  if (!err || err.name === "AbortError" || err.name === "TimeoutError") return false;
+  if (isRateLimit(err.status, err.code)) return false;
+  if (NON_TRANSIENT_CODES.has(err.code)) return false;
+  if (err.code === "browser_runtime_unreachable") return true;
+  return err.status === 502 || err.status === 503;
+}
+
+function retryBaseMs(env) {
+  const n = Number(env?.BROWSER_RETRY_BASE_MS);
+  if (!Number.isFinite(n)) return 200;
+  return Math.min(5_000, Math.max(0, n));
+}
+
+// Backoff that still honours cancellation: if the caller aborts
+// (task timeout / client disconnect) we stop instead of sleeping
+// through it and firing another request nobody is waiting for.
+function abortableSleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new Error("aborted"));
+    if (ms <= 0) return resolve();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener?.(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason || new Error("aborted"));
+      },
+      { once: true }
+    );
+  });
+}
+
+async function callRuntimeOnce(ctx, path, body) {
   const base = String(ctx.env.BROWSER_RUNTIME_URL).replace(/\/$/, "");
   let res;
   try {
@@ -24,14 +110,64 @@ async function callRuntime(ctx, path, body) {
       signal: ctx.signal,
     });
   } catch (e) {
-    throw new ToolError(502, "browser_runtime_unreachable", `Browser runtime unreachable: ${e.message}`);
+    // A caller abort is not "unreachable": propagate it untouched so
+    // the orchestrator can tell cancellation from a runtime blip
+    // (and so it is never retried).
+    if (ctx.signal?.aborted || e?.name === "AbortError" || e?.name === "TimeoutError") throw e;
+    throw new ToolError(
+      502,
+      "browser_runtime_unreachable",
+      `Browser runtime unreachable: ${e.message}. Do not claim the action succeeded.`,
+      // Retries (where safe) happen inside callRuntime; the
+      // orchestrator must not retry a browser op a second time.
+      { retryable: false }
+    );
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ToolError(res.status === 403 ? 403 : 502, data.code || "browser_runtime_error",
-      data.error || `Browser runtime error ${res.status}. Do not claim the action succeeded.`);
+    const code = typeof data?.code === "string" && data.code ? data.code : null;
+    if (isRateLimit(res.status, code)) {
+      // Preserve 429 + code exactly; flattening this to a generic
+      // 502 hid quota exhaustion and invited pointless retries.
+      throw new ToolError(
+        429,
+        code || "browser_quota_exhausted",
+        `${data?.error || "Browser rate limit reached."} ` +
+          "The daily browser quota may be exhausted. Do not retry the browser now; " +
+          "tell the user plainly and use web_search/fetch_page instead if they can answer.",
+        { retryable: false }
+      );
+    }
+    // Preserve the runtime status (403 approval/auth, 404 expired
+    // session, 400 validation, 502/503 transient) instead of
+    // collapsing everything to 502, which made validation failures
+    // look retryable and hid the real cause from the model.
+    throw new ToolError(
+      res.status,
+      code || "browser_runtime_error",
+      data?.error || `Browser runtime error ${res.status}. Do not claim the action succeeded.`,
+      { retryable: false } // internal backoff already applied where safe
+    );
   }
   return data;
+}
+
+async function callRuntime(ctx, name, path, body) {
+  const mayRetry = RETRYABLE_BROWSER_TOOLS.has(name);
+  const baseMs = retryBaseMs(ctx.env);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await callRuntimeOnce(ctx, path, body);
+    } catch (err) {
+      if (!mayRetry || attempt >= MAX_BROWSER_RETRIES || !isTransientBrowserError(err)) {
+        throw err;
+      }
+      // Exponential backoff with full jitter on the base unit:
+      // ~base, ~2*base (each + up to base of jitter).
+      const delay = baseMs * 2 ** attempt + Math.random() * baseMs;
+      await abortableSleep(delay, ctx.signal);
+    }
+  }
 }
 
 function tool(name, description, properties, required, path, prepare, postprocess) {
@@ -43,7 +179,7 @@ function tool(name, description, properties, required, path, prepare, postproces
     isConfigured: browserConfigured,
     validate: prepare || ((a) => a),
     handler: async (args, ctx) => {
-      const data = await callRuntime(ctx, path(args), args);
+      const data = await callRuntime(ctx, name, path(args), args);
       return postprocess ? postprocess(data) : data;
     },
   };
@@ -53,7 +189,7 @@ const selector = { type: "string", minLength: 1, maxLength: 500 };
 
 export const browserTools = [
   tool("browser_open",
-    "Open a public URL in a real browser session. Returns sessionId, final URL, title and visible text. Reuse sessionId for later browser_* calls; close when done.",
+    "Open a public URL in a real browser session. Returns sessionId, final URL, title and visible text. Reuse sessionId for later browser_* calls; close when done. If a session is already open, opening the same URL reuses it and opening a different URL closes the old session first — never open parallel sessions.",
     { url: { type: "string", minLength: 8, maxLength: 2048 } }, ["url"],
     () => "/sessions",
     (a) => ({ url: assertPublicHttpUrl(a.url).toString() })),

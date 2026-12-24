@@ -30,7 +30,7 @@
    "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
-   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
+   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
@@ -140,7 +140,13 @@
       if (m.role === "assistant" && m.task) {
         m.task = sanitizeTask(m.task);
         if (!m.task) delete m.task;
-        else if (!isTerminalTask(m.task.status)) m.task.status = m.status === "error" ? "error" : "cancelled";
+        else if (!isTerminalTask(m.task.status)) {
+          m.task.status = m.status === "error" ? "error" : "cancelled";
+          (m.task.tools || []).forEach(function (tool) {
+            if (tool.status === "running" || tool.status === "waiting")
+              tool.status = m.task.status === "error" ? "error" : "cancelled";
+          });
+        }
       } else delete m.task;
       if (m.role === "assistant" && m.artifacts) {
         m.artifacts = sanitizeArtifacts(m.artifacts, true);
@@ -656,6 +662,97 @@
   function cleanTaskStr(v, max) {
     return typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim().slice(0, max) : "";
   }
+  /* Browser-usage dashboard data. Only counts/durations survive
+     sanitising: session ids are signed tokens and args/summaries may
+     carry page content, so none of those are ever persisted here. */
+  function cleanUsageNumber(v, max) {
+    return (typeof v === "number" && isFinite(v) && v >= 0)
+      ? Math.min(Math.round(v), max) : null;
+  }
+  function pickUsageNumber(obj, keys, max) {
+    for (var i = 0; i < keys.length; i++) {
+      var raw = obj[keys[i]];
+      var n = cleanUsageNumber(Array.isArray(raw) ? raw.length : raw, max);
+      if (n != null) return n;
+    }
+    return null;
+  }
+  /* Normalise task.browserUsage (per-task counts) when the backend sends
+     it. Absent fields stay null so the dashboard can infer just those
+     from browser_* tool records instead of trusting a partial blob. */
+  function sanitizeBrowserUsage(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var src = (raw.totals && typeof raw.totals === "object" && !Array.isArray(raw.totals))
+      ? Object.assign({}, raw.totals, raw) : raw;
+    var active = pickUsageNumber(src,
+      ["activeSessions", "activeSessionCount", "sessionsActive", "openSessions", "active"], 10000);
+    if (active == null && Array.isArray(src.sessions)) {
+      var open = src.sessions.filter(function (s) {
+        return s && /^(active|open|running)$/i.test(String(s.status || ""));
+      }).length;
+      if (open) active = open;
+    }
+    if (active == null) /* count ids only; never retain the tokens */
+      active = pickUsageNumber(src, ["activeSessionIds", "sessionIds"], 10000);
+    var totalMs = pickUsageNumber(src,
+      ["totalExecutionMs", "executionMs", "totalDurationMs", "durationMs",
+       "totalExecutionTimeMs", "executionTimeMs"], 86400000);
+    if (totalMs == null) {
+      var secs = pickUsageNumber(src,
+        ["totalExecutionSeconds", "executionSeconds", "totalExecutionTimeSeconds",
+         "durationSeconds"], 86400);
+      if (secs != null) totalMs = secs * 1000;
+    }
+    var out = {
+      activeSessions: active,
+      totalExecutionMs: totalMs,
+      successful: pickUsageNumber(src,
+        ["successful", "successCount", "succeeded", "completed", "completedCount", "successes"], 100000),
+      failed: pickUsageNumber(src,
+        ["failed", "failureCount", "failures", "errorCount", "errors"], 100000),
+      rateLimitEvents: pickUsageNumber(src,
+        ["rateLimitEvents", "rateLimitedEvents", "rateLimitCount", "rateLimited", "rateLimits"], 100000)
+    };
+    var any = Object.keys(out).some(function (k) { return out[k] != null; });
+    return any ? out : null;
+  }
+  function isRateLimitCode(code, message) {
+    return /rate[_\s-]?limit|too_many_sessions|action_limit|quota|\b429\b/i
+      .test(String(code || "") + " " + String(message || ""));
+  }
+  function sanitizeToolRecord(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var name = cleanTaskStr(raw.name || raw.tool, 120);
+    if (!name) return null;
+    var err = (raw.error && typeof raw.error === "object") ? raw.error : {};
+    var code = cleanTaskStr(err.code || raw.errorCode || raw.code, 120);
+    var message = cleanTaskStr(err.message || raw.errorMessage, 300);
+    var httpStatus = cleanUsageNumber(raw.statusCode || raw.httpStatus || err.status, 999);
+    if (!code && (httpStatus === 429 || isRateLimitCode("", message))) code = "rate_limited";
+    var out = { name: name, status: normTaskStatus(raw.status || "pending") };
+    var durationMs = cleanUsageNumber(raw.durationMs, 86400000);
+    if (durationMs != null) out.durationMs = durationMs;
+    if (code) out.errorCode = code;
+    if (httpStatus != null) out.statusCode = httpStatus;
+    return out;
+  }
+  /* Tool records live nested under backend steps, or top-level on tasks
+     this app persisted/exported. Prefer nested so a task carrying both
+     shapes is never double-counted. */
+  function sanitizeToolRecords(raw) {
+    var nested = [];
+    if (Array.isArray(raw.steps)) raw.steps.slice(0, 30).forEach(function (st) {
+      if (st && Array.isArray(st.tools)) st.tools.slice(0, 12).forEach(function (tool) {
+        var clean = sanitizeToolRecord(tool);
+        if (clean) nested.push(clean);
+      });
+    });
+    if (nested.length) return nested.slice(0, 60);
+    var top = Array.isArray(raw.tools) ? raw.tools
+      : Array.isArray(raw.toolRecords) ? raw.toolRecords
+      : Array.isArray(raw.toolCalls) ? raw.toolCalls : [];
+    return top.slice(0, 60).map(sanitizeToolRecord).filter(Boolean);
+  }
   function sanitizeTask(raw, fallbackId) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     var steps = [];
@@ -680,7 +777,7 @@
     if (typeof raw.step === "number" && isFinite(raw.step)) step = Math.max(0, Math.floor(raw.step));
     else if (typeof raw.step === "string" && cleanTaskStr(raw.step, 300)) step = cleanTaskStr(raw.step, 300);
     var status = normTaskStatus(raw.status || "planning");
-    return {
+    var out = {
       id: cleanTaskStr(raw.id, 120) || fallbackId || ("task-" + uid()),
       status: status,
       step: step,
@@ -690,6 +787,11 @@
       title: cleanTaskStr(raw.title, 200),
       steps: steps.slice(0, 30)
     };
+    var tools = sanitizeToolRecords(raw);
+    if (tools.length) out.tools = tools;
+    var browserUsage = sanitizeBrowserUsage(raw.browserUsage);
+    if (browserUsage) out.browserUsage = browserUsage;
+    return out;
   }
   function sanitizeArtifactName(name) {
     var n = cleanTaskStr(name, 160).replace(/[\\/:*?"<>|]/g, "-").replace(/^\.+/, "").trim();
@@ -1014,6 +1116,7 @@
     return row;
   }
   function renderTaskHistory() {
+    renderBrowserUsage(); /* dashboard derives from this same history */
     [[els.sidebarTaskList, 5], [els.settingsTaskList, MAX_TASK_HISTORY],
      [els.panelTaskList, MAX_TASK_HISTORY]].forEach(function (pair) {
       var box = pair[0];
@@ -1053,6 +1156,115 @@
     foot.append(when, del);
     detail.appendChild(foot);
     els.taskDetail.appendChild(detail);
+  }
+
+  /* Browser usage dashboard (Settings): derived ONLY from local task
+     history. Per task, task.browserUsage wins field-by-field; anything
+     it omits is inferred from browser_* tool records (older history
+     only kept them as step labels, so those count too, minus duration).
+     Worker isolate usage is deliberately NOT fetched: that needs a
+     secret, and no secret belongs in the browser. */
+  function browserToolRecords(task) {
+    var records = (task.tools || []).filter(function (tool) {
+      return /^browser_[a-z_]+$/.test(tool.name);
+    });
+    if (records.length) return records;
+    var fromSteps = (task.steps || []).filter(function (st) {
+      return /^browser_[a-z_]+$/.test(st.label);
+    }).map(function (st) { return { name: st.label, status: st.status }; });
+    if (fromSteps.length) return fromSteps;
+    if (/^browser_[a-z_]+$/.test(task.tool || ""))
+      return [{ name: task.tool, status: task.status }];
+    return [];
+  }
+  function aggregateBrowserUsage(history) {
+    var totals = { activeSessions: 0, totalExecutionMs: 0, hasDuration: false,
+      successful: 0, failed: 0, rateLimitEvents: 0, hasActivity: false };
+    (history || []).forEach(function (task) {
+      if (!task || typeof task !== "object") return;
+      var records = browserToolRecords(task);
+      var inferred = { activeSessions: 0, totalExecutionMs: null,
+        successful: 0, failed: 0, rateLimitEvents: 0 };
+      var opens = 0, closes = 0;
+      records.forEach(function (tool) {
+        if (tool.status === "completed") {
+          inferred.successful += 1;
+          if (tool.name === "browser_open") opens += 1;
+          if (tool.name === "browser_close") closes += 1;
+        } else if (tool.status === "error") inferred.failed += 1;
+        if (tool.statusCode === 429 || isRateLimitCode(tool.errorCode, ""))
+          inferred.rateLimitEvents += 1;
+        if (typeof tool.durationMs === "number") {
+          inferred.totalExecutionMs = (inferred.totalExecutionMs || 0) + tool.durationMs;
+        }
+      });
+      /* A session counts active only while its task is still live and
+         it was opened more often than closed; a finished task's
+         leftover session is the Worker's to expire, not ours to claim. */
+      if (!isTerminalTask(task.status))
+        inferred.activeSessions = Math.max(0, opens - closes);
+      var usage = sanitizeBrowserUsage(task.browserUsage);
+      function pick(key) {
+        return (usage && usage[key] != null) ? usage[key] : inferred[key];
+      }
+      totals.activeSessions += pick("activeSessions");
+      totals.successful += pick("successful");
+      totals.failed += pick("failed");
+      totals.rateLimitEvents += pick("rateLimitEvents");
+      var ms = pick("totalExecutionMs");
+      if (ms != null) { totals.totalExecutionMs += ms; totals.hasDuration = true; }
+      if (records.length || totals.activeSessions || totals.successful ||
+          totals.failed || totals.rateLimitEvents || totals.totalExecutionMs)
+        totals.hasActivity = true;
+    });
+    return totals;
+  }
+  function formatBrowserDuration(totals) {
+    if (!totals.hasDuration) return "\u2014"; /* activity, but no timing recorded */
+    var ms = totals.totalExecutionMs;
+    var value = ms, unit = "millisecond";
+    if (ms >= 3600000) { value = ms / 3600000; unit = "hour"; }
+    else if (ms >= 60000) { value = ms / 60000; unit = "minute"; }
+    else if (ms >= 1000) { value = ms / 1000; unit = "second"; }
+    try {
+      return new Intl.NumberFormat(prefs.lang === "ar" ? "ar" : "en",
+        { style: "unit", unit: unit, unitDisplay: "short",
+          maximumFractionDigits: value < 10 && unit !== "millisecond" ? 1 : 0 }).format(value);
+    } catch (e) {
+      return Math.round(value * 10) / 10 + " " +
+        ({ millisecond: "ms", second: "s", minute: "min", hour: "h" })[unit];
+    }
+  }
+  function renderBrowserUsage() {
+    if (!els.browserUsageBox) return;
+    var totals = aggregateBrowserUsage(taskHistory);
+    els.browserUsageBox.textContent = "";
+    if (!totals.hasActivity) {
+      var empty = document.createElement("p");
+      empty.className = "browser-usage-empty";
+      empty.textContent = t("browserUsageEmpty");
+      els.browserUsageBox.appendChild(empty);
+      return;
+    }
+    var count = function (n) {
+      try { return new Intl.NumberFormat(prefs.lang === "ar" ? "ar" : "en").format(n); }
+      catch (e) { return String(n); }
+    };
+    var grid = document.createElement("dl");
+    grid.className = "browser-usage-grid";
+    [["browserUsageActiveSessions", count(totals.activeSessions), false],
+     ["browserUsageTotalTime", formatBrowserDuration(totals), false],
+     ["browserUsageSuccessful", count(totals.successful), false],
+     ["browserUsageFailed", count(totals.failed), totals.failed > 0],
+     ["browserUsageRateLimit", count(totals.rateLimitEvents), totals.rateLimitEvents > 0]
+    ].forEach(function (row) {
+      var stat = document.createElement("div");
+      stat.className = "browser-usage-stat" + (row[2] ? " is-alert" : "");
+      var dt = document.createElement("dt"); dt.textContent = t(row[0]);
+      var dd = document.createElement("dd"); dd.textContent = row[1];
+      stat.append(dt, dd); grid.appendChild(stat);
+    });
+    els.browserUsageBox.appendChild(grid);
   }
 
   function buildMessage(chat, msg, idx) {
@@ -1784,6 +1996,12 @@
               : finalStatus === "error" ? "error" : "cancelled";
           }
         });
+        (assistant.task.tools || []).forEach(function (tool) {
+          if (tool.status === "running" || tool.status === "waiting") {
+            tool.status = finalStatus === "completed" ? "completed"
+              : finalStatus === "error" ? "error" : "cancelled";
+          }
+        });
         if (finalStatus === "error" && errorMessage && !assistant.task.message)
           assistant.task.message = cleanTaskStr(errorMessage, 500);
       }
@@ -1879,10 +2097,11 @@
     var st = rawTaskStates.get(handlers);
     if (!st) {
       st = { id: "", status: "planning", tool: "", message: "",
-        steps: [], seenTool: false, seq: 0 };
+        steps: [], seenTool: false, seq: 0, browserUsage: null };
       rawTaskStates.set(handlers, st);
     }
     if (data.taskId) st.id = cleanTaskStr(data.taskId, 120);
+    if (data.browserUsage) st.browserUsage = data.browserUsage;
     function upsert(key, label, status) {
       for (var i = 0; i < st.steps.length; i++) {
         if (st.steps[i].key === key) {
@@ -1932,6 +2151,13 @@
         entry.status = "error";
         if (data.error && data.error.message) st.message = cleanTaskStr(data.error.message, 500);
       }
+      /* Timing/error code feed the browser-usage dashboard; the raw
+         summary/args never persist. */
+      if (typeof data.durationMs === "number") entry.durationMs = data.durationMs;
+      if (data.error && (data.error.code || data.error.message)) {
+        entry.errorCode = cleanTaskStr(data.error.code, 120) ||
+          (isRateLimitCode("", data.error.message) ? "rate_limited" : "");
+      }
     } else if (data.event === "artifact") {
       st.seenTool = true;
       var artName = sanitizeArtifactName(data.artifact &&
@@ -1954,15 +2180,27 @@
     var current = null;
     st.steps.forEach(function (s) { if (!current && s.status === "running") current = s; });
     if (!current) current = st.steps[st.steps.length - 1];
-    return {
+    var snapshot = {
       id: st.id, status: st.status, step: current ? current.label : "",
       tool: st.tool, message: st.message,
-      steps: st.steps.map(function (s) { return { label: s.label, status: s.status }; })
+      steps: st.steps.map(function (s) { return { label: s.label, status: s.status }; }),
+      tools: st.steps.filter(function (s) { return s.toolName; }).map(function (s) {
+        var tool = { name: s.toolName, status: s.status };
+        if (typeof s.durationMs === "number") tool.durationMs = s.durationMs;
+        if (s.errorCode) tool.errorCode = s.errorCode;
+        return tool;
+      })
     };
+    if (st.browserUsage) snapshot.browserUsage = st.browserUsage;
+    return snapshot;
   }
   function dispatchAgentEvents(data, handlers) {
     if (!data || !handlers) return;
-    if (data.task && handlers.onTask) handlers.onTask(data.task);
+    if (data.task && handlers.onTask) {
+      handlers.onTask(data.browserUsage && !data.task.browserUsage
+        ? Object.assign({}, data.task, { browserUsage: data.browserUsage })
+        : data.task);
+    }
     else if (data.type === "task" && data.event && handlers.onTask) {
       var accumulated = accumulateRawTaskEvent(data, handlers);
       if (accumulated) handlers.onTask(accumulated);
@@ -2160,6 +2398,7 @@
     var backdrop = $(id);
     if (!backdrop) return;
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
+    if (id === "settingsPanel") renderBrowserUsage(); /* fresh on open */
     var wasOpen = !!openPanelId;
     if (!wasOpen) lastFocused = document.activeElement;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });

@@ -17,11 +17,27 @@
 //     fallback message if artifacts exist, else a provider error.
 //
 // Events (onEvent callback, also the SSE task events in chat.js):
-//   { type:"task", event:"plan"|"step"|"tool"|"artifact"|"error"|"done",
+//   { type:"task", event:"plan"|"step"|"tool"|"artifact"|"browser_cleanup"|"error"|"done",
 //     taskId, at, ... }
 // Tool events carry a short args preview (file content excluded) and
 // a result summary — never full page text or file bodies, except the
 // artifact event itself, which carries the file for the client.
+//
+// Browser session contract (V2.1): at most one session per task.
+// The exact signed sessionId is injected server-side (the model
+// never retypes it). A second browser_open reuses the open session
+// via browser_inspect when it targets the same URL; for a different
+// URL the old session is closed first and the new one opened only
+// if that close succeeded, so sessions never leak in parallel.
+// Whatever happens — success, failure, client cancel, task timeout
+// — a still-open session is closed in a finally block with a FRESH
+// timeout signal (never the already-aborted run signal), best
+// effort: cleanup failure is recorded in task.browserCleanup and
+// emitted as a browser_cleanup event, but never masks the task's
+// own result or error. Logical browser ops (including the cleanup
+// close and a replacement close) are counted in task.browserUsage
+// {ops,success,failed,rateLimitEvents,totalMs}; internal transient
+// retries inside the browser adapter count as the one logical op.
 //
 // Failure contract: thrown errors get `.task` (local task state),
 // `.artifacts`, `.toolsUsed` and `.preToolFailure` attached.
@@ -46,6 +62,39 @@ export const DEFAULT_AGENT_TIMEOUT_MS = 90_000;
 
 const TOOL_RESULT_MAX_CHARS = 24_000;
 const RETRY_DELAY_MS = 250;
+const DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS = 10_000;
+const RATE_LIMIT_CODES = new Set([
+  "browser_quota_exhausted",
+  "rate_limited",
+  "too_many_sessions",
+  "action_limit",
+  "quota_exhausted",
+]);
+
+function isRateLimitError(err) {
+  return err?.status === 429 || RATE_LIMIT_CODES.has(err?.code);
+}
+
+function errorRecord(err) {
+  return {
+    code: err?.code || "tool_failed",
+    message: err?.message || "The tool failed.",
+    ...(typeof err?.status === "number" ? { status: err.status } : {}),
+  };
+}
+
+// Same-URL test for session reuse: ignore hash and a trailing slash
+// so https://example.com and https://example.com/ are one page.
+function normalizeUrlForCompare(value) {
+  try {
+    const u = new URL(String(value));
+    u.hash = "";
+    if (u.pathname.length > 1) u.pathname = u.pathname.replace(/\/+$/, "");
+    return u.toString().replace(/\/$/, "");
+  } catch {
+    return String(value || "");
+  }
+}
 
 export class AgentError extends Error {
   constructor(status, code, message) {
@@ -173,6 +222,9 @@ export async function runAgent(opts = {}) {
   const maxSteps = clampInt(opts.maxSteps, MAX_STEPS, 1, MAX_STEPS);
   const maxToolCalls = clampInt(opts.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
   const timeoutMs = clampInt(opts.timeoutMs, DEFAULT_AGENT_TIMEOUT_MS, 1_000, 180_000);
+  const browserCleanupTimeoutMs = clampInt(
+    opts.browserCleanupTimeoutMs, DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS, 50, 30_000
+  );
   const declarations = geminiFunctionDeclarations(env, registry);
 
   const startedAt = Date.now();
@@ -190,6 +242,8 @@ export async function runAgent(opts = {}) {
     stepsUsed: 0,
     toolCalls: 0,
     steps: [],
+    browserUsage: { ops: 0, success: 0, failed: 0, rateLimitEvents: 0, totalMs: 0 },
+    browserCleanup: { attempted: false, status: "not_needed", reason: "task_running" },
     artifacts: [], // metadata only; bodies ride the artifact events
     createdAt: new Date(startedAt).toISOString(),
     updatedAt: new Date(startedAt).toISOString(),
@@ -197,6 +251,9 @@ export async function runAgent(opts = {}) {
   const artifacts = [];
   let toolsUsed = false;
   let activeBrowserSessionId = null; // exact signed ID, server-side
+  let activeBrowserUrl = null; // final URL after redirects
+  let activeBrowserRequestedUrl = null; // URL the model asked to open
+  let browserSessionEverOpened = false;
   let finalText = "";
 
   const emit = (event) => {
@@ -246,6 +303,173 @@ export async function runAgent(opts = {}) {
       timeoutMs: Math.min(60_000, remainingMs()),
     });
 
+  // One logical browser op: usage accounting + session tracking.
+  // Internal transient retries in the adapter are part of this op,
+  // so totalMs includes their backoff. The signed sessionId is
+  // tracked here and never written to task state or events.
+  async function browserOp(name, args, signalOverride) {
+    const started = Date.now();
+    task.browserUsage.ops += 1;
+    try {
+      const result = await executeTool(registry, {
+        name,
+        args,
+        env,
+        signal: signalOverride || runSignal,
+        fetchImpl: toolFetchImpl || fetchImpl,
+        origin,
+      });
+      if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
+        throw new AgentError(
+          502, "browser_session_missing",
+          "Browser runtime opened no usable session (no sessionId returned). Do not claim the page was opened."
+        );
+      }
+      if (name === "browser_close" && result?.sessionStillListed === true) {
+        throw new AgentError(
+          502, "browser_close_failed",
+          "Browser runtime still lists the session after close; it may not be freed yet."
+        );
+      }
+      task.browserUsage.success += 1;
+      if (name === "browser_close") {
+        activeBrowserSessionId = null;
+        activeBrowserUrl = null;
+        activeBrowserRequestedUrl = null;
+      } else {
+        if (typeof result?.sessionId === "string" && result.sessionId) {
+          activeBrowserSessionId = result.sessionId;
+          browserSessionEverOpened = true;
+        }
+        if (typeof result?.url === "string" && result.url) activeBrowserUrl = result.url;
+        if (name === "browser_open") activeBrowserRequestedUrl = args.url;
+      }
+      return result;
+    } catch (err) {
+      task.browserUsage.failed += 1;
+      if (isRateLimitError(err)) task.browserUsage.rateLimitEvents += 1;
+      // The runtime says the session is gone: stop tracking it so
+      // cleanup does not fire a futile close at a dead session.
+      if (
+        name !== "browser_open" &&
+        (err?.status === 404 || err?.code === "session_expired" || err?.code === "session_not_found")
+      ) {
+        activeBrowserSessionId = null;
+        activeBrowserUrl = null;
+        activeBrowserRequestedUrl = null;
+      }
+      throw err;
+    } finally {
+      task.browserUsage.totalMs += Date.now() - started;
+    }
+  }
+
+  // Browser tool calls with the one-session rule. The model may
+  // mangle the long signed token, so the exact tracked ID is always
+  // substituted for non-open calls.
+  async function executeBrowserCall(call, record) {
+    if (call.name === "browser_open" && activeBrowserSessionId) {
+      const requested = normalizeUrlForCompare(call.args?.url);
+      const sameUrl =
+        requested &&
+        (requested === normalizeUrlForCompare(activeBrowserRequestedUrl) ||
+          requested === normalizeUrlForCompare(activeBrowserUrl));
+      if (sameUrl) {
+        // Reuse: inspect the page that is already open instead of
+        // spending quota on a second session for the same URL.
+        record.reusedSession = true;
+        const result = await browserOp("browser_inspect", { sessionId: activeBrowserSessionId });
+        return {
+          ...result,
+          sessionId: result?.sessionId || activeBrowserSessionId,
+          reusedSession: true,
+          note: "A browser session for this URL was already open, so it was reused (inspected) instead of opening a second session.",
+        };
+      }
+      // Different URL and the runtime has no navigate op: close the
+      // old session first. If the close fails, do NOT open the new
+      // one — that would leak the old session and double quota use.
+      // The close error goes back to the model; the old session
+      // stays tracked so final cleanup still tries to close it.
+      record.replacedSession = true;
+      await browserOp("browser_close", { sessionId: activeBrowserSessionId });
+      record.previousSessionClosed = true;
+    }
+    const args =
+      call.name !== "browser_open" && activeBrowserSessionId
+        ? { ...call.args, sessionId: activeBrowserSessionId }
+        : call.args;
+    return browserOp(call.name, args);
+  }
+
+  // Guaranteed best-effort close of a still-open session. Runs in
+  // the finally below on success, failure, cancel and timeout, with
+  // a fresh timeout signal: runSignal is already aborted in exactly
+  // the cancel/timeout cases where cleanup matters most. Never
+  // throws and never changes the task outcome.
+  let browserCleanupDone = false;
+  async function cleanupBrowserSession(reason) {
+    if (browserCleanupDone) return;
+    browserCleanupDone = true;
+    if (!activeBrowserSessionId) {
+      task.browserCleanup = {
+        attempted: false,
+        status: "not_needed",
+        reason,
+        detail: browserSessionEverOpened ? "session_no_longer_active" : "no_active_session",
+      };
+      save();
+      return;
+    }
+    const sessionId = activeBrowserSessionId;
+    const started = Date.now();
+    task.browserCleanup = { attempted: true, status: "running", reason };
+    emit({ event: "browser_cleanup", status: "started", tool: "browser_close", reason });
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error("browser_cleanup_timeout")),
+      browserCleanupTimeoutMs
+    );
+    try {
+      await browserOp("browser_close", { sessionId }, controller.signal);
+      task.browserCleanup = {
+        attempted: true, status: "completed", reason,
+        durationMs: Date.now() - started,
+      };
+      emit({
+        event: "browser_cleanup", status: "completed", tool: "browser_close",
+        reason, durationMs: task.browserCleanup.durationMs,
+        browserUsage: { ...task.browserUsage },
+      });
+    } catch (err) {
+      const timedOutCleanup = controller.signal.aborted && !err?.code;
+      task.browserCleanup = {
+        attempted: true, status: "failed", reason,
+        durationMs: Date.now() - started,
+        error: timedOutCleanup
+          ? {
+              code: "browser_cleanup_timeout",
+              message: `Browser cleanup close timed out after ${browserCleanupTimeoutMs}ms; the session may expire on its own.`,
+            }
+          : errorRecord(err),
+      };
+      emit({
+        event: "browser_cleanup", status: "failed", tool: "browser_close",
+        reason, durationMs: task.browserCleanup.durationMs,
+        error: task.browserCleanup.error,
+        browserUsage: { ...task.browserUsage },
+      });
+    } finally {
+      clearTimeout(timer);
+      // The task is over either way; stop tracking so nothing tries
+      // a second cleanup. A failed close is on the record above.
+      activeBrowserSessionId = null;
+      activeBrowserUrl = null;
+      activeBrowserRequestedUrl = null;
+      save();
+    }
+  }
+
   async function executeWithRetry(call, stepRecord) {
     const tool = registry.get(call.name);
     const record = {
@@ -260,34 +484,50 @@ export async function runAgent(opts = {}) {
     for (;;) {
       record.attempts += 1;
       try {
-        // The model must not retype the long signed session token:
-        // always substitute the exact ID returned by the runtime.
-        const effectiveArgs = call.name.startsWith("browser_") && call.name !== "browser_open" && activeBrowserSessionId
-          ? { ...call.args, sessionId: activeBrowserSessionId } : call.args;
-        const result = await executeTool(registry, {
-          name: call.name,
-          args: effectiveArgs,
-          env,
-          signal: runSignal,
-          fetchImpl: toolFetchImpl || fetchImpl,
-          origin,
-        });
-        if (call.name.startsWith("browser_")) {
-          if (call.name === "browser_close") activeBrowserSessionId = null;
-          else if (typeof result?.sessionId === "string" && result.sessionId)
-            activeBrowserSessionId = result.sessionId;
-        }
+        // Browser ops handle their own transient retries inside the
+        // adapter (safe ops only); the orchestrator never re-runs a
+        // browser op, and never retries 429/quota at all.
+        const result = call.name.startsWith("browser_")
+          ? await executeBrowserCall(call, record)
+          : await executeTool(registry, {
+              name: call.name,
+              args: call.args,
+              env,
+              signal: runSignal,
+              fetchImpl: toolFetchImpl || fetchImpl,
+              origin,
+            });
         record.status = "completed";
+        delete record.error;
         record.durationMs = Date.now() - toolStarted;
-        record.summary = resultSummary(call.name, result);
+        record.summary = record.reusedSession
+          ? `reused open browser session for ${result?.url || call.args?.url || "page"}`
+          : record.replacedSession
+            ? `closed previous session, opened ${result?.url || call.args?.url || "page"}`
+            : resultSummary(call.name, result);
         emit({
           event: "tool", status: "completed", step: stepRecord.step,
           tool: call.name, attempts: record.attempts,
           durationMs: record.durationMs, summary: record.summary,
+          ...(record.reusedSession ? { reusedSession: true } : {}),
+          ...(record.replacedSession ? { replacedSession: true } : {}),
+          ...(call.name.startsWith("browser_")
+            ? { browserUsage: { ...task.browserUsage } }
+            : {}),
         });
         return { tool, result };
       } catch (err) {
-        if (runSignal.aborted) throw err;
+        record.status = "failed";
+        record.durationMs = Date.now() - toolStarted;
+        record.error = errorRecord(err);
+        if (runSignal.aborted) {
+          emit({
+            event: "tool", status: "failed", step: stepRecord.step,
+            tool: call.name, attempts: record.attempts,
+            durationMs: record.durationMs, error: record.error,
+          });
+          throw err;
+        }
         if (record.attempts === 1 && call.name !== "create_file" && !call.name.startsWith("browser_") && isRetryableToolError(err)) {
           emit({
             event: "tool", status: "retrying", step: stepRecord.step,
@@ -296,22 +536,23 @@ export async function runAgent(opts = {}) {
           await abortableDelay(RETRY_DELAY_MS, runSignal);
           continue;
         }
-        record.status = "failed";
-        record.durationMs = Date.now() - toolStarted;
-        record.error = {
-          code: err?.code || "tool_failed",
-          message: err?.message || "The tool failed.",
-        };
         emit({
           event: "tool", status: "failed", step: stepRecord.step,
           tool: call.name, attempts: record.attempts,
           durationMs: record.durationMs, error: record.error,
+          ...(call.name.startsWith("browser_")
+            ? { browserUsage: { ...task.browserUsage } }
+            : {}),
         });
         return { tool, error: record.error };
       }
     }
   }
 
+  // Outcome is captured, not returned/thrown, until the finally
+  // below has closed any open browser session — so task state,
+  // events and the returned snapshot all include the cleanup.
+  let pendingFailure = null;
   try {
     emit({
       event: "plan",
@@ -444,22 +685,6 @@ export async function runAgent(opts = {}) {
       }
     }
 
-    task.status = "completed";
-    task.durationMs = Date.now() - startedAt;
-    save();
-    emit({
-      event: "done", status: "completed",
-      stepsUsed: task.stepsUsed, toolCalls: task.toolCalls,
-      artifacts: task.artifacts, durationMs: task.durationMs,
-    });
-    return {
-      text: finalText,
-      providerId: "gemini",
-      model,
-      artifacts,
-      task: JSON.parse(JSON.stringify(task)),
-      toolsUsed,
-    };
   } catch (err) {
     const cancelled = Boolean(signal?.aborted);
     let failure = err;
@@ -474,6 +699,30 @@ export async function runAgent(opts = {}) {
         name: "AbortError",
       });
     }
+    pendingFailure = { failure, cancelled, timedOut };
+  } finally {
+    // Stop the task deadline/cancel wiring first: cleanup gets its
+    // own fresh timeout and must run to completion (best effort)
+    // even when the task timed out or the client disconnected.
+    clearTimeout(deadline);
+    signal?.removeEventListener?.("abort", onCallerAbort);
+    try {
+      await cleanupBrowserSession(
+        !pendingFailure
+          ? "task_completed"
+          : pendingFailure.cancelled
+            ? "task_cancelled"
+            : pendingFailure.timedOut
+              ? "task_timed_out"
+              : "task_failed"
+      );
+    } catch {
+      /* cleanup is best-effort; it must never mask the outcome */
+    }
+  }
+
+  if (pendingFailure) {
+    const { failure, cancelled } = pendingFailure;
     task.status = cancelled ? "cancelled" : "failed";
     task.durationMs = Date.now() - startedAt;
     task.error = {
@@ -484,6 +733,8 @@ export async function runAgent(opts = {}) {
     emit({
       event: "error", status: task.status,
       error: task.error, toolsUsed, artifacts: task.artifacts,
+      browserUsage: { ...task.browserUsage },
+      browserCleanup: { ...task.browserCleanup },
     });
     failure.task = JSON.parse(JSON.stringify(task));
     failure.artifacts = artifacts;
@@ -491,8 +742,24 @@ export async function runAgent(opts = {}) {
     // Fallback to plain providers is only safe before any tool ran.
     failure.preToolFailure = !toolsUsed && !cancelled;
     throw failure;
-  } finally {
-    clearTimeout(deadline);
-    signal?.removeEventListener?.("abort", onCallerAbort);
   }
+
+  task.status = "completed";
+  task.durationMs = Date.now() - startedAt;
+  save();
+  emit({
+    event: "done", status: "completed",
+    stepsUsed: task.stepsUsed, toolCalls: task.toolCalls,
+    artifacts: task.artifacts, durationMs: task.durationMs,
+    browserUsage: { ...task.browserUsage },
+    browserCleanup: { ...task.browserCleanup },
+  });
+  return {
+    text: finalText,
+    providerId: "gemini",
+    model,
+    artifacts,
+    task: JSON.parse(JSON.stringify(task)),
+    toolsUsed,
+  };
 }

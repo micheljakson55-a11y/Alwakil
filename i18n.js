@@ -241,7 +241,16 @@
       taskView: "عرض المهمة", taskViewAll: "عرض الكل", taskDelete: "حذف المهمة",
       taskClearHistory: "مسح سجل المهام", confirmDeleteTask: "حذف هذه المهمة من السجل؟",
       confirmClearTasks: "مسح كل سجل المهام من هذا الجهاز؟", taskUntitled: "مهمة بدون عنوان",
-      taskUpdated: "آخر تحديث"
+      taskUpdated: "آخر تحديث",
+      browserUsageTitle: "استخدام المتصفح",
+      browserUsageDesc: "ملخص محلي من سجل مهام هذا الجهاز فقط.",
+      browserUsageEmpty: "لا استخدام متصفح بعد. ستظهر هنا الجلسات النشطة ووقت التنفيذ بعد أول مهمة متصفح.",
+      browserUsageActiveSessions: "الجلسات النشطة",
+      browserUsageTotalTime: "إجمالي وقت التنفيذ",
+      browserUsageSuccessful: "عمليات ناجحة",
+      browserUsageFailed: "عمليات فاشلة",
+      browserUsageRateLimit: "أحداث حد المعدل",
+      browserUsageWorkerNote: "لا تُجلب أرقام isolate الخاصة بـ Worker المتصفح من هنا، لأن ذلك يتطلب سراً لا يجب وضعه في المتصفح."
     },
     en: {
       appName: "FATEEN",
@@ -482,7 +491,16 @@
       taskView: "View task", taskViewAll: "View all", taskDelete: "Delete task",
       taskClearHistory: "Clear task history", confirmDeleteTask: "Delete this task from the history?",
       confirmClearTasks: "Clear the whole task history from this device?", taskUntitled: "Untitled task",
-      taskUpdated: "Last updated"
+      taskUpdated: "Last updated",
+      browserUsageTitle: "Browser usage",
+      browserUsageDesc: "A local summary from this device's task history only.",
+      browserUsageEmpty: "No browser use yet. Active sessions and execution time will appear here after your first browser task.",
+      browserUsageActiveSessions: "Active sessions",
+      browserUsageTotalTime: "Total execution time",
+      browserUsageSuccessful: "Successful",
+      browserUsageFailed: "Failed",
+      browserUsageRateLimit: "Rate-limit events",
+      browserUsageWorkerNote: "Browser Worker isolate usage is not fetched here, because that would require a secret that must not be placed in the browser."
     }
   };
 
