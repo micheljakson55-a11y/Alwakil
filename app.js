@@ -25,7 +25,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -215,6 +215,10 @@
     });
     renderProfile();
     els.langSelect.value = prefs.lang;
+    if (els.ftueLang) els.ftueLang.value = prefs.lang;
+    [els.ftueLegalText, els.landingLegalText].forEach(function (el) {
+      if (el && !el.hidden) el.textContent = t(el.dataset.legalKey || "ftuePrivacyText");
+    });
     renderSuggestions();
     renderTools();
     renderHistory();
@@ -1407,6 +1411,7 @@
     });
   });
   document.addEventListener("keydown", function (e) {
+    if (document.body.classList.contains("ftue-open")) return;
     if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
     /* Ctrl/⌘+K: new chat (hint shown in the sidebar on desktop). */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
@@ -1734,10 +1739,15 @@
   });
 
   /* Manifest shortcut /?new=1 opens a fresh chat. */
+  var welcomePreview = false;
   try {
-    if (new URLSearchParams(location.search).get("new") === "1") {
-      activeChatId = null;
-      history.replaceState(null, "", location.pathname);
+    var bootParams = new URLSearchParams(location.search);
+    if (bootParams.get("new") === "1") activeChatId = null;
+    welcomePreview = bootParams.get("welcome") === "1";
+    if (bootParams.has("new") || bootParams.has("welcome")) {
+      bootParams.delete("new"); bootParams.delete("welcome");
+      var bootQuery = bootParams.toString();
+      history.replaceState(null, "", location.pathname + (bootQuery ? "?" + bootQuery : "") + location.hash);
     }
   } catch (e) { /* URL parsing unavailable */ }
 
@@ -1745,20 +1755,37 @@
   /* ---------------- FATEEN first-time experience ----------------
      Welcome -> Discover -> Auth (guest works; Google/email honestly
      disabled until Supabase Auth is configured) -> optional
-     personalization -> workspace. Returning users with the flag (or
-     existing chats from before FTUE existed) go straight to workspace.
+     personalization -> workspace. Only a completed onboarding (guest
+     completion or a future registered account) goes straight to the
+     workspace: existing chats alone never skip the landing, so a new
+     visitor — including the owner on a fresh device — always sees the
+     introduction first. ?welcome=1 and Settings replay preview it.
      Internal storage keys keep their alwakil_* names to preserve data. */
   function ftueScreen(name) {
     document.querySelectorAll("[data-ftue-screen]").forEach(function (el) {
       el.hidden = el.getAttribute("data-ftue-screen") !== name;
     });
+    if (els.ftue) els.ftue.scrollTop = 0;
+    var headerCta = $("ftueHeaderStartBtn");
+    if (headerCta) headerCta.hidden = name !== "welcome";
+    document.querySelectorAll("[data-landing-scroll]").forEach(function (btn) { btn.hidden = name !== "welcome"; });
     var first = document.querySelector('[data-ftue-screen="' + name + '"] button:not(:disabled), [data-ftue-screen="' + name + '"] input');
     if (first && finePointer()) first.focus();
+  }
+  function scrollLandingTo(id) {
+    var target = $(id);
+    if (!target || !els.ftue) return;
+    var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    els.ftue.scrollTo({ top: Math.max(0, target.offsetTop - 76), behavior: reduce ? "auto" : "smooth" });
   }
   function showFtue(screen) {
     if (!els.ftue) return;
     els.ftue.hidden = false;
+    els.ftue.scrollTop = 0;
     document.body.classList.add("ftue-open");
+    var appEl = $("app"); if (appEl) appEl.inert = true;
+    [els.ftueLegalText, els.landingLegalText].forEach(function (el) { if (el) el.hidden = true; });
+    if (els.ftueReturnBtn) els.ftueReturnBtn.hidden = !prefs.onboardingDone;
     if (els.ftueName) els.ftueName.value = prefs.memoryName || "";
     if (els.ftueLang) els.ftueLang.value = prefs.lang;
     if (els.ftueStyle) els.ftueStyle.value = prefs.memoryStyle || "";
@@ -1769,6 +1796,8 @@
     savePrefs();
     if (els.ftue) els.ftue.hidden = true;
     document.body.classList.remove("ftue-open");
+    document.documentElement.classList.remove("ftue-pending");
+    var appEl = $("app"); if (appEl) appEl.inert = false;
     setView("chat");
     scrollToBottom();
   }
@@ -1776,7 +1805,16 @@
     if (!els.ftue) return;
     var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
     on("ftueStartBtn", function () { ftueScreen("auth"); });
-    on("ftueDiscoverBtn", function () { ftueScreen("discover"); });
+    on("ftueHeaderStartBtn", function () { ftueScreen("auth"); });
+    on("ftueFinalStartBtn", function () { ftueScreen("auth"); });
+    on("ftueReturnBtn", finishFtue);
+    on("ftueDiscoverBtn", function () { scrollLandingTo("landingDiscover"); });
+    document.querySelectorAll("[data-landing-scroll]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (document.querySelector('[data-ftue-screen="welcome"]').hidden) ftueScreen("welcome");
+        scrollLandingTo(btn.getAttribute("data-landing-scroll"));
+      });
+    });
     on("ftueDiscoverContinue", function () { ftueScreen("auth"); });
     on("ftueGuestBtn", function () { ftueScreen("personal"); });
     on("ftueSkipBtn", finishFtue);
@@ -1790,10 +1828,21 @@
     });
     on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
     on("ftuePrivacyBtn", function () {
-      els.ftueLegalText.hidden = false; els.ftueLegalText.textContent = t("ftuePrivacyText");
+      els.ftueLegalText.hidden = false; els.ftueLegalText.dataset.legalKey = "ftuePrivacyText"; els.ftueLegalText.textContent = t("ftuePrivacyText");
     });
     on("ftueTermsBtn", function () {
-      els.ftueLegalText.hidden = false; els.ftueLegalText.textContent = t("ftueTermsText");
+      els.ftueLegalText.hidden = false; els.ftueLegalText.dataset.legalKey = "ftueTermsText"; els.ftueLegalText.textContent = t("ftueTermsText");
+    });
+    on("landingPrivacyBtn", function () {
+      if (els.landingLegalText) { els.landingLegalText.hidden = false; els.landingLegalText.dataset.legalKey = "ftuePrivacyText"; els.landingLegalText.textContent = t("ftuePrivacyText"); }
+    });
+    on("landingTermsBtn", function () {
+      if (els.landingLegalText) { els.landingLegalText.hidden = false; els.landingLegalText.dataset.legalKey = "ftueTermsText"; els.landingLegalText.textContent = t("ftueTermsText"); }
+    });
+    if (els.replayIntroBtn) els.replayIntroBtn.addEventListener("click", function () {
+      closePanels(true);
+      closeSidebar();
+      showFtue("welcome");
     });
     document.querySelectorAll("[data-ftue-back]").forEach(function (btn) {
       btn.addEventListener("click", function () { ftueScreen(btn.getAttribute("data-ftue-back")); });
@@ -1804,7 +1853,7 @@
       savePrefs();
       closePanels(true);
       closeSidebar();
-      showFtue("auth");
+      showFtue("welcome");
     });
   }
 
@@ -1836,8 +1885,10 @@
     hiddenAt = 0;
   });
   bindFtue();
-  if (!prefs.onboardingDone && !chats.length) showFtue("welcome");
-  else if (!prefs.onboardingDone) { prefs.onboardingDone = true; savePrefs(); }
+  /* First-time (no completed onboarding) always lands on the intro,
+     even if local chats exist. Returning completed users and future
+     registered accounts go straight to the workspace. */
+  if (welcomePreview || !prefs.onboardingDone) showFtue("welcome");
   renderOnline();
   renderInstall();
   registerServiceWorker();

@@ -1,6 +1,6 @@
 # Fateen (فطين)
 
-> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit shows the FTUE (welcome → discover → guest/auth → optional personalization); Google/email sign-in stays disabled until Supabase Auth is configured — no fake auth.
+> Rebranded from Alwakil (الوكيل) on 2026-12-24. Internal storage keys (`alwakil_*`), the repo name, and the `alwakil.pages.dev` domain are kept intentionally to preserve user data and deployment. First visit (no completed onboarding — existing local chats alone never skip it) shows a rich scrollable landing (hero → discover → honest features → how it works → FAQ → footer) then guest/auth → optional personalization; completed users go straight to the workspace. Preview anytime with `?welcome=1` or Settings → View introduction page; clearing all device data resets to the landing; Google/email sign-in stays disabled until Supabase Auth is configured — no fake auth.
 
 Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages

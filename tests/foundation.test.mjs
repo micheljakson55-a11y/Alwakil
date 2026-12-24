@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v12/);
+  assert.match(read("sw.js"), /alwakil-shell-v13/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -349,4 +349,33 @@ test("FATEEN brand + FTUE honest auth", () => {
   assert.match(i18n, /اسأل فطين/);
   assert.match(app, /onboardingDone/);
   assert.match(app, /alwakil_prefs_v1/);
+});
+
+test("rich landing: first-time always, returning direct, preview/replay/logout/clear", () => {
+  const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
+  // Rich scrollable landing structure
+  for (const id of ["landingDiscover","landingFeatures","landingHow","landingFaq","ftueHeaderStartBtn","ftueFinalStartBtn","landingPrivacyBtn","landingTermsBtn","replayIntroBtn"])
+    assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  assert.match(html, /landing-hero/); assert.match(html, /landing-footer/);
+  assert.match(html, /<details><summary data-i18n="landingFaq1Q"/);
+  assert.match(css, /\.ftue-top\{position:sticky/);
+  assert.match(css, /\.ftue\{[^}]*overflow-y:auto/);
+  assert.match(i18n, /landingFeaturesTitle/); assert.match(i18n, /replayIntroBtn/);
+  // First-time: no chats auto-skip (owner bug), only completed onboarding returns direct
+  assert.match(app, /if \(welcomePreview \|\| !prefs\.onboardingDone\) showFtue\("welcome"\)/);
+  assert.ok(!/!prefs\.onboardingDone && !chats\.length/.test(app), "chats must not skip landing");
+  assert.ok(!/else if \(!prefs\.onboardingDone\) \{ prefs\.onboardingDone = true/.test(app), "no silent completion");
+  // Preview + replay + return-to-workspace for completed users
+  assert.match(app, /bootParams\.get\("welcome"\) === "1"/);
+  assert.match(app, /replayIntroBtn[\s\S]*showFtue\("welcome"\)/);
+  assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
+  // Logout returns to auth entry with onboarding reset; clear-all removes prefs then reloads to landing
+  assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
+  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
+  // Landing CTAs go to honest auth, discover scrolls within landing
+  assert.match(app, /ftueHeaderStartBtn[\s\S]*ftueScreen\("auth"\)/);
+  const themeInit = read("theme-init.js");
+  assert.match(themeInit, /ftue-pending/);
+  assert.match(css, /html\.ftue-pending #ftue\{display:block!important\}/);
+  assert.match(app, /ftueDiscoverBtn[\s\S]*scrollLandingTo\("landingDiscover"\)/);
 });
