@@ -7,7 +7,22 @@ export {
   MAX_STEPS,
   MAX_TOOL_CALLS,
   DEFAULT_AGENT_TIMEOUT_MS,
+  callSignature,
+  toolErrorHint,
 } from "./orchestrator.js";
+export {
+  agentReasoningGuide,
+  composeAgentSystemPrompt,
+  FINAL_ANSWER_NUDGES,
+} from "./prompt.js";
+export {
+  prepareHistory,
+  compactContents,
+  contentsSize,
+  toolDigest,
+  HISTORY_BUDGET_CHARS,
+  CONTENTS_BUDGET_CHARS,
+} from "./context.js";
 export {
   buildAgentPayload,
   parseGeminiAgentResponse,

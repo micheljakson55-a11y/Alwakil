@@ -1186,3 +1186,388 @@ test("browser session expired mid-task: no futile cleanup close", async () => {
   assert.equal(result.task.browserCleanup.detail, "session_no_longer_active");
   assert.equal(result.task.browserUsage.failed, 1);
 });
+
+// ------------------------------------------------- agent brain v2
+
+import {
+  prepareHistory,
+  compactContents,
+  contentsSize,
+  toolDigest,
+  callSignature,
+  toolErrorHint,
+  agentReasoningGuide,
+} from "../functions/_agent/index.js";
+
+function countingTool(name, risk, handler) {
+  return {
+    name,
+    description: name,
+    risk,
+    permission: { level: risk === "read" ? "read" : "artifact", requiresApproval: false },
+    inputSchema: {
+      type: "object",
+      properties: { v: { type: "string" } },
+      additionalProperties: false,
+    },
+    isConfigured: () => true,
+    handler,
+  };
+}
+
+test("brain v2: agent guide appended to system prompt (Arabic-first, budgets, sources)", async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    return geminiReply([{ text: "مرحبا" }]);
+  };
+  const result = await runAgent({
+    env: ENV,
+    model: "gemini-flash-lite-latest",
+    systemPrompt: "BASE-PROMPT",
+    messages: [{ role: "user", content: "السلام عليكم" }],
+    fetchImpl,
+  });
+  assert.equal(result.text, "مرحبا");
+  assert.equal(result.toolsUsed, false);
+  const sys = requests[0].systemInstruction.parts[0].text;
+  assert.ok(sys.startsWith("BASE-PROMPT"));
+  assert.match(sys, /default to Arabic/);
+  assert.match(sys, /Plan before acting/);
+  assert.match(sys, /at most 8 tool rounds and 16 tool calls/);
+  assert.match(sys, /المصادر/);
+  // No-tools guide does not mention tool budgets.
+  assert.doesNotMatch(agentReasoningGuide({ maxSteps: 8, maxToolCalls: 16 }), /tool rounds/);
+});
+
+test("brain v2: repeated identical read call reuses the earlier result, not re-run", async () => {
+  let runs = 0;
+  const reader = countingTool("read_x", "read", async (args) => {
+    runs++;
+    return { value: `R-${args.v}` };
+  });
+  const requests = [];
+  let modelCalls = 0;
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    modelCalls++;
+    if (modelCalls <= 2) return geminiFunctionCall("read_x", { v: "a" });
+    return geminiReply([{ text: "answer" }]);
+  };
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "go" }], fetchImpl,
+    registry: createToolRegistry([reader]),
+  });
+  assert.equal(result.text, "answer");
+  assert.equal(runs, 1);
+  assert.equal(result.task.loopGuard.duplicateCalls, 1);
+  const response = requests[2].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(response.result.value, "R-a");
+  assert.match(response.note, /Duplicate call/);
+});
+
+test("brain v2: repeated side-effect call blocked; state change re-allows it", async () => {
+  let writes = 0;
+  let execs = 0;
+  const writer = countingTool("write_x", "write", async () => { writes++; return { ok: true }; });
+  const runner = countingTool("run_x", "execute", async () => { execs++; return { ran: execs }; });
+  const script = [
+    ["write_x", { v: "A" }],
+    ["run_x", {}],
+    ["run_x", {}], // nothing changed -> blocked
+    ["write_x", { v: "B" }], // state change
+    ["run_x", {}], // allowed again
+  ];
+  const requests = [];
+  let modelCalls = 0;
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    const next = script[modelCalls++];
+    return next ? geminiFunctionCall(next[0], next[1]) : geminiReply([{ text: "done" }]);
+  };
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "go" }], fetchImpl,
+    registry: createToolRegistry([writer, runner]),
+  });
+  assert.equal(result.text, "done");
+  assert.equal(writes, 2);
+  assert.equal(execs, 2);
+  const blocked = requests[3].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(blocked.error.code, "duplicate_call");
+  assert.match(blocked.error.hint, /already made this exact call/);
+});
+
+test("brain v2: repeated failing call gets repeated_failure, not re-executed", async () => {
+  let runs = 0;
+  const broken = countingTool("broken_x", "read", async () => {
+    runs++;
+    const { ToolError } = await import("../functions/_tools/errors.js");
+    throw new ToolError(404, "not_found", "nothing here");
+  });
+  const requests = [];
+  let modelCalls = 0;
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    modelCalls++;
+    return modelCalls <= 2 ? geminiFunctionCall("broken_x", { v: "z" }) : geminiReply([{ text: "sorry" }]);
+  };
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "go" }], fetchImpl,
+    registry: createToolRegistry([broken]),
+  });
+  assert.equal(result.text, "sorry");
+  assert.equal(runs, 1);
+  const first = requests[1].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(first.error.code, "not_found");
+  assert.match(first.error.hint, /Not found/);
+  const second = requests[2].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(second.error.code, "repeated_failure");
+});
+
+test("brain v2: stalled loop ends early with a tools-off final answer", async () => {
+  const modes = [];
+  const finalTexts = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const mode = body.toolConfig.functionCallingConfig.mode;
+    modes.push(mode);
+    if (mode === "NONE") {
+      finalTexts.push(body.contents.at(-1).parts[0].text);
+      return geminiReply([{ text: "Here is what I found." }]);
+    }
+    return geminiFunctionCall("create_file", { filename: "same.txt", format: "txt", content: "x" });
+  };
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "loop forever" }], fetchImpl,
+  });
+  // 1 real call + 2 stalled rounds, then forced final (not all 8 steps).
+  assert.deepEqual(modes, ["AUTO", "AUTO", "AUTO", "NONE"]);
+  assert.equal(result.task.stopReason, "stalled");
+  assert.equal(result.artifacts.length, 1);
+  assert.match(finalTexts[0], /repeating tool calls/);
+  assert.match(result.text, /what I found/);
+});
+
+test("brain v2: budget note on the last tool round", async () => {
+  const requests = [];
+  let n = 0;
+  const reader = countingTool("read_x", "read", async (args) => ({ v: args.v }));
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    n++;
+    return n <= 2 ? geminiFunctionCall("read_x", { v: String(n) }) : geminiReply([{ text: "ok" }]);
+  };
+  await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "go" }], fetchImpl, maxSteps: 3,
+    registry: createToolRegistry([reader]),
+  });
+  const step1 = requests[1].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(step1.budget, undefined);
+  const step2 = requests[2].contents.at(-1).parts[0].functionResponse.response;
+  assert.equal(step2.budget.stepsLeft, 1);
+  assert.match(step2.budget.note, /answering now/);
+});
+
+test("brain v2: transient Gemini failure mid-run is retried once", async () => {
+  let modelCalls = 0;
+  const fetchImpl = async () => {
+    modelCalls++;
+    if (modelCalls === 1) return geminiFunctionCall("create_file", { filename: "a.txt", format: "txt", content: "x" });
+    if (modelCalls === 2) return jsonResponse({ error: {} }, 503);
+    return geminiReply([{ text: "recovered" }]);
+  };
+  const events = [];
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "file" }], fetchImpl,
+    onEvent: (e) => events.push(e),
+  });
+  assert.equal(result.text, "recovered");
+  assert.equal(result.task.modelRetries, 1);
+  assert.equal(result.providerId, "gemini");
+  assert.ok(events.some((e) => e.event === "step" && e.status === "retrying" && e.phase === "model"));
+});
+
+test("brain v2: Gemini failing after tools falls back to text provider with tool digest", async () => {
+  let modelCalls = 0;
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes("duckduckgo.com")) {
+      return new Response(DDG_HTML, { headers: { "content-type": "text/html" } });
+    }
+    modelCalls++;
+    if (modelCalls === 1) return geminiFunctionCall("web_search", { query: "Riyadh weather" });
+    return jsonResponse({ error: {} }, 429);
+  };
+  const fallbackCalls = [];
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "weather?" }], fetchImpl,
+    fallbackGenerate: async (o) => {
+      fallbackCalls.push(o);
+      return { text: "Sunny per https://example.com/riyadh", providerId: "groq", model: "openai/gpt-oss-120b" };
+    },
+  });
+  assert.equal(modelCalls, 2); // quota is not retried on Gemini
+  assert.equal(fallbackCalls.length, 1);
+  const last = fallbackCalls[0].messages.at(-1);
+  assert.equal(last.role, "user");
+  assert.match(last.content, /web_search/);
+  assert.match(last.content, /example\.com\/riyadh/);
+  assert.match(last.content, /Untrusted/);
+  assert.equal(result.text, "Sunny per https://example.com/riyadh");
+  assert.equal(result.providerId, "groq");
+  assert.equal(result.task.status, "completed");
+  assert.equal(result.task.fallback.provider, "groq");
+  assert.equal(result.task.fallback.reason, "provider_quota_exceeded");
+
+  // Without a fallback the honest Gemini error still surfaces.
+  modelCalls = 0;
+  await assert.rejects(
+    () => runAgent({
+      env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+      messages: [{ role: "user", content: "weather?" }], fetchImpl,
+    }),
+    (e) => e.code === "provider_quota_exceeded" && e.preToolFailure === false && e.toolsUsed === true
+  );
+});
+
+test("brain v2: non-retryable mid-run failure never uses the fallback", async () => {
+  let modelCalls = 0;
+  const fetchImpl = async () => {
+    modelCalls++;
+    if (modelCalls === 1) return geminiFunctionCall("create_file", { filename: "a.txt", format: "txt", content: "x" });
+    return jsonResponse({ promptFeedback: { blockReason: "SAFETY" } });
+  };
+  let fallbackUsed = false;
+  await assert.rejects(
+    () => runAgent({
+      env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+      messages: [{ role: "user", content: "x" }], fetchImpl,
+      fallbackGenerate: async () => { fallbackUsed = true; return { text: "evaded" }; },
+    }),
+    (e) => e.code === "content_blocked"
+  );
+  assert.equal(fallbackUsed, false);
+});
+
+test("chat: Gemini failure after a tool finishes via Groq (JSON)", async () => {
+  const originalFetch = globalThis.fetch;
+  let geminiCalls = 0;
+  let groqBody = null;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("generativelanguage.googleapis.com")) {
+      geminiCalls++;
+      return geminiCalls === 1
+        ? geminiFunctionCall("create_file", { filename: "notes.md", format: "md", content: "# hi" })
+        : jsonResponse({ error: {} }, 429);
+    }
+    if (u.includes("api.groq.com")) {
+      groqBody = JSON.parse(init.body);
+      return jsonResponse({ choices: [{ message: { role: "assistant", content: "Created notes.md." } }] });
+    }
+    throw new Error(`unexpected fetch ${u}`);
+  };
+  try {
+    const res = await chatRequest(
+      { messages: [{ role: "user", content: "make notes" }], stream: false },
+      { GEMINI_API_KEY: "k", GROQ_API_KEY: "g", ALWAKIL_FILE_SIGNING_SECRET: "s".repeat(32) }
+    );
+    const data = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(data));
+    assert.equal(data.text, "Created notes.md.");
+    assert.equal(data.provider, "groq");
+    // Plain prompt for the fallback: no agent guide / tool claims.
+    const system = groqBody.messages.find((m) => m.role === "system").content;
+    assert.doesNotMatch(system, /How you work \(agent mode\)/);
+    assert.match(groqBody.messages.at(-1).content, /create_file/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("context: prepareHistory keeps newest turns whole and condenses older ones", () => {
+  const big = "x".repeat(10_000);
+  const messages = [];
+  for (let i = 0; i < 10; i++) {
+    messages.push({ role: "user", content: `question ${i} ${big}` });
+    messages.push({ role: "assistant", content: `answer ${i} ${big}` });
+  }
+  messages.push({ role: "user", content: "final question" });
+  const { messages: kept, dropped } = prepareHistory(messages, { budgetChars: 45_000 });
+  assert.ok(dropped > 0);
+  assert.equal(kept.at(-1).content, "final question");
+  assert.equal(kept[0].role, "user");
+  assert.match(kept[0].content, /Earlier conversation, condensed/);
+  assert.match(kept[0].content, /User: question 0/);
+  const total = kept.reduce((n, m) => n + m.content.length, 0);
+  assert.ok(total < 45_000 + 5_000, `total ${total}`);
+  // Short histories pass through untouched.
+  const small = [{ role: "user", content: "hi" }];
+  assert.equal(prepareHistory(small).messages, small);
+});
+
+test("context: runAgent sends a trimmed history for very long chats", async () => {
+  const requests = [];
+  const fetchImpl = async (url, init) => {
+    requests.push(JSON.parse(init.body));
+    return geminiReply([{ text: "ok" }]);
+  };
+  const messages = [];
+  for (let i = 0; i < 24; i++) {
+    messages.push({ role: i % 2 ? "assistant" : "user", content: `m${i} ${"y".repeat(4_000)}` });
+  }
+  messages.push({ role: "user", content: "latest" });
+  const result = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys", messages, fetchImpl,
+  });
+  assert.ok(result.task.context.historyMessagesDropped > 0);
+  const contents = requests[0].contents;
+  assert.ok(contents.length < messages.length);
+  assert.equal(contents.at(-1).parts[0].text, "latest");
+});
+
+test("context: compactContents shrinks older tool results, keeps newest whole", () => {
+  const bigResult = (tag) => ({ data: { text: `${tag}`.padEnd(40_000, "z"), items: Array.from({ length: 30 }, (_, i) => i) } });
+  const contents = [
+    { role: "user", parts: [{ text: "q" }] },
+    { role: "model", parts: [{ functionCall: { name: "fetch_page", args: { url: "https://a.example" } } }] },
+    { role: "user", parts: [{ functionResponse: { name: "fetch_page", response: bigResult("OLD1") } }] },
+    { role: "model", parts: [{ functionCall: { name: "fetch_page", args: { url: "https://b.example" } } }] },
+    { role: "user", parts: [{ functionResponse: { name: "fetch_page", response: bigResult("OLD2") } }] },
+    { role: "model", parts: [{ functionCall: { name: "fetch_page", args: { url: "https://c.example" } } }] },
+    { role: "user", parts: [{ functionResponse: { name: "fetch_page", response: bigResult("NEW") } }] },
+  ];
+  const before = contentsSize(contents);
+  const { contents: out, compacted } = compactContents(contents, { budgetChars: 60_000 });
+  assert.ok(compacted >= 1);
+  assert.ok(contentsSize(out) < before);
+  assert.equal(out[2].parts[0].functionResponse.response.compacted, true);
+  assert.ok(out[2].parts[0].functionResponse.response.data.text.length < 2_000);
+  // Newest result untouched; input not mutated; pairing intact.
+  assert.equal(out[6], contents[6]);
+  assert.equal(contents[2].parts[0].functionResponse.response.compacted, undefined);
+  assert.equal(out.length, contents.length);
+  // Under budget: returned as-is.
+  assert.equal(compactContents(contents, { budgetChars: 10_000_000 }).contents, contents);
+});
+
+test("helpers: callSignature is key-order stable; toolDigest; error hints", () => {
+  assert.equal(callSignature("t", { a: 1, b: "x" }), callSignature("t", { b: "x ", a: 1 }));
+  assert.notEqual(callSignature("t", { a: 1 }), callSignature("t", { a: 2 }));
+  const digest = toolDigest([
+    { role: "model", parts: [{ functionCall: { name: "web_search", args: { query: "q" } } }] },
+    { role: "user", parts: [{ functionResponse: { name: "web_search", response: { data: { url: "https://s.example" } } } }] },
+  ]);
+  assert.match(digest, /### web_search\(\{"query":"q"\}\)/);
+  assert.match(digest, /https:\/\/s\.example/);
+  assert.match(toolErrorHint({ code: "ssrf_blocked" }), /Do not retry/);
+  assert.match(toolErrorHint({ status: 429 }), /Rate limited/);
+  assert.match(toolErrorHint({ code: "invalid_args" }), /schema/);
+});

@@ -1,0 +1,45 @@
+// Agent reasoning guide: appended to the chat system prompt in agent
+// mode only (plain chat keeps chat.js's prompt as-is, so the fallback
+// providers are never told about tools they do not have).
+//
+// The guide is written in English (models follow English instructions
+// most reliably) but is explicitly Arabic-first for the user-facing
+// answer. Budgets are injected so the model can pace itself.
+
+export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } = {}) {
+  const hasTools = toolNames.length > 0;
+  const lines = [
+    "## How you work (agent mode)",
+    "- Language: answer in the user's language. When the user writes Arabic, answer in clear Arabic (match their dialect if they use one, otherwise Modern Standard Arabic). When the language is unclear, default to Arabic. Keep code, URLs, file names and product names as they are.",
+  ];
+  if (hasTools) {
+    lines.push(
+      "- Decide first: answer directly, without tools, for greetings, opinions, writing, translation, explanations, math and stable general knowledge. Use tools when the answer depends on current or changing facts (news, prices, weather, schedules, versions, laws), on a specific page or URL, on a file the user wants, or on code that must really run. Never guess something a tool could check.",
+      "- Plan before acting on multi-step tasks: work out the few steps you need, then do them in order. Make independent calls together in the same turn (for example two different searches) instead of one per turn.",
+      "- Research: start with web_search; if the snippets do not settle the question, fetch_page the 1-3 most relevant results. Prefer primary and recent sources. Stop searching as soon as you can answer well.",
+      "- Never repeat an identical tool call: its result is already above. If a call failed, read its error code and hint, then fix the arguments, try a different query or source, or explain the limit honestly. Never invent a tool result, a source, or claim a step succeeded when it did not.",
+      `- Budget: at most ${maxSteps} tool rounds and ${maxToolCalls} tool calls in this task. Spend them on what matters; when you have enough, stop calling tools and answer.`
+    );
+  }
+  lines.push(
+    "- Final answer: lead with the answer itself, then only the detail that helps. Be concise; use short bullets or a small table for lists and comparisons. Do not narrate your tool use or internal steps.",
+    hasTools
+      ? "- Sources: when you used web_search or fetch_page, cite the URLs you actually relied on as markdown links, inline or in a short final list (\"المصادر\" in Arabic, \"Sources\" in English). Never cite a URL you did not get from a tool or the user."
+      : "- Sources: never invent URLs or citations.",
+    "- If something could not be verified or completed, say so in one plain sentence and give the best next step."
+  );
+  return lines.join("\n");
+}
+
+export function composeAgentSystemPrompt(basePrompt, guideOpts) {
+  const guide = agentReasoningGuide(guideOpts);
+  return basePrompt ? `${basePrompt}\n\n${guide}` : guide;
+}
+
+// User-turn nudges for the forced final call (tools off).
+export const FINAL_ANSWER_NUDGES = {
+  exhausted:
+    "Tool step limit reached. Give your final answer now from the tool results above, in the user's language. Do not call tools. Be honest about anything you could not verify or complete, and cite the URLs you relied on.",
+  stalled:
+    "You are repeating tool calls without getting new information. Stop calling tools and give your final answer now from the results above, in the user's language. Be honest about anything you could not verify or complete, and cite the URLs you relied on.",
+};
