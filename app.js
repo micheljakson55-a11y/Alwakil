@@ -108,6 +108,7 @@
   var pendingAttachments = []; // {name, mimeType, data(base64), size}
   var generating = false;
   var abortController = null;
+  var activeStreamStop = null; // stops fetch AND the typewriter drain
   var lastRequest = null;      // {chatId, userContent, attachments} for regenerate in-session
   var codeStore = {};          // id -> raw code, for copy buttons
   var codeSeq = 0;
@@ -209,7 +210,7 @@
     els.themeSelect.value = prefs.theme;
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
       m.removeAttribute("media");
-      m.setAttribute("content", prefs.theme === "dark" ? "#0b0d0c" : "#f7f6f2");
+      m.setAttribute("content", prefs.theme === "dark" ? "#000000" : "#f7f6f2");
     });
   }
   function setLang(lang) { prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
@@ -724,20 +725,76 @@
       memory: memoryHint()
     };
 
-    var renderQueued = false;
-    function queueStreamRender() {
-      if (renderQueued) return; renderQueued = true;
-      requestAnimationFrame(function () {
-        renderQueued = false;
-        var node = els.messages.querySelector('[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
-        if (node && assistant.content) {
-          node.className = "msg-body md"; node.dir = "auto";
-          node.innerHTML = renderMarkdown(assistant.content);
-        }
-        var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight < 240;
-        if (nearBottom) els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
-      });
+    /* Typewriter smoothing: SSE deltas (or one big JSON reply) land in
+       `received`; the screen reveals them at a fast, adaptive pace so the
+       answer visibly types out instead of appearing all at once. Speed
+       scales with the backlog, so long answers never lag behind. No
+       flashing cursor. Reduced motion = instant. Stop freezes exactly
+       what is on screen; finishing reveals the exact full text. */
+    var received = "", shown = 0, streamDone = false, stopRequested = false;
+    var rafId = null, lastTick = 0, lastRender = 0, drainResolve = null;
+    var reducedMotion = !!(window.matchMedia &&
+      matchMedia("(prefers-reduced-motion: reduce)").matches);
+    function renderShown() {
+      assistant.content = received.slice(0, shown);
+      var node = els.messages.querySelector('[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
+      if (node && assistant.content) {
+        node.className = "msg-body md"; node.dir = "auto";
+        node.innerHTML = renderMarkdown(assistant.content);
+      }
+      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight < 240;
+      if (nearBottom) els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
     }
+    function finishDrain() {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = null;
+      if (drainResolve) { var r = drainResolve; drainResolve = null; r(); }
+    }
+    function tick(now) {
+      rafId = null;
+      if (stopRequested) { finishDrain(); return; }
+      var backlog = received.length - shown;
+      if (backlog <= 0) { if (streamDone) finishDrain(); return; }
+      var dt = lastTick ? Math.min(100, now - lastTick) : 16;
+      lastTick = now;
+      /* ~110 chars/s minimum (calm typing), up to 2600/s when a big chunk
+         is waiting: backlog drains in well under a second, never a jump. */
+      var rate = Math.max(110, Math.min(2600, backlog * 2.4));
+      shown = Math.min(received.length, shown + Math.max(1, Math.round(rate * dt / 1000)));
+      if (shown < received.length) { /* never split a surrogate pair */
+        var c = received.charCodeAt(shown - 1);
+        if (c >= 0xd800 && c <= 0xdbff) shown++;
+      }
+      if (now - lastRender >= 28 || shown >= received.length) {
+        lastRender = now; renderShown();
+      }
+      if (shown < received.length || !streamDone) rafId = requestAnimationFrame(tick);
+      else finishDrain();
+    }
+    function startTicker() {
+      if (!rafId && !reducedMotion && !stopRequested) {
+        lastTick = 0; rafId = requestAnimationFrame(tick);
+      }
+    }
+    function pushDelta(delta) {
+      received += delta;
+      if (reducedMotion) { shown = received.length; renderShown(); }
+      else startTicker();
+    }
+    function waitDrain() {
+      streamDone = true;
+      if (reducedMotion || stopRequested || shown >= received.length) {
+        if (!stopRequested) { shown = received.length; renderShown(); }
+        return Promise.resolve();
+      }
+      return new Promise(function (resolve) { drainResolve = resolve; startTicker(); });
+    }
+    activeStreamStop = function () {
+      stopRequested = true;
+      if (abortController) abortController.abort();
+      assistant.content = received.slice(0, shown); /* freeze what's visible */
+      finishDrain();
+    };
 
     fetch("/api/chat", {
       method: "POST",
@@ -745,24 +802,36 @@
       body: JSON.stringify(payload),
       signal: abortController ? abortController.signal : undefined
     }).then(function (res) {
-      return readResponse(res, function (delta) { assistant.content += delta; queueStreamRender(); });
+      return readResponse(res, pushDelta);
     }).then(function (fullText) {
-      if (fullText != null) assistant.content = fullText;
-      if (!assistant.content.trim()) {
-        assistant.status = "error"; assistant.errorMessage = t("emptyResponse");
+      if (fullText != null && fullText) pushDelta(fullText); /* JSON reply types out too */
+      return waitDrain();
+    }).then(function () {
+      if (stopRequested) {
+        assistant.content = received.slice(0, shown);
+        assistant.status = assistant.content ? "stopped" : "error";
+        if (!assistant.content) assistant.errorMessage = t("stopped");
+      } else if (!received.trim()) {
+        assistant.content = ""; assistant.status = "error";
+        assistant.errorMessage = t("emptyResponse");
       } else {
+        assistant.content = received; /* exact final text for copy/history */
         assistant.status = "done";
       }
     }).catch(function (err) {
-      if (err && err.name === "AbortError") {
+      if (rafId) cancelAnimationFrame(rafId); rafId = null;
+      if ((err && err.name === "AbortError") || stopRequested) {
+        assistant.content = received.slice(0, shown);
         assistant.status = assistant.content ? "stopped" : "error";
         if (!assistant.content) assistant.errorMessage = t("stopped");
       } else {
+        assistant.content = received; /* keep whatever partial answer arrived */
         assistant.status = "error";
         assistant.errorMessage = (err && err.userMessage) || t("errorGeneric");
       }
     }).then(function () {
       abortController = null;
+      activeStreamStop = null;
       setGenerating(false);
       chat.updatedAt = Date.now();
       saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
@@ -995,7 +1064,8 @@
   }
   els.composerForm.addEventListener("submit", function (e) { e.preventDefault(); submitComposer(); });
   els.stopBtn.addEventListener("click", function () {
-    if (abortController) abortController.abort();
+    if (activeStreamStop) activeStreamStop();
+    else if (abortController) abortController.abort();
   });
 
   /* drag & drop attachments onto the composer */

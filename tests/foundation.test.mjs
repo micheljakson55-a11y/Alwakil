@@ -182,3 +182,18 @@ test("fixed app shell: page never scrolls, only messages do", () => {
   assert.match(css, /\.msg-body\{[^}]*font-weight:400/);
   assert.match(css, /--content-w:720px/);
 });
+
+test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
+  const css = read("styles.css");
+  assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
+  assert.match(css, /--user-bubble:#2a2a2a/);
+  assert.match(css, /--glow:none/);
+  assert.match(css, /\.msg-body\{[^}]*font-size:17\.5px/);
+  assert.match(css, /\.msg-body\{font-size:17px\}/); /* small phones */
+  const app = read("app.js");
+  assert.match(app, /function pushDelta/);
+  assert.match(app, /prefers-reduced-motion: reduce/);
+  assert.match(app, /activeStreamStop/);
+  assert.ok(!/stream-cursor/.test(app + css), "no flashing cursor");
+  assert.equal(JSON.parse(read("manifest.webmanifest")).theme_color, "#000000");
+});
