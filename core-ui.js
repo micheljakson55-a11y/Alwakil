@@ -316,6 +316,25 @@
     return out.slice(0, limit);
   }
 
+  function cleanTaskLabel(text) {
+    return String(text == null ? "" : text)
+      .replace(/^\s*(?:step|الخطوة)\s*\d+\s*[:.\-–—]?\s*/i, "")
+      .replace(/\s+/g, " ").trim();
+  }
+  function goalSummary(goals, tasks) {
+    goals = Array.isArray(goals) ? goals : [];
+    tasks = Array.isArray(tasks) ? tasks : [];
+    var doneTasks = tasks.filter(function (t) {
+      return t && (t.status === "completed" || t.status === "done");
+    }).length;
+    var activeTasks = tasks.filter(function (t) {
+      return t && ["pending","planning","running","waiting","paused"].indexOf(t.status) !== -1;
+    }).length;
+    return { goals: goals.length,
+      doneGoals: goals.filter(function (g) { return g && g.done; }).length,
+      activeGoals: goals.filter(function (g) { return g && !g.done; }).length,
+      doneTasks: doneTasks, activeTasks: activeTasks };
+  }
   var api = {
     normalizeSearchText: normalizeSearchText,
     matchRanges: matchRanges,
@@ -328,6 +347,8 @@
     artifactPreview: artifactPreview,
     timeBucket: timeBucket,
     smartSuggestions: smartSuggestions,
+    cleanTaskLabel: cleanTaskLabel,
+    goalSummary: goalSummary,
     truncate: truncate
   };
   global.FATEEN_CORE_UI = api;

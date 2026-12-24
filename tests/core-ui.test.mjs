@@ -191,7 +191,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
   }
   // Task card states/progress + real controls incl. pause/clarify.
   for (const needle of ["CORE.taskDisplayState", "is-state-",
-    "task-progress-bar", "CORE.taskActionsFor", '"clarify"',
+    "task-progress-track", "CORE.taskActionsFor", '"clarify"',
     "clarifyDrafts", "data-clarify-input"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }
@@ -210,6 +210,21 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     assert.ok(css.includes(cls), `css missing ${cls}`);
   }
   // SW bumped and precaches the new shell script.
-  assert.match(sw, /alwakil-shell-v38/);
+  assert.match(sw, /alwakil-shell-v39/);
   assert.ok(sw.includes('"/core-ui.js"'));
+});
+
+test("quiet progress labels and goals summary", () => {
+  assert.equal(core.cleanTaskLabel("Step 1: رتب لي موعدي"), "رتب لي موعدي");
+  assert.equal(core.cleanTaskLabel("الخطوة 2 - بحث"), "بحث");
+  assert.deepEqual(core.goalSummary(
+    [{ done: true }, { done: false }],
+    [{ status: "completed" }, { status: "running" }, { status: "error" }]),
+    { goals: 2, doneGoals: 1, activeGoals: 1, doneTasks: 1, activeTasks: 1 });
+  const app = read("app.js"), html = read("index.html");
+  assert.ok(app.includes("task-progress-line"));
+  assert.ok(!app.includes("task-status-pill"));
+  assert.ok(app.includes("renderIdeas") && app.includes("renderGoals"));
+  assert.ok(app.includes("connectorNotConnected"));
+  assert.ok(html.includes('id="ideasContent"') && html.includes('id="goalsContent"'));
 });

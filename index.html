@@ -210,12 +210,10 @@
         <button type="button" class="nav-item" data-view-target="ideas" aria-controls="ideasView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg>
           <span data-i18n="navIdeas">الأفكار</span>
-          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
         <button type="button" class="nav-item" data-view-target="goals" aria-controls="goalsView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
           <span data-i18n="navGoals">الأهداف</span>
-          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
       </nav>
 
@@ -225,10 +223,9 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.5 13v7M13 16.5h7"/></svg>
           <span data-i18n="library">المكتبة والأدوات</span>
         </button>
-        <button type="button" class="nav-item" disabled aria-disabled="true">
+        <button type="button" class="nav-item" data-view-target="ideas" aria-controls="ideasView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg>
           <span data-i18n="connectors">التطبيقات المتصلة</span>
-          <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
         </button>
         <button type="button" class="nav-item" data-open-panel="subscriptionPanel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8l4.5 4L12 5l4.5 7L21 8l-1.6 10H4.6L3 8z"/></svg>
@@ -301,21 +298,11 @@
       </div>
     </section>
 
-    <section class="view-scroll placeholder-view" id="ideasView" data-view-panel="ideas" aria-labelledby="ideasTitle" hidden>
-      <div class="placeholder-inner">
-        <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></div>
-        <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
-        <h2 id="ideasTitle" tabindex="-1" data-i18n="ideasSoonTitle">الأفكار قادمة قريباً</h2>
-        <p data-i18n="ideasSoonDesc">مساحة لحفظ أفكارك وتطويرها مع فطين — ستظهر هنا عندما تُطلق.</p>
-      </div>
+    <section class="view-scroll product-view" id="ideasView" data-view-panel="ideas" aria-labelledby="ideasTitle" hidden>
+      <div class="product-inner" id="ideasContent"><h2 id="ideasTitle" tabindex="-1"></h2></div>
     </section>
-    <section class="view-scroll placeholder-view" id="goalsView" data-view-panel="goals" aria-labelledby="goalsTitle" hidden>
-      <div class="placeholder-inner">
-        <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></div>
-        <span class="badge badge-soon" data-i18n="notAvailable">غير متاح بعد</span>
-        <h2 id="goalsTitle" tabindex="-1" data-i18n="goalsSoonTitle">الأهداف قادمة قريباً</h2>
-        <p data-i18n="goalsSoonDesc">حدّد أهدافك وتابع تقدّمك. قريباً.</p>
-      </div>
+    <section class="view-scroll product-view" id="goalsView" data-view-panel="goals" aria-labelledby="goalsTitle" hidden>
+      <div class="product-inner" id="goalsContent"><h2 id="goalsTitle" tabindex="-1"></h2></div>
     </section>
 
     <footer class="composer-wrap" id="composerWrap" data-view-panel="chat">

@@ -55,7 +55,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","ideasContent","goalsContent","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -350,6 +350,7 @@
     renderTools();
     renderCompanion(); renderMemories(); renderMemorySyncNote();
     renderTaskHistory(); renderServerTasks(true);
+    renderIdeas(); renderGoals();
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -1258,100 +1259,64 @@
     return span; /* running = CSS spinner, pending/planning = CSS dot */
   }
   function buildTaskCard(task, artifacts, opts) {
-    /* One clear display state (running / approval / partial / failed /
-       completed / …) from core-ui.js; falls back to the raw status. */
+    /* Quiet inline progress, like a professional model: no box, no
+       status pill, no percentage, no step list. Completed work speaks
+       through the answer and its files; only live work, a needed
+       decision, or a problem gets a single calm line. */
     var display = CORE ? CORE.taskDisplayState(task, artifacts)
       : { state: task.status, labelKey: taskStatusKey(task.status),
-          pct: typeof task.progressPct === "number" ? task.progressPct : null,
-          doneSteps: task.steps.filter(function (st) { return st.status === "completed"; }).length,
-          totalSteps: task.steps.length };
+          pct: typeof task.progressPct === "number" ? task.progressPct : null };
     var card = document.createElement("section");
-    card.className = "task-card is-" + task.status + " is-state-" + display.state;
+    card.className = "task-progress-line is-" + task.status + " is-state-" + display.state;
     card.dataset.taskId = task.id;
     card.dataset.taskState = display.state;
-    card.setAttribute("aria-label", t("taskTitle") + ": " + t(display.labelKey));
-
-    var head = document.createElement("div"); head.className = "task-card-head";
-    var pill = document.createElement("span");
-    pill.className = "task-status-pill is-" + task.status + " is-state-" + display.state;
-    var dot = document.createElement("span"); dot.className = "task-status-dot"; dot.setAttribute("aria-hidden", "true");
-    var pillText = document.createElement("span"); pillText.textContent = t(display.labelKey);
-    pill.append(dot, pillText); head.appendChild(pill);
-    if (display.totalSteps || display.pct != null) {
-      /* Compact progress on the card head: "2 من 5 · 40%". */
-      var prog = document.createElement("span"); prog.className = "task-progress";
-      var parts = [];
-      if (display.totalSteps)
-        parts.push(display.doneSteps + " " + t("taskProgress") + " " + display.totalSteps);
-      if (display.pct != null) parts.push(display.pct + "%");
-      prog.textContent = parts.join(" · ");
-      head.appendChild(prog);
-    }
-    if (opts && opts.streaming && !isTerminalTask(task.status)) {
-      var cancel = document.createElement("button");
-      cancel.type = "button"; cancel.className = "task-cancel-btn";
-      cancel.textContent = t("taskCancel");
-      cancel.addEventListener("click", function () {
-        if (opts.backgroundTaskId) runServerTaskAction({ id: opts.backgroundTaskId }, "cancel");
-        else stopGeneration();
-      });
-      head.appendChild(cancel);
-    }
-    card.appendChild(head);
-    if (display.pct != null && display.state !== "completed") {
-      var bar = document.createElement("div");
-      bar.className = "usage-bar task-progress-bar";
-      bar.setAttribute("role", "progressbar");
-      bar.setAttribute("aria-label", t("taskProgressLabel"));
-      bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
-      bar.setAttribute("aria-valuenow", String(display.pct));
-      var fill = document.createElement("i"); fill.style.width = display.pct + "%";
-      bar.appendChild(fill);
-      card.appendChild(bar);
-    }
-
-    var current = taskCurrentStepLabel(task);
-    if (task.title) {
-      var title = document.createElement("div"); title.className = "task-card-title";
-      title.textContent = task.title; title.dir = "auto"; card.appendChild(title);
-    }
-    if (task.message && task.message !== current && task.message !== task.title) {
-      var msg = document.createElement("div");
-      msg.className = "task-card-message" + (task.status === "error" ? " is-error" : "");
-      if (task.status === "error") msg.setAttribute("role", "alert");
-      msg.textContent = task.message; msg.dir = "auto"; card.appendChild(msg);
-    }
-    if (current && !isTerminalTask(task.status)) {
-      var cur = document.createElement("div"); cur.className = "task-current";
-      var curLabel = document.createElement("span"); curLabel.className = "task-current-label";
-      curLabel.textContent = t("taskCurrentStep");
-      var curVal = document.createElement("span"); curVal.textContent = current; curVal.dir = "auto";
-      cur.append(curLabel, curVal); card.appendChild(cur);
-    }
-    if (task.tool) {
-      var tool = document.createElement("div"); tool.className = "task-tool";
-      var toolLabel = document.createElement("span"); toolLabel.className = "task-current-label";
-      toolLabel.textContent = t("taskTool");
-      var toolVal = document.createElement("code"); toolVal.textContent = task.tool; toolVal.dir = "ltr";
-      tool.append(toolLabel, toolVal); card.appendChild(tool);
-    }
-    if (task.steps.length) {
-      var list = document.createElement("ol"); list.className = "task-steps";
-      list.setAttribute("aria-label", t("taskSteps"));
-      task.steps.forEach(function (st) {
-        var li = document.createElement("li");
-        li.className = "task-step is-" + st.status;
-        if (st.status === "running" || st.status === "waiting") li.setAttribute("aria-current", "step");
-        var label = document.createElement("span"); label.className = "task-step-label";
-        label.textContent = st.label; label.dir = "auto";
-        var sr = document.createElement("span"); sr.className = "visually-hidden";
-        sr.textContent = t(taskStatusKey(st.status));
-        li.append(taskStepIcon(st.status), label, sr);
-        list.appendChild(li);
-      });
-      card.appendChild(list);
+    var clean = function (v) {
+      return CORE && CORE.cleanTaskLabel ? CORE.cleanTaskLabel(v) : String(v || "").trim();
+    };
+    var current = clean(taskCurrentStepLabel(task));
+    var title = clean(task.title);
+    var message = clean(task.message);
+    var terminal = isTerminalTask(task.status);
+    var needsAttention = display.state === "approval" || display.state === "partial" ||
+      task.status === "error" || task.status === "paused";
+    if (!terminal || needsAttention) {
+      var line = document.createElement("div");
+      line.className = "task-progress-row";
+      var mark = document.createElement("span");
+      mark.className = "task-progress-mark" + (!terminal ? " is-live" : "");
+      mark.setAttribute("aria-hidden", "true");
+      var text = document.createElement("span");
+      text.className = "task-progress-text"; text.dir = "auto";
+      text.textContent = display.state === "approval"
+        ? (message && message !== title ? message : t("taskWaiting"))
+        : (current && current !== title ? current
+          : message && message !== title ? message
+          : title || t(display.labelKey));
+      line.append(mark, text);
+      if (opts && opts.streaming && !terminal) {
+        var cancel = document.createElement("button");
+        cancel.type = "button"; cancel.className = "task-cancel-btn";
+        cancel.textContent = t("taskCancel");
+        cancel.addEventListener("click", function () {
+          if (opts.backgroundTaskId) runServerTaskAction({ id: opts.backgroundTaskId }, "cancel");
+          else stopGeneration();
+        });
+        line.appendChild(cancel);
+      }
+      card.appendChild(line);
+      if (!terminal && display.pct != null) {
+        var bar = document.createElement("div");
+        bar.className = "task-progress-track";
+        bar.setAttribute("role", "progressbar");
+        bar.setAttribute("aria-label", t("taskProgressLabel"));
+        bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
+        bar.setAttribute("aria-valuenow", String(display.pct));
+        var fill = document.createElement("i"); fill.style.width = display.pct + "%";
+        bar.appendChild(fill); card.appendChild(bar);
+      }
     }
     if (artifacts && artifacts.length) card.appendChild(buildArtifactList(artifacts));
+    if (!card.childNodes.length) card.hidden = true;
     return card;
   }
   /* Live card update without touching the streaming text node. */
@@ -1362,7 +1327,7 @@
     if (!wrap) return;
     var cancelFocused = !!(document.activeElement && wrap.contains(document.activeElement) &&
       document.activeElement.classList.contains("task-cancel-btn"));
-    wrap.querySelectorAll(".task-card,.artifact-list").forEach(function (n) { n.remove(); });
+    wrap.querySelectorAll(".task-card,.task-progress-line,.artifact-list").forEach(function (n) { n.remove(); });
     var node = assistant.backgroundTaskId && assistant.task
       ? buildServerTask(Object.assign({}, assistant.task,
           { artifacts: assistant.artifacts || assistant.task.artifacts || [] }), { inline: true })
@@ -3706,6 +3671,188 @@
   }
 
 
+
+  /* ---------------- Ideas & Goals ----------------
+     Ideas: real starters that send a prompt now, honest connector
+     states, and saved ideas on this device. Goals: user-added goals
+     on this device plus real task achievements already loaded. */
+  var IDEAS_KEY = "fateen_ideas_v1", GOALS_KEY = "fateen_goals_v1";
+  function loadSavedList(key) {
+    var raw = loadJSON(key, []);
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(function (x) { return x && typeof x.text === "string" && x.text.trim(); })
+      .map(function (x) { return { id: String(x.id || uid()), text: x.text.slice(0, 240),
+        done: !!x.done, createdAt: Number(x.createdAt) || Date.now() }; }).slice(0, 60);
+  }
+  var savedIdeas = loadSavedList(IDEAS_KEY);
+  var savedGoals = loadSavedList(GOALS_KEY);
+  function productHead(titleKey, descKey, id) {
+    var head = document.createElement("header"); head.className = "product-head";
+    var h = document.createElement("h2"); h.id = id; h.tabIndex = -1; h.textContent = t(titleKey);
+    var p = document.createElement("p"); p.textContent = t(descKey);
+    head.append(h, p); return head;
+  }
+  function productSection(titleKey) {
+    var sec = document.createElement("section"); sec.className = "product-section";
+    var h = document.createElement("h3"); h.textContent = t(titleKey); sec.appendChild(h);
+    return sec;
+  }
+  function startPrompt(prompt) { setView("chat"); sendMessage(prompt, []); }
+  function renderIdeas() {
+    if (!els.ideasContent) return;
+    var box = els.ideasContent; box.textContent = "";
+    box.appendChild(productHead("ideasTitle", "ideasDesc", "ideasTitle"));
+    var start = productSection("ideasStartNow");
+    var grid = document.createElement("div"); grid.className = "idea-grid";
+    [["ideaDayTitle","ideaDayDesc","ideaDayPrompt"],["ideaResearchTitle","ideaResearchDesc","ideaResearchPrompt"],
+     ["ideaFileTitle","ideaFileDesc","ideaFilePrompt"],["ideaPlanTitle","ideaPlanDesc","ideaPlanPrompt"]]
+    .forEach(function (keys) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "idea-card";
+      var strong = document.createElement("strong"); strong.textContent = t(keys[0]);
+      var span = document.createElement("span"); span.textContent = t(keys[1]);
+      b.append(strong, span);
+      b.addEventListener("click", function () { startPrompt(t(keys[2])); });
+      grid.appendChild(b);
+    });
+    start.appendChild(grid); box.appendChild(start);
+    var connect = productSection("ideasConnect");
+    var list = document.createElement("div"); list.className = "connector-list";
+    [["ideaGmailTitle","ideaGmailDesc"],["ideaCalendarTitle","ideaCalendarDesc"],["ideaDriveTitle","ideaDriveDesc"]]
+    .forEach(function (keys) {
+      var row = document.createElement("div"); row.className = "connector-row";
+      var meta = document.createElement("div");
+      var strong = document.createElement("strong"); strong.textContent = t(keys[0]);
+      var span = document.createElement("span"); span.textContent = t(keys[1]);
+      meta.append(strong, span);
+      var badge = document.createElement("span"); badge.className = "connector-state";
+      badge.textContent = t("connectorNotConnected");
+      row.append(meta, badge); list.appendChild(row);
+    });
+    var note = document.createElement("p"); note.className = "product-note";
+    note.textContent = t("connectorSoonNote");
+    connect.append(list, note); box.appendChild(connect);
+    var saved = productSection("ideasSaved");
+    var form = document.createElement("form"); form.className = "product-add";
+    var input = document.createElement("input"); input.className = "input";
+    input.maxLength = 240; input.dir = "auto"; input.placeholder = t("ideaAddPlaceholder");
+    input.setAttribute("aria-label", t("ideaAddPlaceholder"));
+    var add = document.createElement("button"); add.type = "submit";
+    add.className = "btn btn-primary"; add.textContent = t("ideaSave");
+    form.append(input, add);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault(); var text = input.value.trim(); if (!text) return;
+      savedIdeas.unshift({ id: uid(), text: text, createdAt: Date.now() });
+      saveJSON(IDEAS_KEY, savedIdeas.slice(0, 60)); renderIdeas();
+    });
+    saved.appendChild(form);
+    if (!savedIdeas.length) {
+      var empty = document.createElement("p"); empty.className = "product-empty";
+      empty.textContent = t("ideasSavedEmpty"); saved.appendChild(empty);
+    }
+    savedIdeas.forEach(function (idea) {
+      var row = document.createElement("div"); row.className = "saved-row";
+      var text = document.createElement("span"); text.textContent = idea.text; text.dir = "auto";
+      var go = document.createElement("button"); go.type = "button";
+      go.className = "btn btn-ghost btn-small"; go.textContent = t("ideaStart");
+      go.addEventListener("click", function () { startPrompt(t("ideaPlanPrompt") + "\n" + idea.text); });
+      var del = document.createElement("button"); del.type = "button";
+      del.className = "icon-btn saved-delete"; del.textContent = "×";
+      del.setAttribute("aria-label", t("ideaDelete"));
+      del.addEventListener("click", function () {
+        savedIdeas = savedIdeas.filter(function (x) { return x.id !== idea.id; });
+        saveJSON(IDEAS_KEY, savedIdeas); renderIdeas();
+      });
+      row.append(text, go, del); saved.appendChild(row);
+    });
+    box.appendChild(saved);
+  }
+  function allKnownTasks() {
+    var byId = {}, out = [];
+    (typeof serverTasks !== "undefined" ? serverTasks : []).concat(
+      typeof taskHistory !== "undefined" ? taskHistory : []).forEach(function (task) {
+      if (!task || !task.id || byId[task.id]) return;
+      byId[task.id] = true; out.push(task);
+    });
+    return out.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+  }
+  function renderGoals() {
+    if (!els.goalsContent) return;
+    var box = els.goalsContent; box.textContent = "";
+    box.appendChild(productHead("goalsTitle", "goalsDesc", "goalsTitle"));
+    var tasks = allKnownTasks();
+    var summary = CORE && CORE.goalSummary ? CORE.goalSummary(savedGoals, tasks)
+      : { activeGoals: 0, doneGoals: 0, activeTasks: 0, doneTasks: 0 };
+    var stats = document.createElement("div"); stats.className = "goal-stats";
+    [["goalsActive",summary.activeGoals],["goalsDoneCount",summary.doneGoals],
+     ["tasksActiveCount",summary.activeTasks],["tasksDoneCount",summary.doneTasks]]
+    .forEach(function (pair) {
+      var item = document.createElement("div"); item.className = "goal-stat";
+      var num = document.createElement("strong"); num.textContent = String(pair[1]);
+      var label = document.createElement("span"); label.textContent = t(pair[0]);
+      item.append(num, label); stats.appendChild(item);
+    });
+    box.appendChild(stats);
+    var form = document.createElement("form"); form.className = "product-add";
+    var input = document.createElement("input"); input.className = "input";
+    input.maxLength = 240; input.dir = "auto"; input.placeholder = t("goalAddPlaceholder");
+    input.setAttribute("aria-label", t("goalAddPlaceholder"));
+    var add = document.createElement("button"); add.type = "submit";
+    add.className = "btn btn-primary"; add.textContent = t("goalAdd");
+    form.append(input, add);
+    form.addEventListener("submit", function (e) {
+      e.preventDefault(); var text = input.value.trim(); if (!text) return;
+      savedGoals.unshift({ id: uid(), text: text, done: false, createdAt: Date.now() });
+      saveJSON(GOALS_KEY, savedGoals.slice(0, 60)); renderGoals();
+    });
+    box.appendChild(form);
+    if (!savedGoals.length) {
+      var empty = document.createElement("p"); empty.className = "product-empty";
+      empty.textContent = t("goalsEmpty"); box.appendChild(empty);
+    }
+    savedGoals.forEach(function (goal) {
+      var row = document.createElement("div");
+      row.className = "saved-row goal-row" + (goal.done ? " is-done" : "");
+      var toggle = document.createElement("button"); toggle.type = "button";
+      toggle.className = "goal-check"; toggle.textContent = goal.done ? "✓" : "";
+      toggle.setAttribute("aria-label", t(goal.done ? "goalReopen" : "goalDone"));
+      toggle.addEventListener("click", function () {
+        goal.done = !goal.done; saveJSON(GOALS_KEY, savedGoals); renderGoals();
+      });
+      var text = document.createElement("span"); text.textContent = goal.text; text.dir = "auto";
+      var go = document.createElement("button"); go.type = "button";
+      go.className = "btn btn-ghost btn-small"; go.textContent = t("goalStart");
+      go.addEventListener("click", function () { startPrompt(t("goalPrompt") + goal.text); });
+      var del = document.createElement("button"); del.type = "button";
+      del.className = "icon-btn saved-delete"; del.textContent = "×";
+      del.setAttribute("aria-label", t("goalDelete"));
+      del.addEventListener("click", function () {
+        savedGoals = savedGoals.filter(function (x) { return x.id !== goal.id; });
+        saveJSON(GOALS_KEY, savedGoals); renderGoals();
+      });
+      row.append(toggle, text, go, del); box.appendChild(row);
+    });
+    var missions = productSection("goalsMissions");
+    if (!tasks.length) {
+      var none = document.createElement("p"); none.className = "product-empty";
+      none.textContent = t("goalsMissionsEmpty"); missions.appendChild(none);
+    }
+    tasks.slice(0, 20).forEach(function (task) {
+      var row = document.createElement("button"); row.type = "button"; row.className = "mission-row";
+      var dot = document.createElement("span");
+      dot.className = "mission-dot is-" + task.status; dot.setAttribute("aria-hidden", "true");
+      var meta = document.createElement("span"); meta.className = "mission-meta";
+      var title = document.createElement("strong");
+      title.textContent = (CORE && CORE.cleanTaskLabel ? CORE.cleanTaskLabel(task.title || task.prompt) : task.title) || t("taskUntitled");
+      title.dir = "auto";
+      var sub = document.createElement("small");
+      sub.textContent = taskDateLabel(task.updatedAt || task.createdAt || Date.now());
+      meta.append(title, sub); row.append(dot, meta);
+      row.addEventListener("click", function () { setView("chat"); });
+      missions.appendChild(row);
+    });
+    box.appendChild(missions);
+  }
+
   /* ---------------- primary views: Chat / Ideas / Goals ----------------
      Switching only flips `hidden` on existing nodes: draft, attachments,
      message DOM, history and streaming all survive untouched. */
@@ -3748,6 +3895,8 @@
       else btn.removeAttribute("aria-current");
     });
     closeSidebar();
+    if (view === "ideas") renderIdeas();
+    if (view === "goals") renderGoals();
     syncViewChrome();
     if (els.viewAnnouncer) els.viewAnnouncer.textContent =
       t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : "navGoals");
