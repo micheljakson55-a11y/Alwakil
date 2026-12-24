@@ -866,3 +866,33 @@ Background steps persist sources/verification on the task record.
   were removed or renamed; V5.1.1 adds 2 bound-session/rotation tests
   = 211/211. All are unit/mock tests; production evidence is reported
   separately and never inferred from mocks.
+
+## Phase A Steps 1–2 (background idempotency + trusted ProjectContext)
+
+Step 1 (`functions/_security/idempotency.js`): background steps are
+auth-first and scoped — worker token, then owner derived from the
+stored task record (body `guestId` is only a lookup hint), step
+binding, scoped completed-replay, and exact claimed-step verification
+(running status/current step, stored = header = recomputed key, live
+lease) before execution. Retryable outcomes are never cached as
+completed; ambiguous outcomes become `recoverable_unknown` and are
+never automatically re-executed. Foreground requests have no
+cross-request deduplication and none is claimed.
+
+Step 2 (`functions/_security/project-context.js`): a trusted
+ProjectContext is constructed server-side only and threaded
+`execute` → chat → `runAgent` opts → orchestrator → `executeTool`
+`ctx.projectContext`. Background (only after Step 1's exact
+verification, never on replay/refusal):
+`{ownerId (task record), taskId, stepId, scopeKey (idempotency key),
+mode:"background"}`. Foreground: `{ownerId, mode:"foreground"}` only
+from a verified signed session's bound `gid`; unbound/forged/expired/
+absent session means `null`. Request-body and model/tool arguments
+cannot create or override it (body allowlist; tool schemas stay
+`additionalProperties:false`), and it is kept out of task state,
+events, logs, KV markers and client/model payloads. This step is
+threading only: no project persistence, manifest, association load or
+invocation ids yet, and in-memory `projectStore` behavior is
+unchanged. Covered by `tests/idempotency.test.mjs` and
+`tests/project-context.test.mjs` (mock/unit evidence, not production
+deployment).

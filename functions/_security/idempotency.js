@@ -18,12 +18,20 @@
 // Foreground requests never touch this module: they have no
 // cross-request deduplication today and none is claimed (a foreground
 // idem:fg: scope is a later Phase A step).
+//
+// Phase A Step 2: after exact claimed-step verification (and only
+// then — never for a replay or an unverified refusal), a trusted
+// ProjectContext { ownerId (task record), taskId, stepId, scopeKey
+// (the idempotency key), mode: "background" } is constructed here
+// and passed to execute(). See project-context.js. The scopeKey is
+// not written to the KV marker or returned to any caller.
 
 import {
   envString, errorResponse, jsonResponse, originCheck, SECURITY_HEADERS,
 } from "./flags.js";
 import { isBackgroundWorker } from "./gate.js";
 import { isValidGuestId } from "../_db.js";
+import { backgroundProjectContext } from "./project-context.js";
 
 const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const IDEM_KEY_RE = /^[A-Za-z0-9:_-]{8,200}$/;
@@ -129,7 +137,8 @@ function basicRequestError(request, env) {
 
 // Runs one background step under scoped idempotency. `execute` is the
 // inner chat handler; it is called only after auth, ownership, step
-// binding, replay check, and exact claimed-step verification pass.
+// binding, replay check, and exact claimed-step verification pass,
+// with the trusted background ProjectContext as its sole argument.
 export async function handleBackgroundStep({ request, env, body, execute, now = Date.now() }) {
   // 1. Authenticate the worker first, fail closed.
   if (!envString(env, "FATEEN_BACKGROUND_TOKEN")) {
@@ -259,6 +268,7 @@ export async function handleBackgroundStep({ request, env, body, execute, now = 
   const expiresAt = parseLeaseMs(lease.expiresAt ?? task.leaseExpiresAt);
   const claimedAt = parseLeaseMs(lease.claimedAt);
   const verified =
+    boundIndex === currentStep &&
     task.status === "running" &&
     Number.isInteger(currentStep) && currentStep >= 0 && currentStep < steps.length &&
     step?.status === "running" &&
@@ -268,6 +278,17 @@ export async function handleBackgroundStep({ request, env, body, execute, now = 
     expiresAt !== null && expiresAt > now &&
     (claimedAt === null || claimedAt <= now + 60000);
   if (!verified) return unverified();
+
+  // Step 2: trusted context, constructed only now that verification
+  // is exact. ownerId is the record-derived owner, stepId the
+  // verified current step, scopeKey this step's idempotency key.
+  // Body fields (guestId hint, or any owner/task/context fields a
+  // caller adds) play no part. A context that cannot be formed
+  // exactly is unverified: no marker, no execution.
+  const projectContext = backgroundProjectContext({
+    ownerId, taskId, stepId, scopeKey: idempotencyKey,
+  });
+  if (!projectContext) return unverified();
 
   // 10. Running marker, execute, classify. Retryable outcomes release
   // the marker to a short-lived `retryable` state (overwrite, not
@@ -285,7 +306,7 @@ export async function handleBackgroundStep({ request, env, body, execute, now = 
 
   let response;
   try {
-    response = await execute();
+    response = await execute(projectContext);
     if (!response || typeof response.clone !== "function" ||
         typeof response.status !== "number") {
       throw new Error("execute() did not return a Response");
