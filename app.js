@@ -39,12 +39,17 @@
   var MAX_ARTIFACT_PERSIST_CHARS = 200000; /* bigger artifacts download in-session, not stored */
   var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
   var I18N = window.ALWAKIL_I18N || { ar: {}, en: {} };
+  /* Pure core-UI logic (core-ui.js): smart suggestions, global
+     search matching, task display state/actions, artifact preview
+     classification. Loaded before app.js; guarded so a missing
+     script degrades to the previous generic suggestions. */
+  var CORE = window.FATEEN_CORE_UI || null;
 
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
    "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
-   "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
+   "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox","planLimit",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
@@ -341,6 +346,7 @@
       if (!el.hidden) el.textContent = t("ftueAuthStatus");
     });
     renderSuggestions();
+    renderSearchResults();
     renderTools();
     renderCompanion(); renderMemories(); renderMemorySyncNote();
     renderTaskHistory(); renderServerTasks(true);
@@ -716,7 +722,7 @@
       });
       prefs.memories.sort(function (a, b) { return b.createdAt - a.createdAt; });
       prefs.memories = prefs.memories.slice(0, 50);
-      savePrefs(); renderMemories();
+      savePrefs(); renderMemories(); renderSuggestions();
       /* Push anything the server has never seen (pre-sync local data,
          offline adds). Sequential: at most 50, usually zero. */
       var unsynced = prefs.memories.filter(function (m) { return !m.serverId; });
@@ -1127,26 +1133,103 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
   }
+  /* Inline artifact preview: markdown goes through the escaped
+     markdown renderer; HTML/code/text render as escaped source in a
+     <pre> (textContent). Artifact HTML is never executed or iframed.
+     Expanded state survives card re-renders (polling) by artifact key. */
+  var expandedArtifacts = {};
+  var MAX_ARTIFACT_PREVIEW_CHARS = 20000;
+  function artifactKey(artifact) {
+    return (artifact.id || artifact.name) + "|" + (artifact.size || artifact.content.length);
+  }
+  function buildArtifactPreview(artifact, preview) {
+    var box = document.createElement("div"); box.className = "artifact-preview";
+    var content = artifact.content || "";
+    var truncated = content.length > MAX_ARTIFACT_PREVIEW_CHARS;
+    var shown = truncated ? content.slice(0, MAX_ARTIFACT_PREVIEW_CHARS) : content;
+    if (preview.kind === "html") {
+      var note = document.createElement("p"); note.className = "artifact-preview-note";
+      note.textContent = t("artifactPreviewSource"); box.appendChild(note);
+    }
+    if (preview.mode === "markdown") {
+      var md = document.createElement("div"); md.className = "md artifact-preview-md";
+      md.dir = "auto"; md.innerHTML = renderMarkdown(shown);
+      box.appendChild(md);
+    } else {
+      var pre = document.createElement("pre"); pre.className = "artifact-preview-code";
+      pre.dir = preview.mode === "text" ? "auto" : "ltr";
+      var code = document.createElement("code"); code.textContent = shown;
+      pre.appendChild(code); box.appendChild(pre);
+    }
+    if (truncated) {
+      var cut = document.createElement("p"); cut.className = "artifact-preview-note";
+      cut.textContent = t("artifactPreviewTruncated"); box.appendChild(cut);
+    }
+    return box;
+  }
   function artifactButton(artifact) {
+    var preview = CORE ? CORE.artifactPreview(artifact)
+      : { kind: "other", mode: null, previewable: false };
+    var downloadable = artifactUrlLive(artifact) ||
+      (!artifact.contentOmitted && !!artifact.content);
+    var item = document.createElement("div"); item.className = "artifact-item";
+    var row = document.createElement("div"); row.className = "artifact-row";
     var b = document.createElement("button");
     b.type = "button"; b.className = "task-artifact-btn";
     var icon = document.createElement("span"); icon.className = "task-artifact-icon";
     icon.setAttribute("aria-hidden", "true");
-    icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>';
+    icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4"/></svg>';
     var meta = document.createElement("span"); meta.className = "task-artifact-meta";
     var name = document.createElement("strong"); name.textContent = artifact.name; name.dir = "auto";
     var sub = document.createElement("small");
-    sub.textContent = artifact.contentOmitted && !artifactUrlLive(artifact) ? t("artifactTooLargeStored")
-      : t("downloadArtifact") + (formatBytes(artifact.content.length)
-          ? " · " + formatBytes(artifact.content.length) : "");
+    var size = formatBytes(artifact.size || artifact.content.length);
+    sub.textContent = artifact.contentOmitted && !artifactUrlLive(artifact)
+      ? t("artifactTooLargeStored")
+      : preview.previewable
+        ? t("artifactPreview") + (size ? " · " + size : "")
+        : t("downloadArtifact") + (size ? " · " + size : "") +
+          (downloadable ? " · " + t("artifactPreviewUnavailable") : "");
     meta.append(name, sub);
     b.append(icon, meta);
-    if (artifact.contentOmitted && !artifactUrlLive(artifact)) { b.disabled = true; b.title = t("artifactTooLargeStored"); }
-    else {
+    row.appendChild(b);
+    item.appendChild(row);
+    if (!downloadable && !preview.previewable) {
+      b.disabled = true; b.title = t("artifactTooLargeStored");
+      return item;
+    }
+    if (preview.previewable) {
+      var key = artifactKey(artifact);
+      var panel = null;
+      var setExpanded = function (open) {
+        if (open && !panel) {
+          panel = buildArtifactPreview(artifact, preview);
+          item.appendChild(panel);
+        }
+        if (panel) panel.hidden = !open;
+        b.setAttribute("aria-expanded", open ? "true" : "false");
+        b.setAttribute("aria-label",
+          t(open ? "artifactHidePreview" : "artifactPreview") + ": " + artifact.name);
+        if (open) expandedArtifacts[key] = true;
+        else delete expandedArtifacts[key];
+      };
+      setExpanded(!!expandedArtifacts[key]);
+      b.addEventListener("click", function () {
+        setExpanded(b.getAttribute("aria-expanded") !== "true");
+      });
+      if (downloadable) {
+        var dl = document.createElement("button");
+        dl.type = "button"; dl.className = "artifact-download-btn";
+        dl.setAttribute("aria-label", t("downloadArtifact") + ": " + artifact.name);
+        dl.title = t("downloadArtifact");
+        dl.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>';
+        dl.addEventListener("click", function () { downloadArtifact(artifact); });
+        row.appendChild(dl);
+      }
+    } else {
       b.setAttribute("aria-label", t("downloadArtifact") + ": " + artifact.name);
       b.addEventListener("click", function () { downloadArtifact(artifact); });
     }
-    return b;
+    return item;
   }
   function buildArtifactList(artifacts) {
     var wrap = document.createElement("div"); wrap.className = "artifact-list";
@@ -1175,26 +1258,32 @@
     return span; /* running = CSS spinner, pending/planning = CSS dot */
   }
   function buildTaskCard(task, artifacts, opts) {
+    /* One clear display state (running / approval / partial / failed /
+       completed / …) from core-ui.js; falls back to the raw status. */
+    var display = CORE ? CORE.taskDisplayState(task, artifacts)
+      : { state: task.status, labelKey: taskStatusKey(task.status),
+          pct: typeof task.progressPct === "number" ? task.progressPct : null,
+          doneSteps: task.steps.filter(function (st) { return st.status === "completed"; }).length,
+          totalSteps: task.steps.length };
     var card = document.createElement("section");
-    card.className = "task-card is-" + task.status;
+    card.className = "task-card is-" + task.status + " is-state-" + display.state;
     card.dataset.taskId = task.id;
-    card.setAttribute("aria-label", t("taskTitle") + ": " + t(taskStatusKey(task.status)));
+    card.dataset.taskState = display.state;
+    card.setAttribute("aria-label", t("taskTitle") + ": " + t(display.labelKey));
 
     var head = document.createElement("div"); head.className = "task-card-head";
-    var pill = document.createElement("span"); pill.className = "task-status-pill is-" + task.status;
+    var pill = document.createElement("span");
+    pill.className = "task-status-pill is-" + task.status + " is-state-" + display.state;
     var dot = document.createElement("span"); dot.className = "task-status-dot"; dot.setAttribute("aria-hidden", "true");
-    var pillText = document.createElement("span"); pillText.textContent = t(taskStatusKey(task.status));
+    var pillText = document.createElement("span"); pillText.textContent = t(display.labelKey);
     pill.append(dot, pillText); head.appendChild(pill);
-    if (task.steps.length || typeof task.progressPct === "number") {
-      /* Compact progress on the existing card: "2 من 5 · 40%" — no
-         separate progress UI inside the conversation. */
+    if (display.totalSteps || display.pct != null) {
+      /* Compact progress on the card head: "2 من 5 · 40%". */
       var prog = document.createElement("span"); prog.className = "task-progress";
       var parts = [];
-      if (task.steps.length) {
-        var doneCount = task.steps.filter(function (st) { return st.status === "completed"; }).length;
-        parts.push(doneCount + " " + t("taskProgress") + " " + task.steps.length);
-      }
-      if (typeof task.progressPct === "number") parts.push(task.progressPct + "%");
+      if (display.totalSteps)
+        parts.push(display.doneSteps + " " + t("taskProgress") + " " + display.totalSteps);
+      if (display.pct != null) parts.push(display.pct + "%");
       prog.textContent = parts.join(" · ");
       head.appendChild(prog);
     }
@@ -1209,6 +1298,17 @@
       head.appendChild(cancel);
     }
     card.appendChild(head);
+    if (display.pct != null && display.state !== "completed") {
+      var bar = document.createElement("div");
+      bar.className = "usage-bar task-progress-bar";
+      bar.setAttribute("role", "progressbar");
+      bar.setAttribute("aria-label", t("taskProgressLabel"));
+      bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
+      bar.setAttribute("aria-valuenow", String(display.pct));
+      var fill = document.createElement("i"); fill.style.width = display.pct + "%";
+      bar.appendChild(fill);
+      card.appendChild(bar);
+    }
 
     var current = taskCurrentStepLabel(task);
     if (task.title) {
@@ -1456,6 +1556,8 @@
   var serverTasksInFlight = false;
   var serverTaskPollTimer = null;
   var serverTaskActionPending = {};
+  var clarifyOpen = {};   /* taskId -> true; survives polling re-renders */
+  var clarifyDrafts = {}; /* taskId -> unsent clarification text */
   var serverTaskCreating = false;
   var serverTaskRenderSig = "";
   function taskTimestamp(v) {
@@ -1560,13 +1662,19 @@
         : "";
     els.serverTaskNote.classList.toggle("is-local", serverTasksState === "error");
   }
+  /* Exactly the transitions the tasks API accepts (core-ui.js mirrors
+     functions/_db.js): approve/pause/resume/clarify/cancel, each only
+     from the statuses the backend allows — no fake controls. */
   function serverTaskActions(task) {
+    if (CORE) return CORE.taskActionsFor(task);
     var actions = [];
-    if (task.status === "waiting" || (task.needsApproval && !isTerminalTask(task.status)))
-      actions.push("approve");
+    if (task.status === "waiting") { actions.push("approve"); actions.push("pause"); }
+    if (task.status === "pending" || task.status === "running") actions.push("pause");
     if (task.status === "paused" || task.status === "error" || task.status === "cancelled")
       actions.push("resume");
-    if (!isTerminalTask(task.status)) actions.push("cancel");
+    if (task.status !== "completed" && task.status !== "cancelled") {
+      actions.push("clarify"); actions.push("cancel");
+    }
     return actions;
   }
   function buildServerTask(task, opts) {
@@ -1575,22 +1683,8 @@
     wrap.className = "server-task" + (inline ? " is-inline" : "");
     wrap.dataset.backgroundTaskId = task.id;
     wrap.appendChild(buildTaskCard(task, task.artifacts, { streaming: false }));
-    /* Inline, progress is the compact label on the card head and the
-       result is the message body — no duplicate bar/result blocks. */
-    if (!inline && task.progressPct != null && task.status !== "completed") {
-      var prog = document.createElement("div"); prog.className = "server-task-progress";
-      var label = document.createElement("span");
-      label.textContent = t("taskProgressLabel") + " · " + task.progressPct + "%";
-      var bar = document.createElement("div"); bar.className = "usage-bar server-task-bar";
-      bar.setAttribute("role", "progressbar");
-      bar.setAttribute("aria-label", t("taskProgressLabel"));
-      bar.setAttribute("aria-valuemin", "0"); bar.setAttribute("aria-valuemax", "100");
-      bar.setAttribute("aria-valuenow", String(task.progressPct));
-      var fill = document.createElement("i"); fill.style.width = task.progressPct + "%";
-      bar.appendChild(fill);
-      prog.append(label, bar);
-      wrap.appendChild(prog);
-    }
+    /* Progress bar + label live on the card itself (inline and panel);
+       inline, the result is the message body — no duplicate blocks. */
     if (!inline && task.result && task.result !== task.message) {
       var result = document.createElement("div"); result.className = "server-task-result";
       var head = document.createElement("div"); head.className = "task-artifacts-title";
@@ -1608,14 +1702,60 @@
         btn.className = "btn btn-small " + (action === "approve" ? "btn-primary"
           : action === "cancel" ? "btn-ghost btn-danger-text" : "btn-ghost");
         btn.textContent = t(action === "approve" ? "taskApprove"
-          : action === "resume" ? "taskResume" : "taskCancel");
+          : action === "resume" ? "taskResume"
+          : action === "pause" ? "taskPause"
+          : action === "clarify" ? "taskClarify" : "taskCancel");
         btn.disabled = !!serverTaskActionPending[task.id];
         btn.dataset.taskAction = action;
         btn.setAttribute("aria-label", btn.textContent + ": " + (task.title || t("taskUntitled")));
-        btn.addEventListener("click", function () { runServerTaskAction(task, action); });
+        if (action === "clarify") {
+          btn.setAttribute("aria-expanded", clarifyOpen[task.id] ? "true" : "false");
+          btn.addEventListener("click", function () {
+            if (clarifyOpen[task.id]) delete clarifyOpen[task.id];
+            else clarifyOpen[task.id] = true;
+            renderServerTasks(true);
+            refreshBackgroundTaskDom(task.id);
+            var input = document.querySelector("[data-clarify-input=\"" +
+              (window.CSS && CSS.escape ? CSS.escape(task.id) : task.id) + "\"]");
+            if (input && clarifyOpen[task.id] && finePointer()) input.focus();
+          });
+        } else {
+          btn.addEventListener("click", function () { runServerTaskAction(task, action); });
+        }
         row.appendChild(btn);
       });
       wrap.appendChild(row);
+      if (actions.indexOf("clarify") !== -1 && clarifyOpen[task.id]) {
+        var form = document.createElement("form"); form.className = "task-clarify-form";
+        var input = document.createElement("textarea");
+        input.className = "input task-clarify-input"; input.rows = 2;
+        input.maxLength = 1000; /* backend clarification cap */
+        input.dir = "auto";
+        input.placeholder = t("taskClarifyPlaceholder");
+        input.setAttribute("aria-label", t("taskClarify") + ": " +
+          (task.title || t("taskUntitled")));
+        input.dataset.clarifyInput = task.id;
+        input.value = clarifyDrafts[task.id] || "";
+        input.addEventListener("input", function () {
+          clarifyDrafts[task.id] = input.value;
+        });
+        var send = document.createElement("button");
+        send.type = "submit"; send.className = "btn btn-primary btn-small";
+        send.textContent = t("taskClarifySend");
+        send.disabled = !!serverTaskActionPending[task.id];
+        form.append(input, send);
+        form.addEventListener("submit", function (e) {
+          e.preventDefault();
+          var text = input.value.trim().slice(0, 1000);
+          if (!text) return;
+          runServerTaskAction(task, "clarify", text).then(function (ok) {
+            if (ok) { delete clarifyDrafts[task.id]; delete clarifyOpen[task.id]; }
+            renderServerTasks(true);
+            refreshBackgroundTaskDom(task.id);
+          });
+        });
+        wrap.appendChild(form);
+      }
     }
     if (!inline) {
       var when = document.createElement("p"); when.className = "server-task-when";
@@ -1670,11 +1810,22 @@
     var active = document.activeElement;
     var focusAction = active && wrap.contains(active) && active.dataset
       ? active.dataset.taskAction : "";
+    var focusClarify = !!(active && wrap.contains(active) &&
+      active.dataset && active.dataset.clarifyInput);
+    var clarifySel = focusClarify && typeof active.selectionStart === "number"
+      ? active.selectionStart : null;
     wrap.replaceWith(buildMessage(chat, msg, idx));
     if (focusAction) {
       var next = els.messages.querySelector('[data-msg-index="' + idx +
         '"] [data-task-action="' + focusAction + '"]');
       if (next && !next.disabled) next.focus();
+    } else if (focusClarify) {
+      var area = els.messages.querySelector('[data-msg-index="' + idx +
+        '"] [data-clarify-input]');
+      if (area) {
+        area.focus();
+        if (clarifySel != null) { try { area.setSelectionRange(clarifySel, clarifySel); } catch (e) {} }
+      }
     }
     if (stickToBottom && currentView === "chat") {
       els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
@@ -1831,6 +1982,7 @@
       serverTasksInFlight = false;
       renderServerTasks();
       syncBackgroundTasksToConversation();
+      renderSuggestions(); /* loaded tasks may now lead the start screen */
       return true;
     }, function (err) {
       serverTasksState = "error"; /* keep last known list + results */
@@ -2184,28 +2336,314 @@
     }
   });
 
-  var SUGGESTION_ICONS = [
-    "M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1.2 2.1h-4.6c-.2-.9-.5-1.6-1.2-2.1A6 6 0 0 1 12 3z",
-    "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z",
-    "M8 6l-6 6 6 6M16 6l6 6-6 6",
-    "M4 6h16M4 12h10M4 18h13"
-  ];
+  var SUGGESTION_ICONS = {
+    task: "M4 4h16v16H4zM8.5 12.5l2.5 2.5 4.5-5",
+    memory: "M12 3a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 2-1.4 3.4h-6c0-1.4-.5-2.5-1.4-3.4C6.2 14.2 5 12.4 5 10a7 7 0 0 1 7-7zM9 22h6",
+    time: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+    generic: "M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1.2 2.1h-4.6c-.2-.9-.5-1.6-1.2-2.1A6 6 0 0 1 12 3z"
+  };
+  function fillTemplate(text, values) {
+    return String(text || "").replace(/\{(\w+)\}/g, function (_, key) {
+      return values && values[key] != null ? values[key] : "";
+    });
+  }
+  /* Empty/start screen: «ماذا ننجز اليوم؟» with a time-aware greeting
+     (name only when the user actually gave one). */
+  function renderEmptyGreeting() {
+    if (!els.emptyGreeting) return;
+    var bucket = CORE ? CORE.timeBucket(new Date().getHours()) : "morning";
+    var cap = bucket[0].toUpperCase() + bucket.slice(1);
+    var name = (prefs.memoryName || "").trim();
+    els.emptyGreeting.textContent = name
+      ? fillTemplate(t("greeting" + cap + "Name"), { name: name })
+      : t("greeting" + cap);
+  }
+  /* Smart suggestions (core-ui.js): a loaded task needing approval /
+     resume / follow-up and a saved memory come first — quoted from
+     real loaded data only — then time-of-day starters, then generic. */
   function renderSuggestions() {
+    renderEmptyGreeting();
+    if (!els.suggestions) return;
     els.suggestions.textContent = "";
-    ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].forEach(function (key, i) {
+    var items = CORE ? CORE.smartSuggestions({
+      hour: new Date().getHours(),
+      tasks: (typeof serverTasks !== "undefined" ? serverTasks : [])
+        .concat(typeof taskHistory !== "undefined" ? taskHistory : []),
+      memories: prefs.memories || [],
+      limit: 4
+    }) : ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].map(
+      function (key) { return { id: key, kind: "generic", labelKey: key, promptKey: key }; });
+    items.forEach(function (item) {
+      var label = item.labelKey
+        ? fillTemplate(t(item.labelKey), { memory: item.labelText || "" })
+        : (item.labelText || "");
+      var prompt = item.promptKey
+        ? fillTemplate(t(item.promptKey), { memory: item.promptText || "" })
+        : "";
       var b = document.createElement("button");
-      b.type = "button"; b.className = "suggestion";
+      b.type = "button"; b.className = "suggestion is-" + item.kind;
       var icon = document.createElement("span"); icon.className = "suggestion-icon";
       icon.setAttribute("aria-hidden", "true");
-      icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="' + SUGGESTION_ICONS[i] + '"/></svg>';
-      var label = document.createElement("span"); label.className = "suggestion-label";
-      label.textContent = t(key);
+      icon.innerHTML = '<svg viewBox="0 0 24 24"><path d="' +
+        (SUGGESTION_ICONS[item.kind] || SUGGESTION_ICONS.generic) + '"/></svg>';
+      var text = document.createElement("span"); text.className = "suggestion-label";
+      var main = document.createElement("span"); main.textContent = label; main.dir = "auto";
+      text.appendChild(main);
+      if (item.subKey) {
+        var sub = document.createElement("small"); sub.className = "suggestion-sub";
+        sub.textContent = t(item.subKey);
+        text.appendChild(sub);
+      }
       var arrow = document.createElement("span"); arrow.className = "suggestion-arrow";
       arrow.setAttribute("aria-hidden", "true");
       arrow.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-      b.append(icon, label, arrow);
-      b.addEventListener("click", function () { sendMessage(t(key), []); });
+      b.append(icon, text, arrow);
+      b.addEventListener("click", function () {
+        if (item.kind === "task") {
+          /* Open the real task (history detail when it is a local
+             entry; the panel lists server tasks with their actions). */
+          if (item.taskId && typeof taskHistory !== "undefined" &&
+              taskHistory.some(function (e) { return e.id === item.taskId; })) {
+            selectedTaskId = item.taskId;
+            renderTaskHistory();
+          }
+          openPanel("tasksPanel");
+        } else if (prompt) sendMessage(prompt, []);
+      });
       els.suggestions.appendChild(b);
+    });
+  }
+
+  /* ---------------- global search ----------------
+     Searches ONLY data already loaded on this device: the one main
+     conversation, its artifacts, local task history, loaded server
+     tasks, and memories (local + server-loaded, merged in prefs).
+     Matching/highlight ranges come from core-ui.js; all result text
+     is built with text nodes + <mark>, never innerHTML. */
+  function buildSearchEntries() {
+    var entries = [];
+    var chat = activeChat();
+    var artifactSeen = {};
+    function addArtifact(artifact, ref) {
+      if (!artifact || !artifact.name) return;
+      var key = (artifact.id || artifact.name) + "|" +
+        (ref.msgIndex != null ? "m" + ref.msgIndex : ref.taskId || "");
+      if (artifactSeen[key]) return;
+      artifactSeen[key] = true;
+      entries.push(Object.assign({
+        kind: "artifact", id: "artifact-" + key, title: artifact.name,
+        body: (artifact.name + "\n" + (artifact.content || "")).slice(0, 20000),
+        sub: t("artifactsTitle"), _artifact: artifact
+      }, ref));
+    }
+    if (chat) {
+      for (var i = chat.messages.length - 1; i >= 0; i--) {
+        var msg = chat.messages[i];
+        var taskText = msg.task
+          ? [msg.task.title, msg.task.message, msg.task.result].filter(Boolean).join("\n")
+          : "";
+        entries.push({ kind: "message", id: "msg-" + i, msgIndex: i,
+          title: t(msg.role === "user" ? "you" : "assistant"),
+          body: [msg.content, taskText].filter(Boolean).join("\n").slice(0, 20000),
+          sub: t("mainChat") });
+        (msg.artifacts || []).forEach(function (a) { addArtifact(a, { msgIndex: i }); });
+        if (msg.task && msg.task.artifacts)
+          msg.task.artifacts.forEach(function (a) { addArtifact(a, { msgIndex: i }); });
+      }
+    }
+    var taskSeen = {};
+    (typeof serverTasks !== "undefined" ? serverTasks : []).forEach(function (task) {
+      taskSeen[task.id] = true;
+      entries.push({ kind: "task", id: "task-" + task.id, taskId: task.id,
+        source: "server", title: taskEntryTitle(task),
+        body: [task.prompt, task.message, task.result,
+          (task.steps || []).map(function (st) { return st.label; }).join("\n")]
+          .filter(Boolean).join("\n").slice(0, 20000),
+        sub: t("searchTaskServer") + " · " +
+          t(CORE ? CORE.taskDisplayState(task).labelKey : taskStatusKey(task.status)) });
+      (task.artifacts || []).forEach(function (a) {
+        addArtifact(a, { taskId: task.id, source: "server" });
+      });
+    });
+    (typeof taskHistory !== "undefined" ? taskHistory : []).forEach(function (entry) {
+      (entry.artifacts || []).forEach(function (a) {
+        addArtifact(a, { taskId: entry.id, source: "local" });
+      });
+      if (taskSeen[entry.id]) return;
+      entries.push({ kind: "task", id: "task-" + entry.id, taskId: entry.id,
+        source: "local", title: taskEntryTitle(entry),
+        body: [entry.prompt, entry.message,
+          (entry.steps || []).map(function (st) { return st.label; }).join("\n")]
+          .filter(Boolean).join("\n").slice(0, 20000),
+        sub: t("searchTaskLocal") + " · " +
+          t(CORE ? CORE.taskDisplayState(entry).labelKey : taskStatusKey(entry.status)) });
+    });
+    (prefs.memories || []).forEach(function (mem) {
+      entries.push({ kind: "memory", id: "memory-" + mem.id, memoryId: mem.id,
+        title: mem.text, body: mem.text,
+        sub: t(mem.serverId ? "searchMemoryServer" : "searchMemoryLocal") });
+    });
+    return entries;
+  }
+  function highlightedFragment(text, query) {
+    var frag = document.createDocumentFragment();
+    var src = String(text || "");
+    var ranges = CORE ? CORE.matchRanges(src, query) : [];
+    var at = 0;
+    ranges.forEach(function (range) {
+      if (range[0] > at) frag.appendChild(document.createTextNode(src.slice(at, range[0])));
+      var mark = document.createElement("mark");
+      mark.textContent = src.slice(range[0], range[1]);
+      frag.appendChild(mark);
+      at = range[1];
+    });
+    if (at < src.length) frag.appendChild(document.createTextNode(src.slice(at)));
+    return frag;
+  }
+  function prefersReducedMotion() {
+    return !!(window.matchMedia &&
+      matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+  function navigateToMessage(idx) {
+    closePanels(true);
+    setView("chat");
+    stickToBottom = false;
+    var wrap = els.messages.querySelector('[data-msg-index="' + idx + '"]');
+    if (!wrap) { renderMessages(); wrap = els.messages.querySelector('[data-msg-index="' + idx + '"]'); }
+    if (!wrap) return;
+    wrap.scrollIntoView({ block: "center",
+      behavior: prefersReducedMotion() ? "auto" : "smooth" });
+    wrap.classList.remove("is-search-hit");
+    void wrap.offsetWidth; /* restart the highlight animation */
+    wrap.classList.add("is-search-hit");
+    setTimeout(function () { wrap.classList.remove("is-search-hit"); }, 2600);
+    if (els.liveStatus) els.liveStatus.textContent = t("searchTitle");
+  }
+  function openSearchResult(result) {
+    if (result.kind === "message") { navigateToMessage(result.msgIndex); return; }
+    if (result.kind === "artifact") {
+      if (result.msgIndex != null) {
+        if (result._artifact) expandedArtifacts[artifactKey(result._artifact)] = true;
+        renderMessages();
+        navigateToMessage(result.msgIndex);
+      } else {
+        if (result.source === "local" && result.taskId) {
+          selectedTaskId = result.taskId; renderTaskHistory();
+        }
+        openPanel("tasksPanel");
+      }
+      return;
+    }
+    if (result.kind === "task") {
+      var chat = activeChat();
+      var idx = -1;
+      if (chat) chat.messages.forEach(function (m, i) {
+        if (m.backgroundTaskId === result.taskId) idx = i;
+      });
+      if (idx !== -1) { navigateToMessage(idx); return; }
+      if (result.source === "local") {
+        selectedTaskId = result.taskId; renderTaskHistory();
+      }
+      openPanel("tasksPanel");
+      return;
+    }
+    if (result.kind === "memory") {
+      openPanel("settingsPanel");
+      var rows = els.memoryList ? els.memoryList.querySelectorAll(".memory-item") : [];
+      (prefs.memories || []).forEach(function (mem, i) {
+        if (mem.id !== result.memoryId || !rows[i]) return;
+        rows[i].scrollIntoView({ block: "center",
+          behavior: prefersReducedMotion() ? "auto" : "smooth" });
+        rows[i].classList.add("is-search-hit");
+        setTimeout(function () { rows[i].classList.remove("is-search-hit"); }, 2600);
+      });
+    }
+  }
+  var searchTimer = null;
+  function renderSearchResults() {
+    if (!els.searchResults) return;
+    var query = els.searchInput ? els.searchInput.value.trim() : "";
+    els.searchResults.textContent = "";
+    if (query.length < 2) {
+      if (els.searchStatus) els.searchStatus.textContent = "";
+      return;
+    }
+    var results = CORE ? CORE.searchEntries(buildSearchEntries(), query, 60) : [];
+    if (els.searchStatus)
+      els.searchStatus.textContent = results.length
+        ? String(results.length) : t("searchNoResults");
+    if (!results.length) {
+      var empty = document.createElement("p"); empty.className = "search-empty";
+      empty.textContent = t("searchNoResults");
+      els.searchResults.appendChild(empty);
+      return;
+    }
+    var kindOrder = ["message", "artifact", "task", "memory"];
+    var kindKey = { message: "searchKindMessage", artifact: "searchKindArtifact",
+      task: "searchKindTask", memory: "searchKindMemory" };
+    kindOrder.forEach(function (kind) {
+      var group = results.filter(function (r) { return r.kind === kind; });
+      if (!group.length) return;
+      var head = document.createElement("h3"); head.className = "search-group-title";
+      head.textContent = t(kindKey[kind]) + " · " + group.length;
+      els.searchResults.appendChild(head);
+      group.forEach(function (result) {
+        var row = document.createElement("div"); row.className = "search-result-row";
+        var btn = document.createElement("button");
+        btn.type = "button"; btn.className = "search-result search-result-main";
+        var title = document.createElement("strong"); title.dir = "auto";
+        title.appendChild(highlightedFragment(
+          CORE ? CORE.truncate(result.title, 90) : result.title, query));
+        var snippet = document.createElement("span");
+        snippet.className = "search-snippet"; snippet.dir = "auto";
+        snippet.appendChild(highlightedFragment(result.snippet || "", query));
+        var sub = document.createElement("small"); sub.textContent = result.sub || "";
+        btn.append(title, snippet, sub);
+        btn.addEventListener("click", function () { openSearchResult(result); });
+        row.appendChild(btn);
+        if (result.kind === "artifact" && result._artifact &&
+            (artifactUrlLive(result._artifact) ||
+             (!result._artifact.contentOmitted && result._artifact.content))) {
+          var dl = document.createElement("button");
+          dl.type = "button"; dl.className = "artifact-download-btn";
+          dl.setAttribute("aria-label",
+            t("downloadArtifact") + ": " + result._artifact.name);
+          dl.title = t("downloadArtifact");
+          dl.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>';
+          dl.addEventListener("click", function () {
+            downloadArtifact(result._artifact);
+          });
+          row.appendChild(dl);
+        }
+        els.searchResults.appendChild(row);
+      });
+    });
+  }
+  if (els.searchInput) {
+    els.searchInput.addEventListener("input", function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(renderSearchResults, 120);
+    });
+    els.searchInput.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowDown") return;
+      var first = els.searchResults &&
+        els.searchResults.querySelector(".search-result-main");
+      if (first) { e.preventDefault(); first.focus(); }
+    });
+  }
+  if (els.searchResults) {
+    els.searchResults.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      var items = Array.prototype.slice.call(
+        els.searchResults.querySelectorAll(".search-result-main"));
+      var idx = items.indexOf(document.activeElement);
+      if (idx === -1) return;
+      e.preventDefault();
+      var next = e.key === "ArrowDown"
+        ? Math.min(items.length - 1, idx + 1) : Math.max(0, idx - 1);
+      if (next === idx && e.key === "ArrowUp" && els.searchInput)
+        els.searchInput.focus();
+      else items[next].focus();
     });
   }
 
@@ -3408,8 +3846,10 @@
       if (!wasOpen) { history.pushState({ alwakilPanel: id }, ""); panelHistoryPushed = true; }
       else if (panelHistoryPushed) history.replaceState({ alwakilPanel: id }, "");
     } catch (e) { /* history unavailable (e.g. sandboxed iframe): panel still works */ }
-    var focusable = backdrop.querySelector("[data-close-panel]") || backdrop.querySelector("button,select,input");
+    var focusable = id === "searchPanel" && els.searchInput ? els.searchInput
+      : backdrop.querySelector("[data-close-panel]") || backdrop.querySelector("button,select,input");
     if (focusable) focusable.focus();
+    if (id === "searchPanel") renderSearchResults();
     closeSidebar();
   }
   function closePanels(keepFocus, viaPopstate) {
@@ -3467,9 +3907,9 @@
   document.addEventListener("keydown", function (e) {
     if (document.body.classList.contains("ftue-open")) return;
     if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
-    /* Ctrl/⌘+K: jump to the one main chat composer. */
+    /* Ctrl/⌘+K: global search over chat, tasks, files and memories. */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
-      e.preventDefault(); setView("chat"); els.composerInput.focus();
+      e.preventDefault(); openPanel("searchPanel");
     }
   });
 

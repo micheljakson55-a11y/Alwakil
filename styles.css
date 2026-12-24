@@ -917,3 +917,69 @@ body.ftue-open .skip-link{display:none}
 .server-task-when{color:var(--faint);font-size:12.5px;margin:9px 2px 0}
 @media (forced-colors:active){.server-task-result{border:1px solid ButtonText}
   .server-task-bar>i{background:Highlight}}
+
+/* ---------- Core UI: smart start, task states, artifact preview, search ---------- */
+.empty-greeting{color:var(--faint);font-size:14px;font-weight:600;margin:0 0 8px;letter-spacing:.01em}
+.suggestion-label{display:flex;flex-direction:column;gap:2px}
+.suggestion-sub{color:var(--muted);font-size:12.5px;font-weight:400}
+.suggestion.is-task{border-color:var(--earth-border)}
+.task-card.is-state-approval{border-color:var(--earth-border)}
+.task-card.is-state-partial{border-color:color-mix(in srgb,var(--earth) 55%,transparent)}
+.task-status-pill.is-state-approval .task-status-dot,
+.task-status-pill.is-state-partial .task-status-dot{background:var(--earth);animation:thinking-pulse 1.4s ease-in-out infinite}
+.task-progress-bar{margin-top:12px}
+.task-clarify-form{display:flex;flex-direction:column;gap:8px;margin-top:10px;animation:rise .3s var(--ease) both}
+.task-clarify-input{resize:vertical;min-height:64px;line-height:1.6}
+.task-clarify-form .btn{align-self:flex-start}
+.artifact-item{display:flex;flex-direction:column;gap:8px}
+.artifact-row{display:flex;gap:8px;align-items:stretch}
+.artifact-row .task-artifact-btn{flex:1;min-width:0}
+.artifact-download-btn{flex:none;width:52px;border-radius:16px;border:1px solid var(--border);
+  background:var(--surface-2);color:var(--text);display:grid;place-items:center;cursor:pointer;
+  transition:border-color .18s ease,background .18s ease,transform .12s ease}
+.artifact-download-btn svg{width:19px;height:19px}
+.artifact-download-btn:hover{border-color:var(--border-strong);background:var(--surface-3)}
+.artifact-download-btn:active{transform:scale(.97)}
+.artifact-preview{border:1px solid var(--border);border-radius:16px;background:var(--bg-soft);
+  padding:14px 16px;max-height:420px;overflow:auto;animation:rise .3s var(--ease) both}
+.artifact-preview-note{color:var(--muted);font-size:12.5px;margin:0 0 10px}
+.artifact-preview-note:last-child{margin:10px 0 0}
+.artifact-preview-code{margin:0;font-family:var(--mono);font-size:13px;line-height:1.65;
+  white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+.artifact-preview-md{font-size:15px;line-height:1.75;overflow-wrap:anywhere}
+.search-btn{flex:none}
+.search-panel{max-width:680px}
+.search-box{display:flex;align-items:center;gap:10px;border:1px solid var(--border);
+  background:var(--surface);border-radius:16px;padding:0 14px;min-height:54px}
+.search-box:focus-within{border-color:var(--border-strong);box-shadow:0 0 0 2px var(--accent-ring)}
+.search-box svg{width:20px;height:20px;flex:none;color:var(--muted)}
+.search-input{flex:1;min-width:0;border:0;background:none;color:var(--text);
+  font:inherit;font-size:16px;min-height:52px;outline:none}
+.search-input::placeholder{color:var(--muted)}
+.search-hint{margin-top:10px}
+.search-results{display:flex;flex-direction:column;gap:4px;margin-top:6px}
+.search-group-title{font-size:12px;font-weight:600;color:var(--faint);
+  margin:16px 4px 6px;text-transform:uppercase}
+.search-empty{color:var(--muted);font-size:14.5px;margin:18px 4px;line-height:1.7}
+.search-result-row{display:flex;gap:8px;align-items:stretch;animation:rise .3s var(--ease) both}
+.search-result{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;
+  text-align:start;border:1px solid transparent;border-radius:16px;background:none;
+  color:var(--text);font:inherit;padding:12px 14px;cursor:pointer;
+  transition:background .18s ease,border-color .18s ease}
+.search-result:hover,.search-result:focus-visible{background:var(--surface-2);border-color:var(--border)}
+.search-result strong{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+.search-snippet{color:var(--muted);font-size:13.5px;line-height:1.65;overflow-wrap:anywhere}
+.search-result small{color:var(--faint);font-size:12px}
+.search-result mark,.search-snippet mark{background:var(--earth-soft);color:var(--text);
+  border-radius:4px;padding:0 2px}
+@keyframes search-hit{0%{box-shadow:0 0 0 2px var(--earth-border)}100%{box-shadow:0 0 0 2px transparent}}
+.msg.is-search-hit{border-radius:20px;animation:search-hit 2.4s var(--ease) both}
+.memory-item.is-search-hit{border-radius:14px;animation:search-hit 2.4s var(--ease) both}
+@media (forced-colors:active){.artifact-preview,.search-box,.artifact-download-btn{border:1px solid ButtonText}
+  .search-result mark{background:Highlight;color:HighlightText}}
+/* Subtle motion only, and none of it for reduced-motion users:
+   every animation/transition in the app collapses to instant. */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
