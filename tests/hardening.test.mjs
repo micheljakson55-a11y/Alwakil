@@ -536,7 +536,7 @@ test("v4 gates: STRICT_ORIGIN and REQUIRE_SESSION apply to tasks and memories", 
     res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`) });
     assert.equal(res.status, 401);
     assert.equal((await res.json()).error.code, "session_required");
-    const cookie = await sessionCookie(secret);
+    const cookie = await sessionCookie(secret, newSessionPayload(Date.now(), { gid: V4_GUEST }));
     res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { cookie }) });
     assert.equal(res.status, 200);
     res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
@@ -654,5 +654,44 @@ test("v5 quota: an auto-created background task cannot bypass the daily quota", 
     res = await send();
     assert.equal(res.status, 429);
     assert.equal((await res.json()).error.code, "daily_limit_reached");
+  });
+});
+
+test("v5.1.1 bound session: mismatch 403, unbound 401 on storage, renewal keeps sid", async () => {
+  const secret = "s".repeat(40);
+  const env = { FATEEN_KV: storeKv(), REQUIRE_SESSION: "1", SESSION_SECRET: secret };
+  await withLogs(async () => {
+    const other = await sessionCookie(secret, newSessionPayload(Date.now(), { gid: "guest-other-0002" }));
+    let res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { cookie: other }) });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error.code, "guest_mismatch");
+    const unbound = await sessionCookie(secret);
+    res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { cookie: unbound }) });
+    assert.equal(res.status, 401);
+    // Issue bound session, then renew: same sid, still bound.
+    const issued = await sessionEndpoint({ request: sessionReq({ guestId: V4_GUEST }), env: { SESSION_SECRET: secret } });
+    assert.equal(issued.status, 200);
+    const c1 = issued.headers.get("set-cookie").split(";")[0];
+    const renewed = await sessionEndpoint({ request: sessionReq({ guestId: V4_GUEST }, { cookie: c1 }), env: { SESSION_SECRET: secret } });
+    const c2 = renewed.headers.get("set-cookie").split(";")[0];
+    const decode = (c) => JSON.parse(Buffer.from(c.split("=")[1].split(".")[0], "base64url").toString());
+    assert.equal(decode(c1).gid, V4_GUEST);
+    assert.equal(decode(c2).sid, decode(c1).sid);
+    res = await memoriesEndpoint({ env, request: v4Req(`/api/memories?guestId=${V4_GUEST}`, { cookie: c2 }) });
+    assert.equal(res.status, 200);
+    // Invalid guestId at issuance is rejected.
+    const bad = await sessionEndpoint({ request: sessionReq({ guestId: "x" }), env: { SESSION_SECRET: secret } });
+    assert.equal(bad.status, 400);
+  });
+});
+
+test("v5.1.1 rotation: previous secret accepted, new secret issues", async () => {
+  const env = { GEMINI_API_KEY: "k", REQUIRE_SESSION: "1",
+    SESSION_SECRET: "new-secret", SESSION_SECRET_PREVIOUS: "old-secret" };
+  await withFetch(okGemini, async () => {
+    const old = await chat({ request: chatReq({ stream: false }, { cookie: await sessionCookie("old-secret") }), env });
+    assert.equal(old.status, 200);
+    const wrong = await chat({ request: chatReq({ stream: false }, { cookie: await sessionCookie("neither") }), env });
+    assert.equal(wrong.status, 401);
   });
 });

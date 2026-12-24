@@ -3,7 +3,9 @@
 // A guest session is an HMAC-SHA256 signed cookie (SESSION_SECRET):
 //   fateen_sid = base64url(JSON {v,sid,iat,exp}) "." base64url(sig)
 // It carries no personal data: sid is a random id used only for the
-// per-session daily quota. POST /api/session issues it, after a
+// per-session daily quota, and gid (when present) binds the cookie to
+// the device guestId whose tasks/memories it may access. POST
+// /api/session issues it, after a
 // successful Turnstile check when TURNSTILE_SECRET_KEY is set.
 // /api/chat requires it only when REQUIRE_SESSION=1.
 
@@ -66,7 +68,9 @@ export async function verifySessionToken(secret, token, now = Date.now()) {
     const ok = await crypto.subtle.verify("HMAC", await hmacKey(secret), sig, body);
     if (!ok) return null;
     const payload = JSON.parse(dec.decode(body));
-    if (!payload || payload.v !== 1 || typeof payload.sid !== "string") return null;
+    if (!payload || payload.v !== 1 || typeof payload.sid !== "string" || !payload.sid) return null;
+    if (payload.gid !== undefined &&
+        (typeof payload.gid !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/.test(payload.gid))) return null;
     if (typeof payload.exp !== "number" || payload.exp * 1000 <= now) return null;
     return payload;
   } catch {
@@ -74,9 +78,11 @@ export async function verifySessionToken(secret, token, now = Date.now()) {
   }
 }
 
-export function newSessionPayload(now = Date.now()) {
+export function newSessionPayload(now = Date.now(), { gid, sid } = {}) {
   const iat = Math.floor(now / 1000);
-  return { v: 1, sid: crypto.randomUUID(), iat, exp: iat + SESSION_TTL_SECONDS };
+  const payload = { v: 1, sid: sid || crypto.randomUUID(), iat, exp: iat + SESSION_TTL_SECONDS };
+  if (gid) payload.gid = gid;
+  return payload;
 }
 
 export function readCookie(request, name) {

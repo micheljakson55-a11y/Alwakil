@@ -1,6 +1,8 @@
 // POST /api/session — issue a signed guest session cookie.
 //
-// Body: { "turnstileToken": "<token from the Turnstile widget>" }
+// Body: { "turnstileToken": "...", "guestId": "guest-<uuid>" }
+// guestId binds the signed cookie to that device's tasks/memories;
+// REQUIRE_SESSION routes reject any other guestId with that cookie.
 // - Needs SESSION_SECRET; without it answers 503 session_not_configured
 //   (and the app keeps working without sessions, as before).
 // - When TURNSTILE_SECRET_KEY is set, the token must pass Cloudflare's
@@ -12,8 +14,10 @@ import {
   clientIp, envString, errorResponse, jsonResponse, originCheck,
 } from "../_security/flags.js";
 import {
-  newSessionPayload, sessionCookieHeader, sessionSecret, signSessionToken, verifyTurnstile,
+  newSessionPayload, sessionCookieHeader, sessionFromRequest, sessionSecret,
+  signSessionToken, verifyTurnstile,
 } from "../_security/session.js";
+import { isValidGuestId } from "../_db.js";
 
 // Small in-memory throttle per isolate (best effort): session minting
 // is cheap but should not be hammered.
@@ -69,7 +73,17 @@ export async function onRequest({ request, env }) {
     }
   }
 
-  const payload = newSessionPayload();
+  const gid = body.guestId ?? null;
+  if (gid !== null && !isValidGuestId(gid)) {
+    return errorResponse(400, "invalid_request", '"guestId" is not a valid guest id.');
+  }
+  // Renewal keeps the same sid (stable daily-quota identity) and gid
+  // when the presented cookie is still valid for the same guest.
+  const existing = await sessionFromRequest(request, env);
+  const payload = newSessionPayload(Date.now(), {
+    gid: gid || existing?.gid,
+    sid: existing && (!gid || !existing.gid || existing.gid === gid) ? existing.sid : undefined,
+  });
   const token = await signSessionToken(secret, payload);
   return jsonResponse(
     { ok: true, expiresAt: new Date(payload.exp * 1000).toISOString() },

@@ -68,6 +68,25 @@ export async function sessionGate(request, env, { worker = false } = {}) {
   };
 }
 
+// When sessions are required, the signed cookie must be bound to the
+// exact guestId being accessed. A legacy unbound cookie is treated as
+// missing (the app re-issues a bound one and retries once); a bound
+// cookie for another guest is a hard 403. Worker calls are exempt:
+// they authenticate with the background token, not a guest cookie.
+export function guestBindingError(env, session, guestId, { worker = false } = {}) {
+  if (worker || !flagOn(env, "REQUIRE_SESSION") || !guestId) return null;
+  if (!session?.gid) {
+    return errorResponse(401, "session_required",
+      "Please refresh the page to start a new session.",
+      { "WWW-Authenticate": 'Cookie realm="fateen"' });
+  }
+  if (guestId && session.gid !== guestId) {
+    return errorResponse(403, "guest_mismatch",
+      "This session does not belong to the requested guest.");
+  }
+  return null;
+}
+
 // Both rules for a storage endpoint. Returns { error, session, worker }.
 export async function storageGate(request, env) {
   const worker = isBackgroundWorker(request, env);

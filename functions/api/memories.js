@@ -34,7 +34,7 @@ import {
   routePrelude,
   updateMemory,
 } from "../_db.js";
-import { storageGate, withApiLog } from "../_security/gate.js";
+import { guestBindingError, storageGate, withApiLog } from "../_security/gate.js";
 
 export const onRequest = withApiLog("memories", handleMemories);
 
@@ -54,6 +54,8 @@ async function handleMemories(context, meta = {}) {
   try {
     if (request.method === "GET") {
       const guestId = requireGuestId(url.searchParams.get("guestId"));
+      const bindErr = guestBindingError(env, gate.session, guestId, { worker: gate.worker });
+      if (bindErr) return bindErr;
       const q = url.searchParams.get("q");
       const limit = url.searchParams.get("limit") || undefined;
       const memories = q
@@ -64,6 +66,8 @@ async function handleMemories(context, meta = {}) {
 
     if (request.method === "DELETE") {
       const guestId = requireGuestId(url.searchParams.get("guestId"));
+      const bindErr = guestBindingError(env, gate.session, guestId, { worker: gate.worker });
+      if (bindErr) return bindErr;
       const id = url.searchParams.get("id");
       if (!id) {
         return errorResponse(400, "invalid_request", '"id" query parameter is required.');
@@ -75,6 +79,8 @@ async function handleMemories(context, meta = {}) {
 
     const body = await readJsonBody(request);
     const guestId = requireGuestId(body.guestId ?? url.searchParams.get("guestId"));
+    const bindErr = guestBindingError(env, gate.session, guestId, { worker: gate.worker });
+    if (bindErr) return bindErr;
 
     if (request.method === "POST") {
       const { memory, deduped, supersededId } = await createMemory(env, guestId, body);

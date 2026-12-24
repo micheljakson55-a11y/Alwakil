@@ -819,3 +819,50 @@ the deterministic gate and the answer is labelled unverified. Artifacts get
 content/format checks (HTML: doctype, UTF-8, RTL-when-Arabic, links, tables,
 viewport/responsive CSS) — static checks only, no visual render in the Worker.
 Background steps persist sources/verification on the task record.
+
+## V5.1.1 final security closure
+
+- Session enforcement: `REQUIRE_SESSION=1` gates `POST /api/chat`,
+  `/api/tasks` and `/api/memories` (all methods). Public by design:
+  `GET /api/config`, `POST /api/session` (issuance, throttled, Turnstile
+  when configured), and `GET /api/files/[id]` (HMAC-signed bearer link,
+  7-day expiry — not guest-bound). The background worker is exempt via
+  `FATEEN_BACKGROUND_TOKEN`, never via a guest cookie.
+- Bound guest identity: `/api/session` accepts the device `guestId` and
+  signs it into the cookie (`gid`); storage routes and guest-scoped chat
+  reject a cookie bound to another guest (`403 guest_mismatch`) and
+  legacy unbound cookies (`401 session_required`, the app re-issues a
+  bound cookie and retries once). Existing devices keep the same
+  localStorage guestId and conversation, so tasks/memories carry over.
+  Renewal preserves `sid`/`gid`; expiry is 7 days; rotation accepts
+  `SESSION_SECRET_PREVIOUS` while issuing under `SESSION_SECRET`.
+  Residual limit, honestly: first claim of a guestId is unauthenticated
+  (that is what lets existing guests recover), so a leaked guestId can
+  still be claimed by whoever presents it first with a fresh session.
+  Binding stops using your own session to read another guest; it does
+  not turn a guestId into an account. Real accounts remain the fix.
+- Turnstile: code is ready and server-verified at session issuance
+  (`TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`), but it is NOT active
+  in production: creating a widget via the API returned 403 (the
+  Workers API token lacks Turnstile Edit) and no widget exists.
+  `/api/config` honestly reports `turnstileSiteKey: null`. Owner path:
+  dashboard Turnstile -> Add widget (Fateen, alwakil.pages.dev,
+  Managed), then set both keys as single secrets and redeploy.
+- KV concurrency, remaining races: KV is eventually consistent with no
+  compare-and-swap. Two isolates can both read a task as claimable
+  before either lease write is visible; whole-record checkpoint writes
+  can overwrite a concurrent cancel/pause/clarify; quota counters are
+  read-modify-write and can overshoot under burst; the idempotency
+  running-marker has the same check-then-put window. Leases, overlap
+  guards, targeted queue messages and idempotency keys make duplicate
+  execution unlikely and detectable, not mathematically impossible.
+  Decision: current volume (single-digit users, free tier) does not
+  justify Durable Objects (paid-plan coordination) or D1 migration yet;
+  revisit when concurrent tasks per minute or paying users make a
+  duplicate step cost more than the migration, or before any
+  send/purchase tool ships.
+- Test count reconciliation: V5.1 reported 205/205; the quality layer
+  then added `tests/quality.test.mjs` (4 tests) = 209/209. No tests
+  were removed or renamed; V5.1.1 adds 2 bound-session/rotation tests
+  = 211/211. All are unit/mock tests; production evidence is reported
+  separately and never inferred from mocks.

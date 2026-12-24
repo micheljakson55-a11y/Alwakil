@@ -127,7 +127,7 @@ import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
 import { checkDailyQuota } from "../_security/quota.js";
 import { createChatLog, logOnComplete } from "../_security/log.js";
-import { isBackgroundWorker, toPublicStoredTask } from "../_security/gate.js";
+import { guestBindingError, isBackgroundWorker, toPublicStoredTask } from "../_security/gate.js";
 import { resolveGeminiModel } from "../_providers/gemini.js";
 import { classifyRequest } from "../_agent/unified.js";
 import { specialistPrompt } from "../_agent/specialists.js";
@@ -1492,6 +1492,15 @@ async function handleChatInner(context, log) {
     return errorResponse(400, "invalid_request", "Request body must be valid JSON.");
   }
 
+  // Bound-session enforcement: with REQUIRE_SESSION the cookie must
+  // carry this guestId; a chat that omits guestId adopts the bound one
+  // (memories/background tasks then key to the signed identity).
+  if (!worker) {
+    const bindErr = guestBindingError(env, session, parsed.guestId);
+    if (bindErr) return bindErr;
+    if (!parsed.guestId && session?.gid) parsed.guestId = session.gid;
+  }
+
   const hasAttachments = parsed.attachments.length > 0;
   // V5 routing. A background step message names its specialist
   // explicitly ("Specialist: research. …"); honour that over keywords.
@@ -1509,7 +1518,7 @@ async function handleChatInner(context, log) {
   // cannot bypass it; the worker's own step calls are exempt.
   const quota = worker
     ? { enforced: false, allowed: true }
-    : await checkDailyQuota(env, { ip: clientIp(request), sid: session?.sid });
+    : await checkDailyQuota(env, { ip: clientIp(request), sid: session?.gid || session?.sid });
   if (quota.enforced) log.set({ quota: true });
   if (!quota.allowed) {
     return errorResponse(

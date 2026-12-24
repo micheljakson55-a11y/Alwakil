@@ -41,7 +41,7 @@ import {
 } from "../_db.js";
 import { clientIp } from "../_security/flags.js";
 import { checkDailyQuota } from "../_security/quota.js";
-import { storageGate, toPublicStoredTask, withApiLog } from "../_security/gate.js";
+import { guestBindingError, storageGate, toPublicStoredTask, withApiLog } from "../_security/gate.js";
 
 // Creating, resuming or approving a task makes the worker spend model
 // calls, so with the RATE_LIMIT KV binding it counts as one request
@@ -76,6 +76,8 @@ async function handleTasks(context, meta = {}) {
   try {
     if (request.method === "GET") {
       const guestId = requireGuestId(url.searchParams.get("guestId"));
+      const bindErr = guestBindingError(env, gate.session, guestId, { worker: gate.worker });
+      if (bindErr) return bindErr;
       const id = url.searchParams.get("id");
       if (id) {
         const task = await getTask(env, guestId, id);
@@ -91,6 +93,8 @@ async function handleTasks(context, meta = {}) {
 
     const body = await readJsonBody(request);
     const guestId = requireGuestId(body.guestId ?? url.searchParams.get("guestId"));
+    const bindErr = guestBindingError(env, gate.session, guestId, { worker: gate.worker });
+    if (bindErr) return bindErr;
     const action = typeof body.action === "string" ? body.action : "";
     meta.action = action ? (TASK_ACTIONS.includes(action) ? action : "other")
       : request.method === "POST" ? "create" : null;

@@ -3014,7 +3014,7 @@
       return fetch("/api/session", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({ turnstileToken: token }),
+        body: JSON.stringify({ turnstileToken: token, guestId: guest.id }),
         credentials: "same-origin",
         signal: signal
       });
