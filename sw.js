@@ -4,7 +4,7 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v22";
+var VERSION = "alwakil-shell-v23";
 var SHELL = [
   "/",
   "/index.html",
@@ -12,12 +12,13 @@ var SHELL = [
   "/theme-init.js",
   "/app.js",
   "/i18n.js",
-  "/manifest.webmanifest",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/icon-maskable-512.png",
-  "/icons/apple-touch-icon.png",
-  "/icons/favicon-32.png",
+  "/manifest.webmanifest?v=23",
+  "/icons/icon-192.png?v=23",
+  "/icons/icon-512.png?v=23",
+  "/icons/icon-maskable-512.png?v=23",
+  "/icons/apple-touch-icon.png?v=23",
+  "/icons/favicon-32.png?v=23",
+  "/icons/favicon-16.png?v=23",
   "/character.png"
 ];
 
@@ -25,9 +26,12 @@ self.addEventListener("install", function (event) {
   event.waitUntil(
     caches.open(VERSION)
       .then(function (cache) {
-        /* addAll is atomic: one failure would kill install. Add individually. */
+        /* addAll is atomic: one failure would kill install. Add individually.
+           cache:"reload" bypasses the HTTP cache, so ?v=23 icons are fetched
+           fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
-          return cache.add(url).catch(function () { /* tolerate single miss */ });
+          return cache.add(new Request(url, { cache: "reload" }))
+            .catch(function () { /* tolerate single miss */ });
         }));
       })
       /* No skipWaiting here: updates wait for the user's tap on the
@@ -37,6 +41,8 @@ self.addEventListener("install", function (event) {
 
 self.addEventListener("activate", function (event) {
   event.waitUntil(
+    /* Purge every old alwakil-* cache (v22 and earlier hold the old green
+       و icon); only the current VERSION cache survives activation. */
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (key) {
         return (key.indexOf("alwakil-") === 0 && key !== VERSION)
@@ -79,8 +85,10 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
+  /* Exact match, NOT ignoreSearch: ?v=23 icon/manifest URLs must miss any
+     old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(function (cached) {
+    caches.match(req).then(function (cached) {
       var network = fetch(req).then(function (res) {
         if (res && res.ok) {
           var copy = res.clone();
