@@ -465,6 +465,23 @@ function fallbackChainForAgentError(chain, err) {
   return chain;
 }
 
+// Tools-off finisher for a run whose Gemini calls fail after tools
+// ran: the orchestrator hands it the history plus a digest of the tool
+// results, and the router's non-Gemini providers write the answer.
+// Uses the plain prompt (no tool claims). Undefined when no such
+// provider is configured (or attachments made the chain Gemini-only).
+function agentFallbackGenerate(chain, plainOpts) {
+  const fallbackChain = chain.filter((entry) => entry.provider.id !== "gemini");
+  if (fallbackChain.length === 0) return undefined;
+  return ({ messages, signal }) =>
+    generateWithFallback(fallbackChain, {
+      ...plainOpts,
+      messages,
+      attachments: [],
+      signal: signal || plainOpts.signal,
+    });
+}
+
 function safeStreamError(err) {
   return err && typeof err.code === "string"
     ? { code: err.code, message: err.message }
@@ -767,6 +784,7 @@ async function agentStreamingResponse({
     attachments: parsed.attachments,
     signal: abort.signal,
     timeoutMs: agentTimeoutMs(env),
+    fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
     onEvent: (event) => {
       const payload = translator.translate(event);
       buffered.push(payload);
@@ -1070,6 +1088,7 @@ export async function onRequest(context) {
         attachments: parsed.attachments,
         signal: request.signal,
         timeoutMs: agentTimeoutMs(env),
+        fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
         onEvent: (event) => events.push(event),
       });
       return jsonResponse({
