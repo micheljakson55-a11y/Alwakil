@@ -188,8 +188,8 @@ test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
   assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
   assert.match(css, /--user-bubble:#1d3448/);
   assert.match(css, /--glow:none/);
-  assert.match(css, /\.msg-body\{[^}]*font-size:20px/);
-  assert.match(css, /html\[lang="ar"\] \.msg-body\{font-size:21\.5px/);
+  assert.match(css, /\.msg-body\{[^}]*font-size:19px/);
+  assert.match(css, /\.msg-body:dir\(rtl\)\{font-size:20\.5px/);
   const app = read("app.js");
   assert.match(app, /function pushDelta/);
   assert.match(app, /prefers-reduced-motion: reduce/);
@@ -226,7 +226,7 @@ test("bottom nav icon-only Ideas|Chat|Goals + pill composer dictation, no green 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v7/);
+  assert.match(read("sw.js"), /alwakil-shell-v8/);
   // icon-only nav: DOM Ideas,Chat,Goals + direction:ltr pins visual
   // Ideas-left, Chat-center, Goals-right in Arabic AND English
   const navStart = html.indexOf('id="bottomNav"');
@@ -274,4 +274,16 @@ test("all id references resolve", () => {
   for (const m of elsBlock.matchAll(/"([A-Za-z0-9]+)"/g)) {
     assert.ok(ids.has(m[1]), `els id missing in html: ${m[1]}`);
   }
+});
+
+test("neutral monochrome, alignment, markdown tables", async () => {
+  const css = read("styles.css"), app = read("app.js"), html = read("index.html");
+  assert.ok(!/35c49e|25a583|09634c|53,196,158|11,122,94/.test(css), "no green accent");
+  assert.match(css, /\.md blockquote\{[^}]*background:var\(--md-soft\)/);
+  assert.match(css, /\.msg-user \.msg-body\{[^}]*margin-left:auto/);
+  assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-right:auto/);
+  assert.match(css, /\.md-table-wrap\{overflow-x:auto/);
+  assert.match(app, /md-table-wrap/);
+  assert.match(html, /id="topNewChatBtn"/);
+  assert.ok(html.indexOf('id="langToggle"') < html.indexOf('class="main"'), "lang toggle in sidebar, not topbar");
 });

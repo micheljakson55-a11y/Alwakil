@@ -18,7 +18,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty",
-   "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
+   "usageMini","chatTitle","topNewChatBtn","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","voiceBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
@@ -252,53 +252,51 @@
     var blocks = [];
     var text = String(src == null ? "" : src)
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "")
-      .replace(
-      /```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g,
-      function (_, lang, code) {
+      .replace(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g, function (_, lang, code) {
         var id = "c" + (++codeSeq);
         codeStore[id] = code.replace(/\n$/, "");
         var label = escapeHtml((lang || "").trim().slice(0, 30)) || "code";
-        blocks.push(
-          '<div class="code-block"><div class="code-head"><span>' + label + "</span>" +
+        blocks.push('<div class="code-block"><div class="code-head"><span>' + label + "</span>" +
           '<button type="button" class="code-copy" data-copy-code="' + id + '" aria-label="' +
           escapeHtml(t("copyCode")) + '">' + ICON_COPY + "<span>" + escapeHtml(t("copy")) + "</span></button></div>" +
-          "<pre><code>" + escapeHtml(codeStore[id]) + "</code></pre></div>"
-        );
+          "<pre><code>" + escapeHtml(codeStore[id]) + "</code></pre></div>");
         return "\n\u0000" + (blocks.length - 1) + "\u0000\n";
       });
-
-    var lines = text.split("\n"), html = [], para = [], list = null;
-    function flushPara() {
-      if (para.length) { html.push("<p>" + para.map(function (l) { return renderInline(escapeHtml(l)); }).join("<br>") + "</p>"); para = []; }
-    }
-    function flushList() {
-      if (list) { html.push("<" + list.type + ">" + list.items.map(function (i) {
-        return "<li>" + renderInline(escapeHtml(i)) + "</li>"; }).join("") + "</" + list.type + ">"); list = null; }
-    }
-    lines.forEach(function (line) {
+    var lines = text.split("\n"), html = [], para = [], list = null, quoteLines = [];
+    function flushPara(){ if(para.length){ html.push("<p>"+para.map(function(l){return renderInline(escapeHtml(l));}).join("<br>")+"</p>"); para=[]; } }
+    function flushList(){ if(list){ html.push("<"+list.type+">"+list.items.map(function(i){return "<li>"+renderInline(escapeHtml(i))+"</li>";}).join("")+"</"+list.type+">"); list=null; } }
+    function flushQuote(){ if(quoteLines.length){ html.push("<blockquote>"+quoteLines.map(function(l){return "<p>"+renderInline(escapeHtml(l))+"</p>";}).join("")+"</blockquote>"); quoteLines=[]; } }
+    function flushAll(){ flushPara(); flushList(); flushQuote(); }
+    function splitRow(line){ return line.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(function(c){return c.trim().replace(/\\\|/g,"|");}); }
+    function isTableSep(line){ return /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.indexOf("-")>-1 && line.indexOf("|")>-1; }
+    for (var i=0;i<lines.length;i++) {
+      var line = lines[i];
       var block = line.match(/^\u0000(\d+)\u0000$/);
-      if (block) { flushPara(); flushList(); html.push(blocks[Number(block[1])]); return; }
+      if (block) { flushAll(); html.push(blocks[Number(block[1])]); continue; }
+      if (/^\s*\|.*\|\s*$/.test(line) && i+1<lines.length && isTableSep(lines[i+1])) {
+        flushAll();
+        var head = splitRow(line); i++;
+        var rows = [];
+        while (i+1<lines.length && /^\s*\|.*\|\s*$/.test(lines[i+1])) { i++; rows.push(splitRow(lines[i])); }
+        html.push('<div class="md-table-wrap"><table><thead><tr>'+head.map(function(c){return "<th>"+renderInline(escapeHtml(c))+"</th>";}).join("")+"</tr></thead><tbody>"+
+          rows.map(function(r){return "<tr>"+head.map(function(_,j){return "<td>"+renderInline(escapeHtml(r[j]||""))+"</td>";}).join("")+"</tr>";}).join("")+"</tbody></table></div>");
+        continue;
+      }
       var heading = line.match(/^(#{1,4})\s+(.*)$/);
-      if (heading) {
-        flushPara(); flushList();
-        var lvl = Math.min(heading[1].length + 2, 6); /* demote: page h1 stays unique */
-        html.push("<h" + lvl + ">" + renderInline(escapeHtml(heading[2])) + "</h" + lvl + ">"); return;
-      }
-      if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)) { flushPara(); flushList(); html.push("<hr>"); return; }
+      if (heading) { flushAll(); var lvl=Math.min(heading[1].length+2,6);
+        html.push("<h"+lvl+">"+renderInline(escapeHtml(heading[2]))+"</h"+lvl+">"); continue; }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flushAll(); html.push("<hr>"); continue; }
       var quote = line.match(/^>\s?(.*)$/);
-      if (quote) { flushPara(); flushList(); html.push("<blockquote>" + renderInline(escapeHtml(quote[1])) + "</blockquote>"); return; }
-      var ul = line.match(/^\s*[-*•]\s+(.*)$/);
-      var ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-      if (ul || ol) {
-        flushPara();
-        var type = ul ? "ul" : "ol";
-        if (!list || list.type !== type) { flushList(); list = { type: type, items: [] }; }
-        list.items.push((ul || ol)[1]); return;
-      }
-      if (!line.trim()) { flushPara(); flushList(); return; }
+      if (quote) { flushPara(); flushList(); if (quote[1].trim()) quoteLines.push(quote[1]); continue; }
+      flushQuote();
+      var ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ul || ol) { flushPara(); var type=ul?"ul":"ol";
+        if (!list || list.type!==type){ flushList(); list={type:type,items:[]}; }
+        list.items.push((ul||ol)[1]); continue; }
+      if (!line.trim()) { flushAll(); continue; }
       flushList(); para.push(line);
-    });
-    flushPara(); flushList();
+    }
+    flushAll();
     return html.join("");
   }
 
@@ -356,7 +354,8 @@
 
   function renderMessages() {
     var chat = activeChat();
-    els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName");
+    els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName"); els.chatTitle.title = els.chatTitle.textContent;
+    els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     if (currentView !== "chat") syncViewChrome();
     els.emptyState.hidden = !!(chat && chat.messages.length);
     els.messages.textContent = "";
@@ -1029,7 +1028,8 @@
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
     else {
       var chat = activeChat();
-      els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName");
+      els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName"); els.chatTitle.title = els.chatTitle.textContent;
+    els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     }
     if (els.skipLink) {
       els.skipLink.href = currentView === "chat" ? "#composerInput"
@@ -1206,6 +1206,7 @@
     closeSidebar(); els.composerInput.focus();
   }
   els.newChatBtn.addEventListener("click", newChat);
+  if (els.topNewChatBtn) els.topNewChatBtn.addEventListener("click", newChat);
   els.brandHome.addEventListener("click", function (e) { e.preventDefault(); newChat(); });
 
   els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
