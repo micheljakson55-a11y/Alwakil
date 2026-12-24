@@ -1,0 +1,335 @@
+/* FATEEN core UI logic — pure, DOM-free helpers shared by app.js and
+   tests (tests/core-ui.test.mjs). No network, no storage, no secrets.
+   Everything here is deterministic given its inputs: smart start
+   suggestions (time of day + tasks/memories the app has actually
+   loaded), global-search matching over already-loaded local data,
+   task display state + the actions the tasks API really accepts,
+   and safe artifact-preview classification (HTML is only ever shown
+   as escaped source, never executed). */
+(function (global) {
+  "use strict";
+
+  /* ---------------- text normalisation / search ---------------- */
+  /* Arabic-aware folding so "إنجاز" matches "انجاز" and "مهمة" matches
+     "مهمه": strip harakat/tatweel, fold hamza forms, ى->ي, ة->ه. */
+  function foldChar(ch) {
+    if (/[\u064B-\u065F\u0640]/.test(ch)) return "";
+    if (ch === "إ" || ch === "أ" || ch === "آ") return "ا";
+    if (ch === "ى") return "ي";
+    if (ch === "ة") return "ه";
+    return ch.toLowerCase();
+  }
+  function normalizeSearchText(value) {
+    var out = "";
+    var src = String(value == null ? "" : value);
+    for (var i = 0; i < src.length; i++) out += foldChar(src[i]);
+    return out.replace(/\s+/g, " ").trim();
+  }
+  /* Normalised text plus a map back to original indexes, so a match
+     found in folded text can be highlighted in the original. */
+  function foldWithMap(src) {
+    var folded = "", map = [];
+    for (var i = 0; i < src.length; i++) {
+      var f = foldChar(src[i]);
+      for (var j = 0; j < f.length; j++) { folded += f[j]; map.push(i); }
+    }
+    return { folded: folded, map: map };
+  }
+  function queryTokens(query) {
+    var n = normalizeSearchText(query);
+    return n ? n.split(" ").filter(Boolean).slice(0, 8) : [];
+  }
+  /* "المهمة" should also match "مهمة": try the token with and without
+     the Arabic definite article. */
+  function tokenVariants(token) {
+    var variants = [token];
+    if (token.length > 4 && token.indexOf("ال") === 0)
+      variants.push(token.slice(2));
+    return variants;
+  }
+  /* Ranges [start,end) in the ORIGINAL text matching any query token. */
+  function matchRanges(text, query) {
+    var src = String(text == null ? "" : text);
+    var tokens = queryTokens(query);
+    if (!src || !tokens.length) return [];
+    var folded = foldWithMap(src);
+    var ranges = [];
+    tokens.forEach(function (token) {
+      tokenVariants(token).forEach(function (variant) {
+        var from = 0;
+        for (var guard = 0; guard < 20; guard++) {
+          var at = folded.folded.indexOf(variant, from);
+          if (at === -1) break;
+          var start = folded.map[at];
+          var end = folded.map[at + variant.length - 1] + 1;
+          ranges.push([start, end]);
+          from = at + variant.length;
+        }
+      });
+    });
+    ranges.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    var merged = [];
+    ranges.forEach(function (r) {
+      var last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) last[1] = Math.max(last[1], r[1]);
+      else merged.push([r[0], r[1]]);
+    });
+    return merged;
+  }
+  function snippetFor(text, query, radius) {
+    var src = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    var r = typeof radius === "number" && radius > 0 ? radius : 70;
+    if (src.length <= r * 2 + 20) return src;
+    var ranges = matchRanges(src, query);
+    if (!ranges.length) return src.slice(0, r * 2) + "…";
+    var start = Math.max(0, ranges[0][0] - r);
+    var end = Math.min(src.length, ranges[0][1] + r);
+    return (start > 0 ? "…" : "") + src.slice(start, end) +
+      (end < src.length ? "…" : "");
+  }
+  /* entries: [{kind,id,title,body,...}] — every query token must match
+     title or body (AND). Title hits outrank body hits; ties keep the
+     caller's order (newest first). Returns copies with score+snippet. */
+  function searchEntries(entries, query, limit) {
+    var tokens = queryTokens(query);
+    var cap = typeof limit === "number" && limit > 0 ? limit : 60;
+    if (!tokens.length || !Array.isArray(entries)) return [];
+    var scored = [];
+    entries.forEach(function (entry, index) {
+      if (!entry || typeof entry !== "object") return;
+      var title = normalizeSearchText(entry.title);
+      var body = normalizeSearchText(entry.body);
+      var score = 0;
+      for (var i = 0; i < tokens.length; i++) {
+        var variants = tokenVariants(tokens[i]);
+        var inTitle = variants.some(function (v) { return title.indexOf(v) !== -1; });
+        var inBody = variants.some(function (v) { return body.indexOf(v) !== -1; });
+        if (!inTitle && !inBody) return;
+        score += inTitle ? 10 : 3;
+        if (variants.some(function (v) { return title.indexOf(v) === 0; })) score += 2;
+      }
+      var out = {};
+      Object.keys(entry).forEach(function (k) { out[k] = entry[k]; });
+      out.score = score;
+      out.snippet = snippetFor(entry.body || entry.title || "", query);
+      out._index = index;
+      scored.push(out);
+    });
+    scored.sort(function (a, b) { return b.score - a.score || a._index - b._index; });
+    return scored.slice(0, cap).map(function (entry) {
+      delete entry._index;
+      return entry;
+    });
+  }
+
+  /* ---------------- task display state + real actions ---------------- */
+  function normStatus(status) {
+    var k = String(status || "").toLowerCase().replace(/[\s-]+/g, "_");
+    var map = {
+      planning: "planning", plan: "planning", pending: "pending",
+      queued: "pending", approved: "pending",
+      waiting: "waiting", needs_approval: "waiting",
+      awaiting_approval: "waiting",
+      running: "running", in_progress: "running", working: "running",
+      completed: "completed", complete: "completed", done: "completed",
+      success: "completed", succeeded: "completed", finished: "completed",
+      error: "error", failed: "error", failure: "error",
+      cancelled: "cancelled", canceled: "cancelled", stopped: "cancelled",
+      paused: "paused", interrupted: "paused", skipped: "skipped"
+    };
+    return map[k] || "running";
+  }
+  function stepCounts(task) {
+    var steps = task && Array.isArray(task.steps) ? task.steps : [];
+    var done = 0, failed = 0;
+    steps.forEach(function (st) {
+      var s = normStatus(st && st.status);
+      if (s === "completed") done++;
+      else if (s === "error") failed++;
+    });
+    return { total: steps.length, done: done, failed: failed };
+  }
+  /* One clear display state per card. "approval" = waiting on the
+     user; "partial" = failed (or finished) with real work already
+     done — completed steps, a result, or output files survive, so
+     the card must not read as a plain failure/completion. */
+  function taskDisplayState(task, artifacts) {
+    var status = normStatus(task && task.status);
+    var counts = stepCounts(task);
+    var files = Array.isArray(artifacts) ? artifacts
+      : (task && Array.isArray(task.artifacts) ? task.artifacts : []);
+    var hasWork = counts.done > 0 || files.length > 0 ||
+      !!(task && typeof task.result === "string" && task.result.trim());
+    var state = status;
+    if ((status === "waiting" ||
+        (task && task.needsApproval === true && status !== "completed" &&
+         status !== "cancelled" && status !== "error"))) state = "approval";
+    else if (status === "error" && hasWork) state = "partial";
+    else if (status === "completed" && counts.failed > 0) state = "partial";
+    var pct = null;
+    if (task && typeof task.progressPct === "number" && isFinite(task.progressPct))
+      pct = Math.max(0, Math.min(100, Math.round(task.progressPct)));
+    else if (counts.total > 0) pct = Math.round((counts.done / counts.total) * 100);
+    if (status === "completed" && state === "completed") pct = 100;
+    var labelKey = {
+      planning: "taskPlanning", pending: "taskPending", running: "taskRunning",
+      approval: "taskWaiting", waiting: "taskWaiting", paused: "taskPaused",
+      partial: "taskPartial", error: "taskError", completed: "taskCompleted",
+      cancelled: "taskCancelled", skipped: "taskSkipped"
+    }[state] || "taskRunning";
+    return { state: state, status: status, labelKey: labelKey, pct: pct,
+      doneSteps: counts.done, totalSteps: counts.total };
+  }
+  /* Mirror of the tasks API state machine (functions/_db.js
+     TRANSITIONS + clarifyTask): approve only from awaiting_approval,
+     pause from pending/awaiting/approved/running, resume from
+     paused/cancelled/failed, cancel from anything not completed or
+     cancelled, clarify on anything not completed/cancelled. The UI
+     offers exactly these — never a button the backend would 409. */
+  function taskActionsFor(task) {
+    var status = normStatus(task && task.status);
+    var actions = [];
+    if (status === "waiting") actions.push("approve");
+    if (status === "pending" || status === "waiting" || status === "running")
+      actions.push("pause");
+    if (status === "paused" || status === "error" || status === "cancelled")
+      actions.push("resume");
+    if (status !== "completed" && status !== "cancelled" && status !== "skipped")
+      actions.push("clarify");
+    if (status !== "completed" && status !== "cancelled" && status !== "skipped")
+      actions.push("cancel");
+    return actions;
+  }
+
+  /* ---------------- artifact preview classification ---------------- */
+  var CODE_EXTS = ["js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "go",
+    "rs", "java", "c", "h", "cpp", "cs", "php", "sh", "bash", "zsh", "sql",
+    "css", "scss", "json", "jsonl", "yaml", "yml", "toml", "ini", "xml",
+    "svg", "vue", "svelte"];
+  var TEXT_EXTS = ["txt", "log", "csv", "tsv", "text"];
+  function artifactKind(artifact) {
+    var name = String((artifact && artifact.name) || "").toLowerCase();
+    var ext = name.indexOf(".") !== -1 ? name.split(".").pop() : "";
+    var mime = String((artifact && artifact.mime) || "").toLowerCase();
+    if (ext === "md" || ext === "markdown" || mime === "text/markdown")
+      return "markdown";
+    if (ext === "html" || ext === "htm" || mime === "text/html") return "html";
+    if (CODE_EXTS.indexOf(ext) !== -1 || mime === "application/json" ||
+        /^text\/(javascript|css|xml|x-)/.test(mime)) return "code";
+    if (TEXT_EXTS.indexOf(ext) !== -1 || mime.indexOf("text/") === 0)
+      return "text";
+    return "other";
+  }
+  /* Preview is inline and inert: markdown renders through the app's
+     escaped markdown renderer; HTML/code/text show as escaped source
+     in a <pre>. Artifact HTML is NEVER executed or iframed. */
+  function artifactPreview(artifact) {
+    var kind = artifactKind(artifact);
+    var hasContent = !!(artifact && typeof artifact.content === "string" &&
+      artifact.content.length && !artifact.contentOmitted &&
+      artifact.encoding !== "base64");
+    var mode = kind === "markdown" ? "markdown"
+      : kind === "html" || kind === "code" ? "code"
+      : kind === "text" ? "text" : null;
+    return { kind: kind, mode: hasContent ? mode : null,
+      previewable: !!(hasContent && mode) };
+  }
+
+  /* ---------------- smart start suggestions ---------------- */
+  function timeBucket(hour) {
+    var h = typeof hour === "number" && isFinite(hour)
+      ? ((Math.floor(hour) % 24) + 24) % 24 : 12;
+    if (h >= 5 && h < 12) return "morning";
+    if (h >= 12 && h < 17) return "afternoon";
+    if (h >= 17 && h < 23) return "evening";
+    return "night";
+  }
+  function truncate(text, max) {
+    var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    return s.length > max ? s.slice(0, max - 1).trim() + "…" : s;
+  }
+  /* Honest suggestions: task/memory entries appear ONLY when the app
+     has actually loaded such data, and they quote it verbatim
+     (truncated). The rest is time-of-day + generic starters. Each
+     descriptor: {id, kind, labelKey?, labelText?, subKey?,
+     promptKey?, promptText?, taskId?}. The app resolves i18n keys
+     (with {memory} substitution) and click behaviour. */
+  function smartSuggestions(input) {
+    input = input || {};
+    var tasks = Array.isArray(input.tasks) ? input.tasks : [];
+    var memories = Array.isArray(input.memories) ? input.memories : [];
+    var limit = typeof input.limit === "number" && input.limit > 0
+      ? input.limit : 4;
+    var out = [];
+    var seen = {};
+    function push(item) {
+      if (out.length >= limit || seen[item.id]) return;
+      seen[item.id] = true;
+      out.push(item);
+    }
+    var byState = { approval: null, resumable: null, running: null };
+    tasks.forEach(function (task) {
+      if (!task || typeof task !== "object") return;
+      var display = taskDisplayState(task);
+      var title = truncate(task.title || task.prompt || task.message || "", 64);
+      if (!title) return;
+      var entry = { task: task, title: title, display: display };
+      if (display.state === "approval" && !byState.approval) byState.approval = entry;
+      else if ((display.status === "paused" || display.status === "error" ||
+                display.status === "cancelled") && !byState.resumable)
+        byState.resumable = entry;
+      else if ((display.status === "running" || display.status === "pending" ||
+                display.status === "planning") && !byState.running)
+        byState.running = entry;
+    });
+    if (byState.approval) push({ id: "task-approval", kind: "task",
+      labelText: byState.approval.title, subKey: "suggestTaskApproval",
+      taskId: byState.approval.task.id || "" });
+    if (byState.resumable) push({ id: "task-resumable", kind: "task",
+      labelText: byState.resumable.title,
+      subKey: byState.resumable.display.status === "paused"
+        ? "suggestTaskPaused" : "suggestTaskResume",
+      taskId: byState.resumable.task.id || "" });
+    if (byState.running) push({ id: "task-running", kind: "task",
+      labelText: byState.running.title, subKey: "suggestTaskRunning",
+      taskId: byState.running.task.id || "" });
+    for (var i = 0; i < memories.length && out.length < limit; i++) {
+      var mem = memories[i];
+      var text = truncate(mem && (mem.text || mem), 72);
+      if (text.length < 3) continue;
+      push({ id: "memory-" + i, kind: "memory",
+        labelKey: "suggestMemoryLabel", labelText: text,
+        subKey: "suggestMemorySub", promptKey: "suggestMemoryPrompt",
+        promptText: text });
+      break; /* one memory suggestion is enough */
+    }
+    var bucket = timeBucket(input.hour);
+    ["1", "2"].forEach(function (n) {
+      push({ id: "time-" + bucket + "-" + n, kind: "time",
+        labelKey: "suggest" + bucket[0].toUpperCase() + bucket.slice(1) + n,
+        promptKey: "suggest" + bucket[0].toUpperCase() + bucket.slice(1) + n });
+    });
+    ["suggestion1", "suggestion2", "suggestion3", "suggestion4"].forEach(
+      function (key) {
+        push({ id: key, kind: "generic", labelKey: key, promptKey: key });
+      });
+    return out.slice(0, limit);
+  }
+
+  var api = {
+    normalizeSearchText: normalizeSearchText,
+    matchRanges: matchRanges,
+    snippetFor: snippetFor,
+    searchEntries: searchEntries,
+    normStatus: normStatus,
+    taskDisplayState: taskDisplayState,
+    taskActionsFor: taskActionsFor,
+    artifactKind: artifactKind,
+    artifactPreview: artifactPreview,
+    timeBucket: timeBucket,
+    smartSuggestions: smartSuggestions,
+    truncate: truncate
+  };
+  global.FATEEN_CORE_UI = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof window !== "undefined" ? window : globalThis);

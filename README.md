@@ -911,3 +911,36 @@ stronger browser consequential approval, honest UI promises, legal pages,
 server-side guest delete and minimal feedback. KV remains best-effort (no
 CAS); Durable Object/D1 atomicity is required before send/purchase tools.
 Subscriptions, paid accounts and cosmetic menus remain later work.
+
+## Core UI package (2026-12-24)
+
+Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
+`app.js`; service worker shell `alwakil-shell-v38` precaches it.
+
+- **Smart start**: empty chat leads with «ماذا ننجز اليوم؟» /
+  "What shall we get done today?", a time-of-day greeting (name only
+  if the user gave one), and suggestions led by actually-loaded data
+  — a task awaiting approval / paused / running, then a saved memory
+  quoted verbatim — then time-of-day and generic starters. Nothing
+  is invented when no task/memory is loaded.
+- **Live task cards**: one clear display state (running, awaiting
+  approval, partially completed, failed, completed, paused,
+  cancelled) with step count, percent, and an accessible progress
+  bar. Controls mirror the tasks API state machine exactly
+  (`functions/_db.js`): approve only from `awaiting_approval`, pause,
+  resume, clarify (inline form, 1000-char backend cap, draft survives
+  polling), cancel — each only from statuses the backend accepts.
+- **Artifact preview**: inline, inert preview for markdown (escaped
+  renderer), code/text (escaped `<pre>`), and HTML as escaped source
+  only — artifact HTML is never executed or iframed. Download stays
+  one tap away; oversized/server-only files say so honestly.
+- **Global search** (top-bar button, Ctrl/⌘+K): Arabic-aware folding
+  (hamza/teh/definite-article), AND tokens, grouped results with
+  `<mark>` highlights over the main conversation, artifacts, local
+  task history, loaded server tasks, and local + server-loaded
+  memories. Results navigate/highlight, open the task, expand the
+  artifact preview, or download the file. Device-loaded data only.
+- **Motion/theme**: subtle rise/highlight motion in both themes and
+  directions; `prefers-reduced-motion` collapses all animation and
+  transition app-wide. Full ar/en parity for every new string.
+  Covered by `tests/core-ui.test.mjs`.
