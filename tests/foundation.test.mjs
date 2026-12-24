@@ -188,12 +188,61 @@ test("pure black dark theme, grey user bubble, bigger text, typewriter", () => {
   assert.match(css, /--bg:#000000; --bg-soft:#000000; --surface:#000000/);
   assert.match(css, /--user-bubble:#2a2a2a/);
   assert.match(css, /--glow:none/);
-  assert.match(css, /\.msg-body\{[^}]*font-size:17\.5px/);
-  assert.match(css, /\.msg-body\{font-size:17px\}/); /* small phones */
+  assert.match(css, /\.msg-body\{[^}]*font-size:18px/);
+  assert.match(css, /html\[lang="ar"\] \.msg-body\{font-size:18\.5px/);
   const app = read("app.js");
   assert.match(app, /function pushDelta/);
   assert.match(app, /prefers-reduced-motion: reduce/);
   assert.match(app, /activeStreamStop/);
   assert.ok(!/stream-cursor/.test(app + css), "no flashing cursor");
   assert.equal(JSON.parse(read("manifest.webmanifest")).theme_color, "#000000");
+});
+
+test("bottom nav Chat/Ideas/Goals + grey composer, no green frame", () => {
+  const html = read("index.html");
+  const css = read("styles.css");
+  const app = read("app.js");
+  // nav below composer in DOM, one current, placeholders hidden
+  assert.ok(html.indexOf('id="composerWrap"') < html.indexOf('id="bottomNav"'));
+  assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
+  for (const id of ["ideasView", "goalsView"]) {
+    assert.match(html, new RegExp(`id="${id}"[^>]*hidden`));
+  }
+  for (const v of ["chat", "ideas", "goals"]) {
+    assert.ok(html.includes(`data-view-target="${v}"`), `missing nav ${v}`);
+    assert.ok(html.includes(`data-view-panel="${v}"`), `missing panel ${v}`);
+  }
+  assert.match(css, /\.bottom-nav\{flex:none/);
+  assert.match(css, /env\(safe-area-inset-bottom\)/);
+  assert.match(app, /function setView\(view\)/);
+  assert.match(app, /function syncViewChrome\(\)/);
+  assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 3);
+  // composer dark grey fill, neutral focus, no green accent in composer rules
+  assert.match(css, /--composer-bg:#2a2a2a/);
+  assert.match(css, /\.composer\{[^}]*background:var\(--composer-bg\)/);
+  const composerCss = css.slice(css.indexOf(".composer{"), css.indexOf(".notice{"));
+  assert.ok(!/var\(--accent/.test(composerCss), "green accent leaked into composer");
+  // display serif for greeting/headings, body sans stacks retained
+  assert.match(html, /family=Noto\+Naskh\+Arabic/);
+  assert.match(html, /family=Source\+Serif\+4/);
+  assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
+  assert.match(read("sw.js"), /alwakil-shell-v6/);
+});
+
+test("all id references resolve", () => {
+  const html = read("index.html");
+  const app = read("app.js");
+  const ids = new Set([...html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]));
+  const refs = [
+    ...html.matchAll(/aria-(?:labelledby|controls)="([^"]+)"/g),
+    ...html.matchAll(/ for="([^"]+)"/g),
+    ...html.matchAll(/data-open-panel="([^"]+)"/g),
+  ];
+  for (const m of refs) {
+    for (const ref of m[1].split(/\s+/)) assert.ok(ids.has(ref), `dangling ref ${ref}`);
+  }
+  const elsBlock = app.match(/\[("[\s\S]*?")\]\.forEach/)[1];
+  for (const m of elsBlock.matchAll(/"([A-Za-z0-9]+)"/g)) {
+    assert.ok(ids.has(m[1]), `els id missing in html: ${m[1]}`);
+  }
 });

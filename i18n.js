@@ -151,6 +151,16 @@
       noChatsToExport: "لا توجد محادثات لتصديرها بعد.",
       guestId: "معرّف الضيف",
       guestSince: "ضيف منذ",
+      primaryNav: "التنقل الرئيسي",
+      navChat: "الدردشة",
+      navIdeas: "الأفكار",
+      navGoals: "الأهداف",
+      ideasSoonTitle: "الأفكار قادمة قريباً",
+      ideasSoonDesc: "مساحة لحفظ أفكارك وتطويرها مع الوكيل — ستظهر هنا عندما تُطلق.",
+      goalsSoonTitle: "الأهداف قادمة قريباً",
+      goalsSoonDesc: "مساحة لتحديد أهدافك ومتابعة تقدّمك خطوة بخطوة — ستظهر هنا عندما تُطلق.",
+      skipToContent: "تخطَّ إلى المحتوى",
+      replyReady: "اكتمل الرد في الدردشة",
       dataPortabilityDesc: "صدّر نسخة احتياطية من محادثاتك وتفضيلاتك، أو استورد نسخة سابقة. الملف يبقى عندك ولا يُرفع لأي خادم."
     },
     en: {
@@ -302,6 +312,16 @@
       noChatsToExport: "No conversations to export yet.",
       guestId: "Guest ID",
       guestSince: "Guest since",
+      primaryNav: "Primary",
+      navChat: "Chat",
+      navIdeas: "Ideas",
+      navGoals: "Goals",
+      ideasSoonTitle: "Ideas are coming soon",
+      ideasSoonDesc: "A place to capture and develop your ideas with ALWAKIL — it will appear here when it launches.",
+      goalsSoonTitle: "Goals are coming soon",
+      goalsSoonDesc: "A place to set your goals and track progress step by step — it will appear here when it launches.",
+      skipToContent: "Skip to content",
+      replyReady: "Reply ready in Chat",
       dataPortabilityDesc: "Export a backup of your conversations and preferences, or import a previous one. The file stays with you and is never uploaded."
     }
   };

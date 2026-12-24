@@ -25,7 +25,7 @@
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","installBtn","installDesc","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","skipLink","viewAnnouncer","navChatBtn"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -113,6 +113,9 @@
   var codeStore = {};          // id -> raw code, for copy buttons
   var codeSeq = 0;
   var lastFocused = null;
+  var currentView = "chat"; /* session-only: always boot into Chat */
+  var savedChatScrollTop = 0;
+  var chatWasNearBottom = true;
 
   function t(key) {
     return (I18N[prefs.lang] && I18N[prefs.lang][key]) || I18N.ar[key] || key;
@@ -187,6 +190,7 @@
     renderUsage();
     renderAttachPreview();
     updateSendState();
+    syncViewChrome();
   }
   function renderProfile() {
     var name = prefs.memoryName.trim();
@@ -328,7 +332,7 @@
       if (chat.id === activeChatId) open.setAttribute("aria-current", "true");
       open.addEventListener("click", function () {
         if (generating) return;
-        activeChatId = chat.id; savePrefs(); renderHistory(); renderMessages(); closeSidebar();
+        setView("chat"); activeChatId = chat.id; savePrefs(); renderHistory(); renderMessages(); closeSidebar();
       });
       var del = document.createElement("button");
       del.type = "button"; del.className = "history-del";
@@ -352,6 +356,7 @@
   function renderMessages() {
     var chat = activeChat();
     els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName");
+    if (currentView !== "chat") syncViewChrome();
     els.emptyState.hidden = !!(chat && chat.messages.length);
     els.messages.textContent = "";
     if (!chat) return;
@@ -517,7 +522,7 @@
     });
   }
   function useTool(action) {
-    closePanels();
+    closePanels(); setView("chat");
     if (action === "image" || action === "file") {
       if (!els.composerInput.value.trim()) {
         els.composerInput.value = t(action === "image" ? "promptImage" : "promptFile");
@@ -637,6 +642,7 @@
     generating = on;
     els.stopBtn.hidden = !on;
     els.sendBtn.hidden = on;
+    if (els.navChatBtn) els.navChatBtn.classList.toggle("is-generating", on);
     updateSendState();
   }
   function updateSendState() {
@@ -836,9 +842,16 @@
       chat.updatedAt = Date.now();
       saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
       els.liveStatus.textContent = assistant.status === "error" ? t("errorTitle") : t("assistant");
-      var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
-        - els.chatScroll.clientHeight < 320;
-      if (nearBottom) { scrollToBottom(); els.composerInput.focus(); }
+      if (currentView !== "chat") {
+        if (els.navChatBtn) els.navChatBtn.classList.add("is-unread");
+        if (els.viewAnnouncer) els.viewAnnouncer.textContent =
+          assistant.status === "error" ? t("errorTitle") : t("replyReady");
+        chatWasNearBottom = true;
+      } else {
+        var nearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
+          - els.chatScroll.clientHeight < 320;
+        if (nearBottom) { scrollToBottom(); els.composerInput.focus(); }
+      }
     });
   }
 
@@ -899,6 +912,80 @@
       });
     }
     return pump();
+  }
+
+
+  /* ---------------- primary views: Chat / Ideas / Goals ----------------
+     Switching only flips `hidden` on existing nodes: draft, attachments,
+     message DOM, history and streaming all survive untouched. */
+  function syncViewChrome() {
+    if (!els.chatTitle) return;
+    if (currentView === "ideas") els.chatTitle.textContent = t("navIdeas");
+    else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
+    else {
+      var chat = activeChat();
+      els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName");
+    }
+    if (els.skipLink) {
+      els.skipLink.href = currentView === "chat" ? "#composerInput"
+        : currentView === "ideas" ? "#ideasTitle" : "#goalsTitle";
+      els.skipLink.textContent = t(currentView === "chat" ? "skipToChat" : "skipToContent");
+    }
+  }
+  function setView(view) {
+    if (["chat", "ideas", "goals"].indexOf(view) === -1 || view === currentView) return;
+    if (currentView === "chat") {
+      savedChatScrollTop = els.chatScroll.scrollTop;
+      chatWasNearBottom = els.chatScroll.scrollHeight - els.chatScroll.scrollTop
+        - els.chatScroll.clientHeight < 240;
+    }
+    currentView = view;
+    document.body.dataset.view = view;
+    document.querySelectorAll("[data-view-panel]").forEach(function (panel) {
+      panel.hidden = panel.getAttribute("data-view-panel") !== view;
+    });
+    document.querySelectorAll("[data-view-target]").forEach(function (btn) {
+      var active = btn.getAttribute("data-view-target") === view;
+      btn.classList.toggle("is-active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    closeSidebar();
+    syncViewChrome();
+    if (els.viewAnnouncer) els.viewAnnouncer.textContent =
+      t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : "navGoals");
+    if (view === "chat") {
+      if (els.navChatBtn) els.navChatBtn.classList.remove("is-unread");
+      requestAnimationFrame(function () {
+        els.chatScroll.scrollTop = chatWasNearBottom
+          ? els.chatScroll.scrollHeight : savedChatScrollTop;
+        autoResize();
+      });
+    }
+  }
+  if (els.bottomNav) {
+    els.bottomNav.addEventListener("click", function (e) {
+      var btn = e.target.closest ? e.target.closest("[data-view-target]") : null;
+      if (btn) setView(btn.getAttribute("data-view-target"));
+    });
+    els.bottomNav.addEventListener("keydown", function (e) {
+      var keys = ["ArrowLeft", "ArrowRight", "Home", "End"];
+      if (keys.indexOf(e.key) === -1) return;
+      var btns = Array.prototype.slice.call(
+        els.bottomNav.querySelectorAll("[data-view-target]"));
+      var idx = btns.indexOf(document.activeElement);
+      if (idx === -1) return;
+      e.preventDefault();
+      var rtl = document.documentElement.dir === "rtl";
+      var next = idx;
+      if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = btns.length - 1;
+      else {
+        var forward = (e.key === "ArrowRight") !== rtl;
+        next = (idx + (forward ? 1 : -1) + btns.length) % btns.length;
+      }
+      btns[next].focus();
+    });
   }
 
   /* ---------------- sidebar & panels ---------------- */
@@ -1003,6 +1090,7 @@
   els.scrim.addEventListener("click", closeSidebar);
   function newChat() {
     if (generating) return;
+    setView("chat");
     activeChatId = null; pendingAttachments = [];
     els.composerInput.value = ""; autoResize(); showNotice("");
     savePrefs(); renderHistory(); renderMessages(); renderAttachPreview(); updateSendState();

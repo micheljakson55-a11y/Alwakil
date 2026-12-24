@@ -40,11 +40,11 @@
 <script src="/theme-init.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<a class="skip-link" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
+<a class="skip-link" id="skipLink" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
 
 <div class="app-banner banner-offline" id="offlineBanner" role="status" hidden>
   <span data-i18n="offline">أنت غير متصل بالإنترنت. المحادثات محفوظة على جهازك، والإرسال يعود عند رجوع الاتصال.</span>
@@ -132,7 +132,7 @@
       </div>
     </header>
 
-    <section class="chat-scroll" id="chatScroll">
+    <section class="chat-scroll" id="chatScroll" data-view-panel="chat">
       <div class="chat-inner">
         <div class="empty-state" id="emptyState">
           <div class="empty-mark" aria-hidden="true">و</div>
@@ -145,7 +145,24 @@
       </div>
     </section>
 
-    <footer class="composer-wrap">
+    <section class="view-scroll placeholder-view" id="ideasView" data-view-panel="ideas" aria-labelledby="ideasTitle" hidden>
+      <div class="placeholder-inner">
+        <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></div>
+        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+        <h2 id="ideasTitle" tabindex="-1" data-i18n="ideasSoonTitle">الأفكار قادمة قريباً</h2>
+        <p data-i18n="ideasSoonDesc">مساحة لحفظ أفكارك وتطويرها مع الوكيل — ستظهر هنا عندما تُطلق.</p>
+      </div>
+    </section>
+    <section class="view-scroll placeholder-view" id="goalsView" data-view-panel="goals" aria-labelledby="goalsTitle" hidden>
+      <div class="placeholder-inner">
+        <div class="placeholder-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></div>
+        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
+        <h2 id="goalsTitle" tabindex="-1" data-i18n="goalsSoonTitle">الأهداف قادمة قريباً</h2>
+        <p data-i18n="goalsSoonDesc">مساحة لتحديد أهدافك ومتابعة تقدّمك خطوة بخطوة — ستظهر هنا عندما تُطلق.</p>
+      </div>
+    </section>
+
+    <footer class="composer-wrap" id="composerWrap" data-view-panel="chat">
       <div class="composer-inner">
         <div class="notice" id="notice" role="alert" hidden></div>
         <div class="attach-preview" id="attachPreview" hidden></div>
@@ -168,6 +185,23 @@
         </form>
       </div>
     </footer>
+    <nav class="bottom-nav" id="bottomNav" data-i18n-aria="primaryNav" aria-label="التنقل الرئيسي">
+      <div class="bottom-nav-inner">
+        <button type="button" class="bottom-nav-item is-active" id="navChatBtn" data-view-target="chat" aria-current="page" aria-controls="chatScroll composerWrap">
+          <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg><span class="nav-dot" aria-hidden="true"></span></span>
+          <span data-i18n="navChat">الدردشة</span>
+        </button>
+        <button type="button" class="bottom-nav-item" id="navIdeasBtn" data-view-target="ideas" aria-controls="ideasView">
+          <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 3.5 10.9c-.7.5-1 1.2-1 2.1h-5c0-.9-.3-1.6-1-2.1A6 6 0 0 1 12 3z"/></svg></span>
+          <span data-i18n="navIdeas">الأفكار</span>
+        </button>
+        <button type="button" class="bottom-nav-item" id="navGoalsBtn" data-view-target="goals" aria-controls="goalsView">
+          <span class="bottom-nav-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg></span>
+          <span data-i18n="navGoals">الأهداف</span>
+        </button>
+      </div>
+    </nav>
+    <p class="visually-hidden" role="status" aria-live="polite" id="viewAnnouncer"></p>
   </main>
 </div>
 

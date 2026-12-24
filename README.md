@@ -9,14 +9,20 @@ can be added later without touching the API route.
 ## Design
 
 Premium minimal agent UI, Arabic-first RTL: Inter (Latin/digits) +
-IBM Plex Sans Arabic via Google Fonts with a system fallback stack
+IBM Plex Sans Arabic body text, Source Serif 4 + Noto Naskh Arabic
+display headings, via Google Fonts with a system fallback stack
 (CSP allows only `fonts.googleapis.com`/`fonts.gstatic.com` externally;
-offline visits fall back gracefully). Floating rounded composer with
+offline visits fall back gracefully). Pure-black dark theme, dark-grey
+composer (`--composer-bg:#2a2a2a`, neutral focus, no green frame) with
 icon-only send/stop (stop is a small square glyph, labelled for
-assistive tech), assistant replies plain with a و avatar mark, user
-messages in soft bubbles, suggestion cards on the empty state,
-bottom-sheet panels on mobile, `Ctrl/⌘+K` for a new chat, and
-`prefers-reduced-motion` respected throughout.
+assistive tech), assistant replies as clean plain text, user messages
+in grey bubbles, suggestion cards on the empty state, bottom-sheet
+panels on mobile, `Ctrl/⌘+K` for a new chat, and
+`prefers-reduced-motion` respected throughout. A bottom navigation
+bar below the composer switches between Chat (الدردشة), Ideas
+(الأفكار) and Goals (الأهداف); Ideas/Goals are honest empty
+"coming soon" views for now, and switching preserves chat draft,
+attachments, scroll and any in-flight streaming reply.
 
 ## Foundation (PWA + local-first data)
 
