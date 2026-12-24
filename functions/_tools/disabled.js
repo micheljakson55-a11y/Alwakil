@@ -39,24 +39,6 @@ function disabledTool({ name, description, risk, inputSchema, needs }) {
   };
 }
 
-export const browserActionTool = disabledTool({
-  name: "browser_action",
-  description: "Control a web browser (navigate, click, type, extract).",
-  risk: "external",
-  needs: "No browser service is connected.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      action: { type: "string", enum: ["navigate", "click", "type", "extract"] },
-      url: { type: "string", maxLength: 2048 },
-      selector: { type: "string", maxLength: 500 },
-      text: { type: "string", maxLength: 2000 },
-    },
-    required: ["action"],
-    additionalProperties: false,
-  },
-});
-
 export const runCodeTool = disabledTool({
   name: "run_code",
   description: "Run code in a sandbox and return its output.",
@@ -106,7 +88,6 @@ export const placeOrderTool = disabledTool({
 });
 
 export const disabledTools = [
-  browserActionTool,
   runCodeTool,
   executeTaskTool,
   placeOrderTool,

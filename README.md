@@ -98,7 +98,9 @@ functions/_agent/              Orchestrator: Gemini function-calling
    │                           cancellation), task events, verification
 functions/_tools/              Tool registry + approval gate + SSRF
    │                           guard: web_search / fetch_page /
-   │                           create_file enabled; browser_action /
+   │                           create_file enabled; browser_* enabled
+   │                           only with BROWSER_RUNTIME_URL+TOKEN
+   │                           (browser-service/ Playwright runtime);
    │                           run_code / execute_task / place_order
    │                           disabled and never declared to the model
    ▼
@@ -311,8 +313,14 @@ see Deployment needs.)
     at 32k token chars — larger files need the R2 binding and fail
     honestly without it. HTML artifacts are
     download-only, never injected into the app origin.
+  - `browser_open/inspect/click/type/scroll/screenshot/close`:
+    real Playwright via the separate `browser-service/` runtime,
+    declared to Gemini ONLY when `BROWSER_RUNTIME_URL` +
+    `BROWSER_RUNTIME_TOKEN` are set (see browser-service/README.md
+    for hosting/activation). Isolated sessions, SSRF guards,
+    consequential actions blocked pending approval.
   - Disabled, never declared to the model, handlers refuse with 503:
-    `browser_action`, `run_code`, `execute_task`, `place_order`.
+    `run_code`, `execute_task`, `place_order`.
 - **Prompt-injection guard**: search/fetch output is wrapped as
   untrusted data for the model and the system prompt forbids
   following instructions inside it. Tool results are size-capped;

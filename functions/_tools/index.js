@@ -26,9 +26,10 @@ import { webSearchTool } from "./search.js";
 import { fetchPageTool } from "./fetch-page.js";
 import { createFileTool } from "./create-file.js";
 import { disabledTools } from "./disabled.js";
+import { browserTools } from "./browser.js";
 
 export { ToolError, isRetryableToolError, evaluateApproval };
-export { webSearchTool, fetchPageTool, createFileTool, disabledTools };
+export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -58,6 +59,7 @@ export const toolRegistry = createToolRegistry([
   webSearchTool,
   fetchPageTool,
   createFileTool,
+  ...browserTools,
   ...disabledTools,
 ]);
 
@@ -129,7 +131,7 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
   }
   if (off.length > 0) {
     parts.push(
-      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no browser control, no code execution, no ordering/spending, no actions in the user's accounts). If asked, explain plainly and offer to plan or prepare the work.`
+      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no code execution, no ordering/spending, no actions in the user's accounts; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
     );
   }
   parts.push(

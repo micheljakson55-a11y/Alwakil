@@ -33,7 +33,7 @@ test("enabled by default: web_search, fetch_page, create_file", () => {
 });
 
 test("disabled adapters refuse honestly with 503", async () => {
-  for (const name of ["browser_action", "run_code", "execute_task", "place_order"]) {
+  for (const name of ["run_code", "execute_task", "place_order"]) {
     assert.ok(disabledToolNames({}).includes(name), `${name} disabled`);
     await assert.rejects(
       () => executeTool(toolRegistry, { name, args: {}, env: {} }),

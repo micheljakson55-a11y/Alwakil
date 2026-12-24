@@ -73,8 +73,8 @@ function argsPreview(args) {
   if (!args || typeof args !== "object") return "";
   const parts = [];
   for (const [key, value] of Object.entries(args)) {
-    if (key === "content") {
-      parts.push(`content: <${String(value ?? "").length} chars>`);
+    if (["content","text","value","password"].includes(key)) {
+      parts.push(`${key}: <${String(value ?? "").length} chars>`);
     } else if (typeof value === "string") {
       parts.push(`${key}: ${value.slice(0, 120)}`);
     } else {
@@ -113,6 +113,7 @@ function modelToolResult(tool, result) {
       const out = {};
       for (const [k, v] of Object.entries(value)) {
         if (k === "content" && value.kind === "file") continue;
+        if (k === "base64") { out[k] = `<${String(v).length} chars omitted>`; continue; }
         // Bearer download URL never goes to the model (truncation
         // would mangle it; UI button is the link).
         if ((k === "downloadUrl" || k === "downloadPath") && value.kind === "file") continue;
@@ -277,7 +278,7 @@ export async function runAgent(opts = {}) {
         return { tool, result };
       } catch (err) {
         if (runSignal.aborted) throw err;
-        if (record.attempts === 1 && call.name !== "create_file" && isRetryableToolError(err)) {
+        if (record.attempts === 1 && call.name !== "create_file" && !call.name.startsWith("browser_") && isRetryableToolError(err)) {
           emit({
             event: "tool", status: "retrying", step: stepRecord.step,
             tool: call.name, error: { code: err.code || "tool_failed" },

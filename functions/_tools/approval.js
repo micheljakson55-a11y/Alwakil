@@ -16,7 +16,7 @@
 // input is accepted in the signature for the future verifier and is
 // deliberately ignored until that verifier exists.
 
-const ALLOWED_LEVELS = new Set(["read", "artifact"]);
+const ALLOWED_LEVELS = new Set(["read", "artifact", "browser"]);
 
 export function toolPermissionLevel(tool) {
   return tool?.permission?.level || tool?.risk || "external";
@@ -29,7 +29,7 @@ export function evaluateApproval({ tool, args } = {}) {
     return { decision: "deny", reason: "tool_disabled" };
   }
   if (ALLOWED_LEVELS.has(level) && !tool.permission?.requiresApproval) {
-    return { decision: "allow", reason: level === "read" ? "read_only" : "artifact_only" };
+    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : "artifact_only" };
   }
   return {
     decision: "needs_approval",
