@@ -85,6 +85,7 @@ import { createTaskStore } from "./storage.js";
 import { composeAgentSystemPrompt, FINAL_ANSWER_NUDGES } from "./prompt.js";
 import { compactContents, contentsSize, prepareHistory, toolDigest } from "./context.js";
 import { sourceRecords, mergeSources, sanitizeFinalText, verifyArtifact, verifyResearch, deliveryFooter } from "./quality.js";
+import { normalizeProjectContext } from "../_security/project-context.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -300,6 +301,13 @@ export async function runAgent(opts = {}) {
     // that finishes the run if Gemini fails retryably after tools ran.
     fallbackGenerate,
   } = opts;
+  // Phase A Step 2: trusted ProjectContext, server-side only (opts
+  // is set by chat.js from verified background/session identity,
+  // never from the body or model). Canonicalized once here and
+  // threaded to every executeTool call; deliberately absent from
+  // task state, events and logs. Null when unverified/foreground-
+  // unbound. No persistence/association uses it yet.
+  const projectContext = normalizeProjectContext(opts.projectContext);
   const maxSteps = clampInt(opts.maxSteps, MAX_STEPS, 1, MAX_STEPS);
   const maxToolCalls = clampInt(opts.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
   const timeoutMs = clampInt(opts.timeoutMs, DEFAULT_AGENT_TIMEOUT_MS, 1_000, 180_000);
@@ -453,6 +461,7 @@ export async function runAgent(opts = {}) {
         fetchImpl: toolFetchImpl || fetchImpl,
         origin,
         projectStore,
+        projectContext,
       });
       if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
         throw new AgentError(
@@ -632,6 +641,7 @@ export async function runAgent(opts = {}) {
               fetchImpl: toolFetchImpl || fetchImpl,
               origin,
               projectStore,
+              projectContext,
             });
         record.status = "completed";
         delete record.error;
