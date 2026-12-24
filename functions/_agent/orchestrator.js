@@ -83,6 +83,7 @@ import { buildAgentPayload, callGeminiAgent } from "./gemini.js";
 import { createTaskStore } from "./storage.js";
 import { composeAgentSystemPrompt, FINAL_ANSWER_NUDGES } from "./prompt.js";
 import { compactContents, prepareHistory, toolDigest } from "./context.js";
+import { sourceRecords, mergeSources, verifyArtifact, verifyResearch, deliveryFooter } from "./quality.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -334,6 +335,7 @@ export async function runAgent(opts = {}) {
     loopGuard: { duplicateCalls: 0, stalledSteps: 0 },
     modelRetries: 0,
     artifacts: [], // metadata only; bodies ride the artifact events
+    sources: [], verification: null,
     createdAt: new Date(startedAt).toISOString(),
     updatedAt: new Date(startedAt).toISOString(),
   };
@@ -836,7 +838,12 @@ export async function runAgent(opts = {}) {
           }
           progress = true;
           const { tool, result, error } = await executeWithRetry(call, stepRecord);
+          if (result && !error) {
+            const recs = sourceRecords(call.name, result);
+            if (recs.length) { task.sources = mergeSources(task.sources, recs); stepRecord.sources = mergeSources(stepRecord.sources||[], recs); }
+          }
           if (result?.artifact) {
+            result.artifact.verification = verifyArtifact(result.artifact);
             artifacts.push(result.artifact);
             emit({ event: "artifact", status: "created", step, artifact: result.artifact });
           }
@@ -920,6 +927,13 @@ export async function runAgent(opts = {}) {
       phase: "verify", checks,
     });
 
+    if (task.sources.some(s=>s.kind!=="browser_page")) {
+      task.verification = verifyResearch(finalText, task.sources);
+      // Honest gate: unverified research is labelled, never upgraded.
+      if (finalText.trim()) finalText += deliveryFooter({sources:task.sources, artifacts:task.artifacts, verification:task.verification, arabic:/[\u0600-\u06FF]/.test(finalText)});
+    } else if (artifacts.some(a=>a.verification?.status==="failed") && finalText.trim()) {
+      finalText += deliveryFooter({artifacts:task.artifacts, arabic:/[\u0600-\u06FF]/.test(finalText)});
+    }
     if (!finalText.trim()) {
       if (artifacts.length > 0) {
         finalText = `Created ${artifacts.map((a) => a.filename).join(", ")} — attached for download.`;

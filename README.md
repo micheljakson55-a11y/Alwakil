@@ -809,3 +809,13 @@ Production baseline reconciled 2026-12-24: deployed commit
   pending steps; Cron every minute is recovery/backstop. Audit observed
   cron-paced steps, so immediate Queue delivery must be re-verified in prod
   after deploy before claiming it.
+
+## Quality & trust layer
+`functions/_agent/quality.js` records sources only from real tool outputs
+(URL/title/retrieval date/extract). Search snippets are unverified leads;
+only fetch_page/browser content counts as verified. Final research answers
+carry sources, verification status and limitations; invented citations fail
+the deterministic gate and the answer is labelled unverified. Artifacts get
+content/format checks (HTML: doctype, UTF-8, RTL-when-Arabic, links, tables,
+viewport/responsive CSS) — static checks only, no visual render in the Worker.
+Background steps persist sources/verification on the task record.

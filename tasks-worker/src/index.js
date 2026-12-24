@@ -442,6 +442,15 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
 
   const text = truncate(payload.text ?? payload.reply ?? payload.result, config.maxResultChars);
   const artifacts = sanitizeArtifacts(payload.artifacts, config);
+  // Quality: persist real source records + verification from the
+  // agent task; a research step with only snippets stays unverified.
+  const agentTask = payload.task || {};
+  if (Array.isArray(agentTask.sources)) {
+    freshPlan[stepIndex].sources = agentTask.sources.slice(0, 50);
+    merged.sources = [...(merged.sources||[]), ...agentTask.sources]
+      .filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i).slice(0,50);
+  }
+  if (agentTask.verification) { freshPlan[stepIndex].verification = agentTask.verification; merged.verification = agentTask.verification; }
   Object.assign(freshPlan[stepIndex], {
     status: "completed",
     result: text,

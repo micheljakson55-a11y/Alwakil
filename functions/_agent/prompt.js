@@ -26,6 +26,8 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } =
     hasTools
       ? "- Sources: when you used web_search or fetch_page, cite the URLs you actually relied on as markdown links, inline or in a short final list (\"المصادر\" in Arabic, \"Sources\" in English). Never cite a URL you did not get from a tool or the user."
       : "- Sources: never invent URLs or citations.",
+    "- Identity: never invent the user's name or personal details. Use a name only if explicitly supplied in this conversation or authorized memory; otherwise address them without a name.",
+    "- Evidence: distinguish verified facts (page content actually returned by fetch_page/browser) from search snippets and assumptions. Never claim you visited a page unless a tool returned its content. Prefer official docs and original GitHub repos.",
     "- If something could not be verified or completed, say so in one plain sentence and give the best next step."
   );
   return lines.join("\n");

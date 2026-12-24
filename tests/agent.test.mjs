@@ -1422,7 +1422,7 @@ test("brain v2: Gemini failing after tools falls back to text provider with tool
   assert.match(last.content, /web_search/);
   assert.match(last.content, /example\.com\/riyadh/);
   assert.match(last.content, /Untrusted/);
-  assert.equal(result.text, "Sunny per https://example.com/riyadh");
+  assert.match(result.text, /^Sunny per https:\/\/example\.com\/riyadh/); assert.match(result.text,/Sources used/); assert.equal(result.task.verification.status,"unverified");
   assert.equal(result.providerId, "groq");
   assert.equal(result.task.status, "completed");
   assert.equal(result.task.fallback.provider, "groq");
