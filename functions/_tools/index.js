@@ -81,7 +81,7 @@ export function geminiFunctionDeclarations(env, registry = toolRegistry) {
   }));
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl } = {}) {
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin } = {}) {
   const tool = registry?.get?.(name);
   if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${name}".`);
   if (!tool.isConfigured(env)) {
@@ -106,7 +106,7 @@ export async function executeTool(registry, { name, args, env, signal, fetchImpl
         : `${name} is not allowed.`
     );
   }
-  return tool.handler(clean, { env, signal, fetchImpl });
+  return tool.handler(clean, { env, signal, fetchImpl, origin });
 }
 
 // Honest capability summary injected into the system prompt. Built

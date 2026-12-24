@@ -499,6 +499,11 @@ export function toFrontendArtifact(artifact) {
     mime,
     mimeType: mime,
     ...(artifact.format ? { format: artifact.format } : {}),
+    ...(artifact.downloadUrl ? { downloadUrl: artifact.downloadUrl, url: artifact.downloadUrl } : {}),
+    ...(artifact.storage ? { storage: artifact.storage } : {}),
+    ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}),
+    ...(artifact.expiresAt ? { expiresAt: artifact.expiresAt } : {}),
+    ...(artifact.verified ? { verified: true } : {}),
     ...(artifact.kind ? { kind: artifact.kind } : {}),
     ...(artifact.encoding === "base64" ? { encoding: "base64" } : {}),
     ...(typeof artifact.sizeBytes === "number"
@@ -736,7 +741,7 @@ export function createTaskEventTranslator() {
 // sent as ordinary {"text"} chunks, and post-tool failures are
 // reported in-band with task state and artifacts.
 async function agentStreamingResponse({
-  env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure,
+  env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -755,6 +760,7 @@ async function agentStreamingResponse({
   let outcome = null;
   const runPromise = runAgent({
     env,
+    origin,
     model: parsed.model,
     systemPrompt: adapterOpts.systemPrompt,
     messages: parsed.messages,
@@ -1047,6 +1053,7 @@ export async function onRequest(context) {
 
   if (agentEnabled && parsed.stream) {
     return agentStreamingResponse({
+      origin: new URL(request.url).origin,
       env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure,
     });
   }
@@ -1056,6 +1063,7 @@ export async function onRequest(context) {
     try {
       const result = await runAgent({
         env,
+        origin: new URL(request.url).origin,
         model: parsed.model,
         systemPrompt: adapterOpts.systemPrompt,
         messages: parsed.messages,

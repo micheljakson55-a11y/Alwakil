@@ -348,7 +348,7 @@ test("create_file: formats, validation, filename safety", async () => {
   const viaTool = await executeTool(toolRegistry, {
     name: "create_file",
     args: { filename: "a.txt", format: "txt", content: "hello" },
-    env: {},
+    env: ENV, origin: "https://alwakil.pages.dev",
   });
   assert.equal(viaTool.artifact.filename, "a.txt");
 });

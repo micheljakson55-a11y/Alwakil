@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v28/);
+  assert.match(read("sw.js"), /alwakil-shell-v29/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v28/);
+  assert.match(read("sw.js"), /alwakil-shell-v29/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -452,7 +452,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v28/);
+  assert.match(sw, /alwakil-shell-v29/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -528,7 +528,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v28/);
+  assert.match(read("sw.js"), /alwakil-shell-v29/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -585,7 +585,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v28/);
+  assert.match(read("sw.js"), /alwakil-shell-v29/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;

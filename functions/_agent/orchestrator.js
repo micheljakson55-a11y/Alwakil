@@ -113,6 +113,9 @@ function modelToolResult(tool, result) {
       const out = {};
       for (const [k, v] of Object.entries(value)) {
         if (k === "content" && value.kind === "file") continue;
+        // Bearer download URL never goes to the model (truncation
+        // would mangle it; UI button is the link).
+        if ((k === "downloadUrl" || k === "downloadPath") && value.kind === "file") continue;
         out[k] = shrink(v, depth + 1);
       }
       return out;
@@ -163,6 +166,7 @@ export async function runAgent(opts = {}) {
     fetchImpl,
     toolFetchImpl,
     registry = toolRegistry,
+    origin,
     taskStore = createTaskStore(env),
   } = opts;
   const maxSteps = clampInt(opts.maxSteps, MAX_STEPS, 1, MAX_STEPS);
@@ -260,6 +264,7 @@ export async function runAgent(opts = {}) {
           env,
           signal: runSignal,
           fetchImpl: toolFetchImpl || fetchImpl,
+          origin,
         });
         record.status = "completed";
         record.durationMs = Date.now() - toolStarted;
@@ -272,7 +277,7 @@ export async function runAgent(opts = {}) {
         return { tool, result };
       } catch (err) {
         if (runSignal.aborted) throw err;
-        if (record.attempts === 1 && isRetryableToolError(err)) {
+        if (record.attempts === 1 && call.name !== "create_file" && isRetryableToolError(err)) {
           emit({
             event: "tool", status: "retrying", step: stepRecord.step,
             tool: call.name, error: { code: err.code || "tool_failed" },
@@ -405,7 +410,7 @@ export async function runAgent(opts = {}) {
       { name: "step_budget", ok: task.steps.length <= maxSteps + 1 },
       {
         name: "artifacts_well_formed",
-        ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string"),
+        ok: artifacts.every((a) => a.id && a.filename && typeof a.content === "string" && a.verified === true && typeof a.downloadUrl === "string"),
       },
     ];
     emit({

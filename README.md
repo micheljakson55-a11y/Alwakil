@@ -295,9 +295,21 @@ see Deployment needs.)
   - `fetch_page` — one public http/https page as extracted text,
     SSRF-guarded (private/local/metadata hosts and every redirect hop
     revalidated, ports 80/443 only, size/time capped).
-  - `create_file` — md/txt/csv/json/html, returned inline as a
-    downloadable artifact (≤100k chars); JSON parse-validated, CSV
-    column counts checked, filename sanitised. HTML artifacts are
+  - `create_file` — md/txt/csv/json/html (≤100k chars); JSON
+    parse-validated, CSV column counts checked, filename sanitised.
+    The backend stores and verifies the file before claiming success
+    (`functions/_tools/file-store.js`): R2 binding `FATEEN_FILES` or
+    KV binding `FATEEN_FILES_KV` with read-back SHA-256 verification
+    when bound, otherwise a signed, expiring (7-day) stateless
+    download link `GET /api/files/<id>?t=<token>` (HMAC key from
+    `FILE_SIGNING_SECRET`, else derived from `GEMINI_API_KEY` with
+    domain separation; set the dedicated secret in production).
+    The tool result returned to Gemini carries the verified file id,
+    SHA-256, storage mode and download URL (never the body); the
+    endpoint re-verifies signature/expiry/id/integrity and serves
+    the file as an attachment with sandboxed CSP. Signed links cap
+    at 32k token chars — larger files need the R2 binding and fail
+    honestly without it. HTML artifacts are
     download-only, never injected into the app origin.
   - Disabled, never declared to the model, handlers refuse with 503:
     `browser_action`, `run_code`, `execute_task`, `place_order`.

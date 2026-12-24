@@ -1,14 +1,16 @@
 // create_file — produce a downloadable file artifact for the user.
 //
-// The content is returned inline in the task/artifact event and the
-// JSON response; nothing is persisted server-side today (R2 storage
-// is a documented adapter interface in _agent/storage.js, not wired).
+// The file is stored/verified by file-store.js (R2/KV binding if
+// present, otherwise a signed expiring download link) and only then
+// returned with a verified id + downloadUrl. Content also rides
+// inline in the artifact event as an offline fallback.
 // Formats: md, txt, csv, json, html. JSON is parse-validated and
 // pretty-printed; CSV column counts are checked; HTML is returned as
 // a file to download or render in a sandboxed iframe — the frontend
 // must never inject it into the app origin with innerHTML.
 
 import { ToolError } from "./errors.js";
+import { storeFile } from "./file-store.js";
 
 export const FILE_FORMATS = {
   md: { mimeType: "text/markdown; charset=utf-8", extensions: ["md", "markdown"] },
@@ -141,7 +143,7 @@ export function runCreateFile({ filename, format, content }) {
 export const createFileTool = {
   name: "create_file",
   description:
-    "Create a downloadable file for the user (md, txt, csv, json or html) with the exact content you provide. Use it when the user asks for a file, document, table/CSV, data/JSON or a small web page. The file is attached to your reply; mention its name in your final answer.",
+    "Create a real downloadable file for the user (md, txt, csv, json or html) with the exact content you provide. The backend stores/signs and verifies it, returning a file id and download URL; only claim success from that result. Use it when the user asks for a file, document, table/CSV, data/JSON or a small web page/app. Mention its name and download link in your final answer.",
   risk: "artifact",
   permission: { level: "artifact", requiresApproval: false },
   untrustedOutput: false,
@@ -157,5 +159,15 @@ export const createFileTool = {
   },
   isConfigured: (env) => env?.ALWAKIL_CREATE_FILE !== "false",
   validate: (args) => args,
-  handler: async (args) => runCreateFile(args),
+  handler: async (args, ctx) => {
+    const result = runCreateFile(args);
+    const stored = await storeFile(ctx?.env, result.artifact, ctx?.origin);
+    Object.assign(result.artifact, stored);
+    result.message =
+      `Created and verified ${result.artifact.filename} ` +
+      `(${result.artifact.sizeBytes} bytes, sha256 ${stored.sha256.slice(0, 12)}…, ` +
+      `storage: ${stored.storage}, expires ${stored.expiresAt}). ` +
+      `The download button is attached; mention the file name, do not invent a link.`;
+    return result;
+  },
 };

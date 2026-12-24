@@ -212,7 +212,7 @@
     saveJSON(CHATS_KEY, chats.map(function (c) {
       return Object.assign({}, c, { messages: c.messages.map(function (m) {
         return m.artifacts ? Object.assign({}, m, {
-          artifacts: m.artifacts.map(function (a) { return persistedArtifact(a); })
+          artifacts: m.artifacts.map(function (a) { return persistedArtifact(a); }).filter(Boolean)
         }) : m;
       }) });
     }));
@@ -702,12 +702,21 @@
     else if (raw.content != null && typeof raw.content === "object") {
       try { content = JSON.stringify(raw.content, null, 2); } catch (e) { return null; }
     } else if (raw.content != null) content = String(raw.content);
-    if (!content && !raw.contentOmitted) return null;
+    var downloadUrl = cleanTaskStr(raw.downloadUrl || raw.url, 40000);
+    if (downloadUrl && !/^\/api\/files\/[A-Za-z0-9-]+\?t=[A-Za-z0-9_.-]+$/.test(downloadUrl)
+        && downloadUrl.indexOf(location.origin + "/api/files/") !== 0) downloadUrl = "";
+    if (!content && !raw.contentOmitted && !downloadUrl) return null;
     var mime = cleanTaskStr(raw.mime || raw.mimeType, 100).toLowerCase();
     if (!/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(;.*)?$/.test(mime)) mime = "text/plain";
     /* Frontend name/mime, backend filename/mimeType: accept both so a
        created file always downloads under its real name and type. */
     var out = { name: sanitizeArtifactName(raw.name || raw.filename), mime: mime, content: content };
+    if (downloadUrl) out.downloadUrl = downloadUrl;
+    if (typeof raw.id === "string" && /^[A-Za-z0-9-]{1,80}$/.test(raw.id)) out.id = raw.id;
+    if (typeof raw.expiresAt === "string" && isFinite(Date.parse(raw.expiresAt))) out.expiresAt = raw.expiresAt.slice(0, 40);
+    if (typeof raw.sizeBytes === "number") out.size = raw.sizeBytes;
+    else if (typeof raw.size === "number") out.size = raw.size;
+    if (raw.verified === true) out.verified = true;
     if (raw.encoding === "base64") out.encoding = "base64";
     if (forStorage && (raw.contentOmitted || content.length > MAX_ARTIFACT_PERSIST_CHARS)) {
       out.content = ""; out.contentOmitted = true;
@@ -725,7 +734,20 @@
     });
     return out;
   }
-  function persistedArtifact(a) { return sanitizeArtifact(a, true) || a; }
+  function persistedArtifact(a) { return sanitizeArtifact(a, true); }
+  function artifactUrlLive(a) {
+    return !!(a && a.downloadUrl && (!a.expiresAt || Date.parse(a.expiresAt) > Date.now()));
+  }
+  function mergeArtifact(list, artifact) {
+    var key = artifact.id || artifact.name, existing = null;
+    var out = (list || []).filter(function (a) {
+      if ((a.id || a.name) === key) { existing = a; return false; }
+      return true;
+    });
+    out.push(existing ? Object.assign({}, existing, artifact,
+      { content: artifact.content || existing.content || "" }) : artifact);
+    return out;
+  }
   function formatBytes(n) {
     if (!n) return "";
     if (n < 1024) return n + " B";
@@ -733,6 +755,12 @@
     return (n / (1024 * 1024)).toFixed(1) + " MB";
   }
   function downloadArtifact(artifact) {
+    if (artifactUrlLive(artifact)) {
+      var link = document.createElement("a");
+      link.href = artifact.downloadUrl; link.download = artifact.name;
+      document.body.appendChild(link); link.click(); link.remove();
+      return;
+    }
     if (!artifact || artifact.contentOmitted || !artifact.content) return;
     var parts = [artifact.content];
     if (artifact.encoding === "base64") {
@@ -760,12 +788,12 @@
     var meta = document.createElement("span"); meta.className = "task-artifact-meta";
     var name = document.createElement("strong"); name.textContent = artifact.name; name.dir = "auto";
     var sub = document.createElement("small");
-    sub.textContent = artifact.contentOmitted ? t("artifactTooLargeStored")
+    sub.textContent = artifact.contentOmitted && !artifactUrlLive(artifact) ? t("artifactTooLargeStored")
       : t("downloadArtifact") + (formatBytes(artifact.content.length)
           ? " · " + formatBytes(artifact.content.length) : "");
     meta.append(name, sub);
     b.append(icon, meta);
-    if (artifact.contentOmitted) { b.disabled = true; b.title = t("artifactTooLargeStored"); }
+    if (artifact.contentOmitted && !artifactUrlLive(artifact)) { b.disabled = true; b.title = t("artifactTooLargeStored"); }
     else {
       b.setAttribute("aria-label", t("downloadArtifact") + ": " + artifact.name);
       b.addEventListener("click", function () { downloadArtifact(artifact); });
@@ -925,8 +953,7 @@
     (artifacts || []).forEach(function (a) {
       var clean = persistedArtifact(a);
       if (!clean) return;
-      merged = merged.filter(function (x) { return x.name !== clean.name; });
-      merged.push(clean);
+      merged = mergeArtifact(merged, clean);
     });
     var entry = Object.assign({}, task, {
       prompt: (existing && existing.prompt) || cleanTaskStr(prompt, 300),
@@ -1741,8 +1768,7 @@
       var artifact = sanitizeArtifact(rawArtifact, false);
       if (!artifact) return;
       assistant.artifacts = assistant.artifacts || [];
-      assistant.artifacts = assistant.artifacts.filter(function (a) { return a.name !== artifact.name; });
-      assistant.artifacts.push(artifact);
+      assistant.artifacts = mergeArtifact(assistant.artifacts, artifact);
       assistant.artifacts = assistant.artifacts.slice(0, 10);
       if (assistant.task) upsertTaskHistory(assistant.task, assistant.artifacts, promptText);
       updateStreamingTaskDom(chat, assistant);
@@ -2314,7 +2340,7 @@
             var out = { role: m.role, content: m.content };
             if (m.attachments) out.attachments = m.attachments;
             if (m.task) out.task = m.task;
-            if (m.artifacts) out.artifacts = m.artifacts.map(function (a) { return persistedArtifact(a); });
+            if (m.artifacts) out.artifacts = m.artifacts.map(function (a) { return persistedArtifact(a); }).filter(Boolean);
             return out;
           }) };
       }),
