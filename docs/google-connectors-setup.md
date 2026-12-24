@@ -1,18 +1,29 @@
-# Fteen Google connectors — owner setup (free, read-only first)
+# Fteen Google connectors — owner setup (free, read + manage)
 
 Code is deployed and **dormant** until every item below exists. Guest use
 and email accounts are unaffected. Each service (Gmail, Calendar, Drive)
 is a separate Google consent and can be disconnected separately.
-Fteen reads a service **only** when the signed-in user explicitly asks
-for that service in chat; there are no write/send/delete scopes.
+Fteen reads/manages a service **only** when the signed-in user
+explicitly asks for that service in chat. Reads and reversible writes
+(draft, new event/file, trash, labels) run directly on that request;
+sending, permanent deletion, and editing existing content run only
+after the user approves the background task (approval record verified
+server-side for the gated step). Every write is verified by reading
+the result back before success is reported.
 
-## Scopes (least privilege, read-only)
+## Scopes (least privilege for management)
 
-| Service | Scope | Google tier |
+| Service | Scope | Why |
 |---|---|---|
-| Gmail | `https://www.googleapis.com/auth/gmail.readonly` | Restricted |
-| Calendar | `https://www.googleapis.com/auth/calendar.events.readonly` | Sensitive |
-| Drive | `https://www.googleapis.com/auth/drive.readonly` | Restricted |
+| Gmail | `https://www.googleapis.com/auth/gmail.modify` | Read/compose/send/drafts/trash/labels, short of permanent message deletion (the broad full-mailbox scope is deliberately not requested; trash is the delete path, drafts delete permanently under modify). Restricted tier. |
+| Calendar | `https://www.googleapis.com/auth/calendar.events.owned` | Events on calendars the user owns only — narrower than full calendar access. |
+| Drive | `https://www.googleapis.com/auth/drive` | Full Drive is required to update/trash arbitrary existing files the user names; `drive.file` only covers app-created/picker files. Restricted tier — verification + CASA before public launch. Approval gates bound its use. |
+
+**Upgrading existing read-only connections:** add the three scopes
+above in Google Auth Platform → Data access, then each user taps
+Reconnect in Fteen (status shows "upgrade to manage" until they do).
+Old read-only grants keep reading; manage tools refuse until upgraded.
+Never silently widen consent.
 
 Plus `openid` + `email` to label the connected account. Read-only does
 **not** avoid Google verification for Gmail/Drive: restricted scopes
@@ -42,7 +53,7 @@ refresh tokens stored only as AES-256-GCM ciphertext).
 4. Audience: External, **Testing**; add yourself (and beta testers) as
    test users.
 5. Data access: add only the five scopes in the table above
-   (`openid`, `email`, and the three read-only scopes).
+   (`openid`, `email`, and the three manage scopes).
 6. Clients → Create client → **Web application**:
    - Authorized redirect URI (exact):
      `https://alwakil.pages.dev/api/connectors/google/callback`
@@ -55,9 +66,14 @@ Pages → alwakil → Settings → Variables and secrets (Production), add
 each **individually** (never PATCH env vars echoing existing secret
 names — see AGENTS.md outage lesson):
 
-- `GOOGLE_OAUTH_CLIENT_ID` (secret)
-- `GOOGLE_OAUTH_CLIENT_SECRET` (secret)
-- `GOOGLE_CONNECTOR_ENCRYPTION_KEY` (secret): 32 random bytes, base64.
+Choose type **Secret**, not Text, for every value below (Text values
+are readable by anyone with dashboard access; convert existing Text
+variables — including Supabase service-role and provider keys — to
+Secret, one at a time, then redeploy and live-test):
+
+- `GOOGLE_OAUTH_CLIENT_ID` (Secret)
+- `GOOGLE_OAUTH_CLIENT_SECRET` (Secret)
+- `GOOGLE_CONNECTOR_ENCRYPTION_KEY` (Secret): 32 random bytes, base64.
   Generate it yourself, e.g. `openssl rand -base64 32`, and store a
   backup in your password manager. Losing/rotating it makes stored
   refresh tokens unreadable (users simply reconnect; no data loss).
@@ -76,10 +92,12 @@ Redeploy, then verify: `/api/config` shows
 1. Sign in to Fteen with email.
 2. Ideas → Connect your world → Connect Gmail → Google consent
    (Testing warning is expected) → back to Ideas, "Connected ·
-   read-only".
+   manages with your approval".
 3. Ask explicitly: "لخّص آخر رسائل بريدي في Gmail" /
+   "أنشئ مسودة إيميل…" (direct) / "احذف المسودات غير اللازمة"
+   (background task, approval before deletion) /
    "What is on my calendar this week?" / "Search my Drive files for …".
-   Without explicitly naming the service, Fteen must not read it.
+   Without explicitly naming the service, Fteen must not touch it.
 4. Profile → Connected apps → Disconnect; confirm Google Account →
    Third-party access no longer lists that grant.
 5. Repeat per service. Calendar/Drive/Gmail disconnect independently.

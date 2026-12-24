@@ -195,7 +195,7 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
   }
   if (off.length > 0) {
     parts.push(
-      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending and no write actions in the user's accounts; Google connector reads and schedule writes only when listed above and explicitly requested; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
+      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending; Google connector reads/writes and schedule writes only when listed above and explicitly requested, with send/delete/edit gated by user approval; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
     );
   }
   parts.push(

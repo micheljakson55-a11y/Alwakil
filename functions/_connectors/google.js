@@ -1,4 +1,4 @@
-// Google connectors (Gmail / Calendar / Drive), read-only first.
+// Google connectors (Gmail / Calendar / Drive): read + manage.
 //
 // Security contract:
 // - OAuth authorization-code flow with PKCE (S256) + single-use state.
@@ -13,19 +13,34 @@
 import { envString } from "../_security/flags.js";
 import { supabaseConfig, supabaseRest } from "../_security/supabase.js";
 
+// Least-privilege manage scopes (2026-12-24 owner decision: Fteen is
+// a controller/manager after explicit consent, not read-only):
+// - gmail.modify: read/compose/send/drafts/trash/labels, short of
+//   permanent message deletion (that needs the broad full-mailbox
+//   scope, deliberately NOT requested; trash is the delete path,
+//   drafts can be permanently deleted under modify).
+// - calendar.events.owned: events on calendars the user owns only.
+// - drive: full Drive is required to update/trash arbitrary existing
+//   files the user names; drive.file only covers app-created or
+//   picker-selected files. This is a restricted scope: Google
+//   verification + CASA are required before public launch, and the
+//   UI/docs say so. Approval gates in the tool layer bound its use.
+// readScope keeps pre-upgrade read-only grants readable until the
+// user reconnects; manage tools require `scope`.
 export const GOOGLE_SERVICES = Object.freeze({
   gmail: Object.freeze({
-    scope: "https://www.googleapis.com/auth/gmail.readonly",
+    scope: "https://www.googleapis.com/auth/gmail.modify",
+    readScope: "https://www.googleapis.com/auth/gmail.readonly",
     label: "Gmail",
   }),
   calendar: Object.freeze({
-    // Narrower than calendar.readonly: events only, no calendar
-    // settings/list management.
-    scope: "https://www.googleapis.com/auth/calendar.events.readonly",
+    scope: "https://www.googleapis.com/auth/calendar.events.owned",
+    readScope: "https://www.googleapis.com/auth/calendar.events.readonly",
     label: "Google Calendar",
   }),
   drive: Object.freeze({
-    scope: "https://www.googleapis.com/auth/drive.readonly",
+    scope: "https://www.googleapis.com/auth/drive",
+    readScope: "https://www.googleapis.com/auth/drive.readonly",
     label: "Google Drive",
   }),
 });
@@ -88,8 +103,8 @@ export function googleConfig(env, requestUrl = "") {
 export function publicGoogleConfig(env) {
   const cfg = googleConfig(env, "https://alwakil.pages.dev/");
   return cfg.configured
-    ? { enabled: true, services: [...GOOGLE_SERVICE_IDS], readOnly: true }
-    : { enabled: false, services: [...GOOGLE_SERVICE_IDS], readOnly: true,
+    ? { enabled: true, services: [...GOOGLE_SERVICE_IDS], readOnly: false, manages: true }
+    : { enabled: false, services: [...GOOGLE_SERVICE_IDS], readOnly: false, manages: true,
         accountsConfigured: cfg.accountsConfigured };
 }
 
@@ -220,7 +235,7 @@ async function fetchGoogleIdentity(accessToken, fetchImpl) {
     { headers: { Authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new Error("identity_failed");
   const me = await res.json();
-  if (!me?.sub) throw new Error("identity_failed");
+  if (!me?.sub || me.email_verified === false) throw new Error("identity_failed");
   return { sub: String(me.sub),
     email: typeof me.email === "string" ? me.email.slice(0, 320) : "" };
 }
@@ -294,14 +309,21 @@ export async function googleConnectionStatus(env, userId, fetchImpl = fetch) {
   const rows = await readRows(env, userId, fetchImpl);
   const byService = new Map(rows.map((r) => [r.service, r]));
   return {
-    enabled: true, readOnly: true,
+    enabled: true, readOnly: false, manages: true,
     connections: GOOGLE_SERVICE_IDS.map((service) => {
       const row = byService.get(service);
-      return row
-        ? { service, connected: true, email: row.google_email || "",
-            scopes: row.scopes || [], connectedAt: row.connected_at,
-            needsReconnect: row.last_error === "invalid_grant" }
-        : { service, connected: false };
+      if (!row) return { service, connected: false };
+      const scopes = row.scopes || [];
+      const canManage = scopes.includes(GOOGLE_SERVICES[service].scope);
+      const canRead = canManage ||
+        scopes.includes(GOOGLE_SERVICES[service].readScope);
+      // A pre-upgrade read-only grant is connected but must reconnect
+      // to grant manage scopes; never silently pretend writes work.
+      const upgradeNeeded = !canManage;
+      return { service, connected: true, email: row.google_email || "",
+        scopes, connectedAt: row.connected_at, canRead, canManage,
+        upgradeNeeded,
+        needsReconnect: row.last_error === "invalid_grant" || upgradeNeeded };
     }),
   };
 }
@@ -364,7 +386,7 @@ export async function deleteAllGoogleConnections(env, userId,
 
 // Mint a short-lived access token for one connected service.
 // Throws coded errors the tool layer turns into honest messages.
-export async function googleAccessToken(env, { userId, service, signal },
+export async function googleAccessToken(env, { userId, service, signal, mode = "manage" },
   fetchImpl = fetch) {
   const cfg = googleConfig(env, "https://alwakil.pages.dev/");
   if (!cfg.configured) throw Object.assign(
@@ -372,9 +394,13 @@ export async function googleAccessToken(env, { userId, service, signal },
   const [row] = await readRows(env, userId, fetchImpl, service);
   if (!row) throw Object.assign(new Error("not_connected"),
     { code: "not_connected", service });
-  if (!(row.scopes || []).includes(GOOGLE_SERVICES[service].scope)) {
+  const grantedScopes = row.scopes || [];
+  const canManage = grantedScopes.includes(GOOGLE_SERVICES[service].scope);
+  const canRead = canManage ||
+    grantedScopes.includes(GOOGLE_SERVICES[service].readScope);
+  if (mode === "read" ? !canRead : !canManage) {
     throw Object.assign(new Error("scope_not_granted"),
-      { code: "scope_not_granted", service });
+      { code: "scope_not_granted", service, upgradeNeeded: canRead && !canManage });
   }
   let refresh;
   try {
@@ -422,26 +448,59 @@ export async function googleAccessToken(env, { userId, service, signal },
 // service/data. OAuth consent is standing permission to connect;
 // this is per-request approval to read. Negations fail closed.
 const SERVICE_SIGNALS = {
-  gmail: /\b(gmail|inbox|e-?mail|mail)\b|بريد|إيميل|ايميل|رسائل(?:ي)?\s*(?:في\s*)?(?:البريد|الجيميل)|جيميل/i,
-  calendar: /\b(calendar|schedule|appointments?|meetings?|events?)\b|تقويم|مواعيد|موعدي|اجتماعات|جدول(?:ي)?\s*(?:اليوم|الأسبوع|الاسبوع)?/i,
-  drive: /\b(google\s+drive|drive|my\s+(?:files?|documents?|docs?))\b|درايف|ملفاتي|مستنداتي|ملف(?:ات)?\s+(?:في\s+)?(?:درايف|Drive)/i,
+  gmail: /\b(gmail|inbox|e-?mail|mail|drafts?)\b|بريد|إيميل|ايميل|رسائل(?:ي)?\s*(?:في\s*)?(?:البريد|الجيميل)|جيميل|مسودات|مسودة/i,
+  calendar: /\b(calendar|appointments?|meetings?|events?)\b|تقويم|مواعيد|موعدي|اجتماعات/i,
+  drive: /\b(google\s+drive|drive)\b|درايف/i,
 };
+// "my files/documents" alone is ambiguous (could mean Fteen files);
+// it approves Drive only with an explicit Drive/manage cue below.
+const DRIVE_OBJECT = /\bmy\s+(?:files?|documents?|docs?)\b|ملفاتي|مستنداتي|ملف(?:ات)?\s+(?:في\s+)?(?:درايف|Drive)/i;
 const READ_NEGATION =
   /\b(?:don'?t|do not|never|without)\b[^.\n]{0,40}\b(?:read|check|open|search|access|look)\b|(?:لا|بدون)\s*(?:تقرأ|تفحص|تفتح|تبحث|تصل|تشيك|تطّلع|تطلع)/i;
+const WRITE_NEGATION =
+  /\b(?:don'?t|do not|never|without|not yet)\b[^.\n]{0,40}\b(?:send|delete|trash|remove|create|update|edit|change|move|label|archive)\b|(?:لا|بدون)\s*(?:ترسل|تحذف|تمسح|تنشئ|تعدّل|تعدل|تغيّر|تغير|تنقل|تأرشف)/i;
+// A write is approved per service only when the user's own words pair
+// that service/object with a manage verb. Mentioning mail while
+// asking to draft text in chat, or "schedule a reminder", approves
+// nothing here (schedule tools have their own gate).
+const WRITE_SIGNALS = {
+  gmail: /\b(?:send|draft|create|delete|trash|remove|clean\s*up|organize|organise|label|archive|star|mark|reply|forward)\b[^.\n]{0,60}\b(?:e-?mail|mail|gmail|inbox|drafts?|messages?)\b|\b(?:e-?mail|gmail)\b[^.\n]{0,40}\b(?:send|delete|trash|label|archive)\b|(?:أرسل|ارسل|ابعث|احذف|امسح|نظّف|نظف|صنّف|صنف|أرشف|ارشيف|أنشئ|انشئ|جهّز|جهز)[^.\n]{0,50}(?:إيميل|ايميل|بريد|جيميل|مسودات|مسودة|رسائل)/i,
+  calendar: /\b(?:create|add|schedule|book|update|edit|change|move|reschedule|delete|remove|cancel)\b[^.\n]{0,60}\b(?:calendar|event|meeting|appointment)\b|(?:أنشئ|انشئ|أضف|اضف|احجز|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|ألغِ|الغِ|الغي)[^.\n]{0,50}(?:تقويم|موعد|اجتماع|حدث)/i,
+  drive: /\b(?:create|upload|update|edit|rename|move|trash|delete|remove|organize|organise)\b[^.\n]{0,60}\b(?:drive|file|document|doc|folder)\b|(?:أنشئ|انشئ|ارفع|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|نظّم|نظم)[^.\n]{0,50}(?:درايف|ملف|مستند|مجلد)/i,
+};
 
 export function approvedGoogleServices(text) {
   const value = String(text || "").slice(0, 20_000);
   if (!value.trim() || READ_NEGATION.test(value)) return [];
-  return GOOGLE_SERVICE_IDS.filter((s) => SERVICE_SIGNALS[s].test(value));
+  return GOOGLE_SERVICE_IDS.filter((s) =>
+    SERVICE_SIGNALS[s].test(value) ||
+    (s === "drive" && DRIVE_OBJECT.test(value) &&
+      /\b(?:drive|google)\b|درايف/i.test(value)));
+}
+
+// Services the user explicitly asked Fteen to manage (write) in this
+// request/objective. Sensitive actions additionally need the
+// background-task approval record (see chat.js / idempotency.js).
+export function approvedGoogleWrites(text) {
+  const value = String(text || "").slice(0, 20_000);
+  if (!value.trim() || WRITE_NEGATION.test(value)) return [];
+  return GOOGLE_SERVICE_IDS.filter((s) => WRITE_SIGNALS[s].test(value));
 }
 
 export function normalizeConnectorContext(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   if (typeof value.userId !== "string" || !value.userId ||
       value.userId.length > 200) return null;
-  const approved = Array.isArray(value.approvedServices)
-    ? [...new Set(value.approvedServices.filter(isGoogleService))] : [];
-  if (!approved.length) return null;
+  const pick = (list) => Array.isArray(list)
+    ? [...new Set(list.filter(isGoogleService))] : [];
+  const approved = pick(value.approvedServices);
+  const write = pick(value.writeServices);
+  // Sensitive write approval can only narrow the write set.
+  const sensitive = pick(value.sensitiveServices)
+    .filter((s) => write.includes(s));
+  if (!approved.length && !write.length) return null;
   return Object.freeze({ userId: value.userId,
-    approvedServices: Object.freeze(approved) });
+    approvedServices: Object.freeze(approved),
+    writeServices: Object.freeze(write),
+    sensitiveServices: Object.freeze(sensitive) });
 }

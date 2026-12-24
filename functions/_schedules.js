@@ -210,6 +210,12 @@ export function nextOccurrence(schedule, afterMs) {
     second: anchor.second || 0 };
 
   if (recurrence === "daily") {
+    // Phase from the anchor date so interval>1 survives missed runs.
+    const dayMs = 86_400_000;
+    const anchorDay = Date.UTC(anchor.year, anchor.month - 1, anchor.day);
+    let thisDay = Date.UTC(local.year, local.month - 1, local.day);
+    const offset = ((Math.round((thisDay - anchorDay) / dayMs) % interval) + interval) % interval;
+    if (offset) { local = addLocalDays(local, interval - offset); thisDay += (interval - offset) * dayMs; }
     let candidate = zonedTimeToUtc(local, timezone);
     while (candidate.getTime() <= afterMs) {
       local = addLocalDays(local, interval);
@@ -241,8 +247,11 @@ export function nextOccurrence(schedule, afterMs) {
   }
   if (recurrence === "monthly") {
     const anchorDay = anchor.day;
-    let cursor = { ...local, day: Math.min(anchorDay,
-      new Date(Date.UTC(local.year, local.month, 0)).getUTCDate()) };
+    const monthDiff = (local.year - anchor.year) * 12 + (local.month - anchor.month);
+    const mOffset = ((monthDiff % interval) + interval) % interval;
+    const startLocal = mOffset ? addLocalMonths(local, interval - mOffset, anchorDay) : local;
+    let cursor = { ...startLocal, day: Math.min(anchorDay,
+      new Date(Date.UTC(startLocal.year, startLocal.month, 0)).getUTCDate()) };
     for (let i = 0; i < 48; i++) {
       const candidate = zonedTimeToUtc(cursor, timezone);
       if (candidate.getTime() > afterMs) return candidate;

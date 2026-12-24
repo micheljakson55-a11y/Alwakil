@@ -34,14 +34,17 @@ const SCOPE_KEY_RE = /^[A-Za-z0-9:_-]{8,200}$/;
 
 // Call ONLY after exact claimed-step verification (idempotency.js).
 // This constructor checks shape; it does not verify the task itself.
-export function backgroundProjectContext({ ownerId, taskId, stepId, scopeKey } = {}) {
+export function backgroundProjectContext({ ownerId, taskId, stepId, scopeKey, taskApproved } = {}) {
   if (!isValidGuestId(ownerId) ||
       typeof taskId !== "string" || !TASK_ID_RE.test(taskId) ||
       typeof stepId !== "string" || !STEP_ID_RE.test(stepId) ||
       typeof scopeKey !== "string" || !SCOPE_KEY_RE.test(scopeKey)) {
     return null;
   }
-  return Object.freeze({ ownerId, taskId, stepId, scopeKey, mode: "background" });
+  // taskApproved is set ONLY by idempotency.js after verifying the
+  // approval record (decision/hash/expiry/gated step) for this step.
+  return Object.freeze({ ownerId, taskId, stepId, scopeKey,
+    taskApproved: taskApproved === true, mode: "background" });
 }
 
 // Call ONLY with the payload sessionFromRequest returned (signature

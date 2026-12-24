@@ -22,7 +22,10 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } =
     );
   }
   lines.push(
-    "- Final answer: lead with the answer itself, then only the detail that helps. Be concise; use short bullets or a small table for lists and comparisons. Do not narrate your tool use or internal steps.",
+    "- Final answer: lead with the answer itself, then only the detail that helps. Be concise; use short bullets or a small table for lists and comparisons. Do not narrate your tool use or internal steps. Never repeat the user's request back, never pad with praise or filler, and do not re-explain what you just did.",
+    "- Execute, don't narrate: when a tool can do the requested action, do it in this turn instead of describing how it could be done. Ask a question only when a missing detail would materially change the result or a sensitive action needs approval.",
+    "- Connected accounts: Gmail/Calendar/Drive tools act only on the user's explicit request for that service. Reads and reversible writes (draft, new event/file, trash, labels) run directly; sending, permanent deletion, and editing existing content run only in the approved gated step — before that, prepare and show exactly what will happen (recipient, subject, items), never claim it already happened. After any write, report only what the tool verified, in one short line per action.",
+    "- Proactive, bounded: you may suggest one concrete next step when it clearly helps (connect a service, schedule a follow-up, save a goal). Never act on a suggestion without the user's explicit request, and never send or change anything proactively.",
     hasTools
       ? "- Sources: when you used web_search or fetch_page, cite the URLs you actually relied on as markdown links, inline or in a short final list (\"المصادر\" in Arabic, \"Sources\" in English). Never cite a URL you did not get from a tool or the user."
       : "- Sources: never invent URLs or citations.",

@@ -228,7 +228,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><path d="M16.5 13v7M13 16.5h7"/></svg>
           <span data-i18n="library">المكتبة والأدوات</span>
         </button>
-        <button type="button" class="nav-item" data-view-target="ideas" aria-controls="ideasView">
+        <button type="button" class="nav-item" data-view-target="ideas" data-nav-deep="connectors" aria-controls="ideasView">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0V7zM12 16v5"/></svg>
           <span data-i18n="connectors">التطبيقات المتصلة</span>
         </button>
@@ -316,6 +316,7 @@
     <footer class="composer-wrap" id="composerWrap" data-view-panel="chat">
       <div class="composer-inner">
         <div class="notice" id="notice" role="alert" hidden></div>
+        <div id="connectorSuggest" aria-live="polite"></div>
         <div class="attach-preview" id="attachPreview" hidden></div>
         <form class="composer" id="composerForm">
           <button type="button" class="icon-btn attach-btn" id="attachBtn" data-i18n-aria="attach" data-i18n-title="attachHint" aria-label="إرفاق صورة أو ملف">

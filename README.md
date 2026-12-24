@@ -53,10 +53,14 @@ inline-end) via logical CSS properties; only code blocks stay LTR.
   shell changes; users get an in-app update banner.
 - **Guest identity + optional accounts**: a stable anonymous
   `guest-…` id bound to a signed session; server data keys to it.
-  Email accounts (Supabase Auth) and read-only Google connectors are
+  Email accounts (Supabase Auth) and Google connectors (Gmail/
+  Calendar/Drive read + manage, approval-gated sensitive writes) are
   built and dormant until configured (`docs/accounts-supabase-setup.md`,
-  `docs/google-connectors-setup.md`); first sign-in claims the guest
-  data instead of discarding it.
+  `docs/google-connectors-setup.md`); WhatsApp/Telegram official
+  foundations stay dormant until owner setup
+  (`docs/messaging-connectors-setup.md`). Agent pattern decisions:
+  `docs/agent-patterns-and-decisions.md`. First sign-in claims the
+  guest data instead of discarding it.
 - **Data portability**: Settings → export conversations+prefs as JSON
   (`kind: "alwakil-export"`, versioned), import merges (never overwrites;
   colliding ids are regenerated; imported data is sanitised — roles,

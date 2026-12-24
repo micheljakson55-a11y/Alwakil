@@ -2937,7 +2937,7 @@
         return;
       }
     }
-    if (generating) return;
+    if (generating) { showNotice(t("busyGenerating")); return; }
     if (!text && attachments.length) {
       text = t(attachments.some(function (a) { return a.mimeType.indexOf("image/") === 0; }) ? "promptImage" : "promptFile");
     }
@@ -2954,6 +2954,7 @@
     chat.updatedAt = Date.now();
     lastRequest = { chatId: chat.id, userContent: text, attachments: attachments.slice() };
     saveChats(); savePrefs(); renderHistory(); renderMessages({ scroll: "bottom" });
+    try { document.dispatchEvent(new CustomEvent("fateen:user-message", { detail: { text: text } })); } catch (e) {}
     performRequest(chat, attachments);
   }
 
@@ -3705,10 +3706,35 @@
     var h = document.createElement("h3"); h.textContent = t(titleKey); sec.appendChild(h);
     return sec;
   }
-  function startPrompt(prompt) { setView("chat"); sendMessage(prompt, []); }
+  function startPrompt(prompt) {
+    setView("chat");
+    if (generating) { showNotice(t("busyGenerating")); return; }
+    sendMessage(prompt, []);
+  }
+  function captureProductFocus(box) {
+    var scroller = box.closest("[data-view-panel]") || box;
+    var active = document.activeElement;
+    return { scrollTop: scroller.scrollTop, scroller: scroller,
+      addInput: !!(active && box.contains(active) &&
+        active.classList && active.classList.contains("input")),
+      goalId: active && active.dataset ? active.dataset.goalId : null };
+  }
+  function restoreProductFocus(box, saved) {
+    if (!saved) return;
+    saved.scroller.scrollTop = saved.scrollTop;
+    if (saved.addInput) {
+      var input = box.querySelector(".product-add .input");
+      if (input) input.focus();
+    } else if (saved.goalId) {
+      var toggle = box.querySelector('[data-goal-id="' + saved.goalId + '"]');
+      if (toggle) toggle.focus();
+    }
+  }
   function renderIdeas() {
     if (!els.ideasContent) return;
-    var box = els.ideasContent; box.textContent = "";
+    var box = els.ideasContent;
+    var savedFocus = captureProductFocus(box);
+    box.textContent = "";
     box.appendChild(productHead("ideasTitle", "ideasDesc", "ideasTitle"));
     var start = productSection("ideasStartNow");
     var grid = document.createElement("div"); grid.className = "idea-grid";
@@ -3723,7 +3749,7 @@
       grid.appendChild(b);
     });
     start.appendChild(grid); box.appendChild(start);
-    var connect = productSection("ideasConnect");
+    var connect = productSection("ideasConnect"); connect.id = "connectorsSection";
     var list = document.createElement("div"); list.className = "connector-list";
     [["gmail","ideaGmailTitle","ideaGmailDesc"],
      ["calendar","ideaCalendarTitle","ideaCalendarDesc"],
@@ -3783,6 +3809,7 @@
       row.append(text, go, del); saved.appendChild(row);
     });
     box.appendChild(saved);
+    restoreProductFocus(box, savedFocus);
   }
   function allKnownTasks() {
     var byId = {}, out = [];
@@ -3795,7 +3822,9 @@
   }
   function renderGoals() {
     if (!els.goalsContent) return;
-    var box = els.goalsContent; box.textContent = "";
+    var box = els.goalsContent;
+    var savedFocus = captureProductFocus(box);
+    box.textContent = "";
     box.appendChild(productHead("goalsTitle", "goalsDesc", "goalsTitle"));
     var tasks = allKnownTasks();
     var summary = CORE && CORE.goalSummary ? CORE.goalSummary(savedGoals, tasks)
@@ -3831,7 +3860,7 @@
       var row = document.createElement("div");
       row.className = "saved-row goal-row" + (goal.done ? " is-done" : "");
       var toggle = document.createElement("button"); toggle.type = "button";
-      toggle.className = "goal-check"; toggle.textContent = goal.done ? "✓" : "";
+      toggle.className = "goal-check"; toggle.dataset.goalId = goal.id; toggle.textContent = goal.done ? "✓" : "";
       toggle.setAttribute("aria-label", t(goal.done ? "goalReopen" : "goalDone"));
       toggle.addEventListener("click", function () {
         goal.done = !goal.done; saveJSON(GOALS_KEY, savedGoals); renderGoals();
@@ -3869,6 +3898,7 @@
       missions.appendChild(row);
     });
     box.appendChild(missions);
+    restoreProductFocus(box, savedFocus);
   }
 
   /* ---------------- primary views: Chat / Ideas / Goals ----------------
@@ -3876,7 +3906,8 @@
      message DOM, history and streaming all survive untouched. */
   function syncViewChrome() {
     document.querySelectorAll("[data-view-target]").forEach(function (btn) {
-      var active = btn.getAttribute("data-view-target") === currentView;
+      var active = !btn.hasAttribute("data-nav-deep") &&
+        btn.getAttribute("data-view-target") === currentView;
       btn.classList.toggle("is-active", active);
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
@@ -3908,7 +3939,8 @@
       panel.hidden = panel.getAttribute("data-view-panel") !== view;
     });
     document.querySelectorAll("[data-view-target]").forEach(function (btn) {
-      var active = btn.getAttribute("data-view-target") === view;
+      var active = !btn.hasAttribute("data-nav-deep") &&
+        btn.getAttribute("data-view-target") === view;
       btn.classList.toggle("is-active", active);
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
@@ -3965,8 +3997,17 @@
   els.sidebar.addEventListener("click", function (e) {
     var btn = e.target.closest ? e.target.closest("[data-view-target]") : null;
     if (!btn) return;
-    setView(btn.getAttribute("data-view-target"));
-    closeSidebar();
+    var deep = btn.getAttribute("data-nav-deep");
+    if (deep && currentView === btn.getAttribute("data-view-target")) {
+      closeSidebar();
+    } else {
+      setView(btn.getAttribute("data-view-target"));
+      closeSidebar();
+    }
+    if (deep === "connectors") {
+      var section = document.getElementById("connectorsSection");
+      if (section) section.scrollIntoView({ block: "start" });
+    }
   });
 
   /* ---------------- sidebar & panels ---------------- */
@@ -3984,11 +4025,24 @@
     els.sidebar.classList.add("open"); els.scrim.hidden = false;
     els.menuBtn.setAttribute("aria-expanded", "true");
     syncSidebarInert();
+    if (window.innerWidth < 900) {
+      var main = document.querySelector(".main");
+      if (main && "inert" in main) main.inert = true;
+      var first = els.sidebar.querySelector(".nav-item");
+      if (first) first.focus();
+    }
   }
   function closeSidebar() {
+    var wasOpen = els.sidebar.classList.contains("open");
     els.sidebar.classList.remove("open"); els.scrim.hidden = true;
     els.menuBtn.setAttribute("aria-expanded", "false");
+    var main = document.querySelector(".main");
+    if (main && "inert" in main) main.inert = false;
     syncSidebarInert();
+    if (wasOpen && window.innerWidth < 900 &&
+        els.sidebar.contains(document.activeElement)) {
+      els.menuBtn.focus();
+    }
   }
   window.addEventListener("resize", syncSidebarInert);
   /* Panel state + Android/browser Back integration: opening a panel pushes

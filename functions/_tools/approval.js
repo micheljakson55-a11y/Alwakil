@@ -24,7 +24,11 @@
 // to a consequential browser click/type: it is refused with
 // approval_required, never silently performed.
 
-const ALLOWED_LEVELS = new Set(["read", "artifact", "browser", "code", "connector_read", "schedule_write"]);
+// connector_write / connector_sensitive are allowed at this layer
+// only because the handler gate re-checks server-side context the
+// model cannot supply: explicit per-request manage approval, and for
+// sensitive actions the user's approved background-task record.
+const ALLOWED_LEVELS = new Set(["read", "artifact", "browser", "code", "connector_read", "connector_write", "connector_sensitive", "schedule_write"]);
 
 export function toolPermissionLevel(tool) {
   return tool?.permission?.level || tool?.risk || "external";
@@ -51,7 +55,7 @@ export function evaluateApproval({ tool, args, browserElement, pageUrl } = {}) {
     }
   }
   if (ALLOWED_LEVELS.has(level) && !tool.permission?.requiresApproval) {
-    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : level === "connector_read" ? "connector_explicit_request_gate" : level === "schedule_write" ? "schedule_explicit_request_gate" : "artifact_only" };
+    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : level.startsWith("connector_") ? "connector_explicit_request_gate" : level === "schedule_write" ? "schedule_explicit_request_gate" : "artifact_only" };
   }
   return {
     decision: "needs_approval",

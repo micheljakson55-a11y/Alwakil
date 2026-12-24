@@ -64,8 +64,18 @@ const CONSEQUENTIAL = [
   {
     action: "delete_data",
     patterns: [
-      /\b(?:delete|erase|wipe|remove)\b[^.\n]{0,60}\b(?:all|my|the|this|that|account|data|files?|messages?|records?|everything)\b/i,
-      /(?:احذف|امسح|ازيل|أزل)[^.\n]{0,40}(?:كل|بياناتي|البيانات|حسابي|الحساب|الملفات|الرسائل|كل شيء)/,
+      /\b(?:delete|erase|wipe|remove|clean\s*up)\b[^.\n]{0,60}\b(?:all|my|the|this|that|account|data|files?|messages?|records?|everything|drafts?|events?|meetings?|appointments?)\b/i,
+      /(?:احذف|امسح|ازيل|أزل|نظّف|نظف)[^.\n]{0,40}(?:كل|بياناتي|البيانات|حسابي|الحساب|الملفات|الرسائل|كل شيء|المسودات|مسودات|مسودة|الموعد|موعد|الاجتماع|الملف|ملف)/,
+    ],
+  },
+  {
+    // Editing existing connected content (event/file/draft) is a
+    // sensitive write: approval-gated like send/delete. Creating a
+    // new draft/event/file is reversible and stays direct.
+    action: "edit_connected",
+    patterns: [
+      /\b(?:update|edit|change|reschedule|move|rename)\b[^.\n]{0,60}\b(?:event|meeting|appointment|calendar|drive\s+file|file|document|draft)\b/i,
+      /(?:عدّل|عدل|غيّر|غير|انقل|أعد جدولة|اعد جدولة)[^.\n]{0,40}(?:الموعد|الاجتماع|الحدث|الملف|المستند|المسودة)/,
     ],
   },
   {

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { publicConfig } from "../functions/api/config.js";
 import {
-  approvedGoogleServices, beginGoogleConnect, completeGoogleConnect,
+  approvedGoogleServices, approvedGoogleWrites, beginGoogleConnect, completeGoogleConnect,
   decryptSecret, disconnectGoogle, encryptSecret, googleConfig,
   googleConnectionStatus, GOOGLE_SERVICES,
 } from "../functions/_connectors/google.js";
@@ -105,6 +105,64 @@ function mockFetch(state) {
       state.revoked.push(new URLSearchParams(init.body).get("token"));
       return Response.json({});
     }
+
+    const method = init.method || "GET";
+    if (u.includes("gmail.googleapis.com/gmail/v1/users/me/drafts/send")) {
+      return Response.json({ id: "sent1", threadId: "t9" });
+    }
+    if (u.includes("gmail.googleapis.com/gmail/v1/users/me/messages/send")) {
+      return Response.json({ id: "sent1", threadId: "t9" });
+    }
+    if (u.includes("gmail.googleapis.com/gmail/v1/users/me/messages/sent1")) {
+      return Response.json({ id: "sent1", labelIds: ["SENT"],
+        payload: { headers: [{ name: "Subject", value: "Hello" }] } });
+    }
+    if (/\/drafts\/d1/.test(u)) {
+      if (method === "DELETE") { state.draftDeleted = true; return new Response(null, { status: 204 }); }
+      if (state.draftDeleted) return new Response("gone", { status: 404 });
+      return Response.json({ id: "d1", message: { id: "dm1", snippet: "old",
+        payload: { headers: [{ name: "To", value: "a@b.co" }, { name: "Subject", value: "Old draft" }] } } });
+    }
+    if (u.includes("gmail.googleapis.com/gmail/v1/users/me/drafts")) {
+      if (method === "POST") return Response.json({ id: "d1", message: { id: "dm1" } });
+      return Response.json({ drafts: [{ id: "d1", message: { id: "dm1" } }] });
+    }
+    if (u.includes("/messages/m1/trash")) { state.trashed = true; return Response.json({ id: "m1" }); }
+    if (u.includes("/messages/m1/modify")) {
+      const b = JSON.parse(init.body);
+      state.labels = ["INBOX", ...(b.addLabelIds || [])].filter((l) => !(b.removeLabelIds || []).includes(l));
+      return Response.json({ id: "m1", labelIds: state.labels });
+    }
+    if (u.includes("gmail.googleapis.com/gmail/v1/users/me/labels")) {
+      return Response.json({ id: "Label_1", name: JSON.parse(init.body).name });
+    }
+    if (/calendar\/v3\/calendars\/primary\/events\/e1/.test(u)) {
+      if (method === "DELETE") { state.eventDeleted = true; return new Response(null, { status: 204 }); }
+      if (state.eventDeleted) return new Response("gone", { status: 404 });
+      return Response.json({ id: "e1", summary: state.eventTitle || "Meet",
+        start: { dateTime: "2026-12-25T10:00:00+03:00" },
+        end: { dateTime: "2026-12-25T11:00:00+03:00" } });
+    }
+    if (u.includes("calendar/v3/calendars/primary/events") && method === "POST") {
+      state.eventTitle = JSON.parse(init.body).summary;
+      return Response.json({ id: "e1", summary: state.eventTitle,
+        start: JSON.parse(init.body).start, end: JSON.parse(init.body).end });
+    }
+    if (u.includes("upload/drive/v3/files")) {
+      return Response.json({ id: "f1", name: "notes.txt", mimeType: "text/plain" });
+    }
+    if (/drive\/v3\/files\/f1/.test(u) && method === "PATCH") {
+      const b = JSON.parse(init.body || "{}");
+      if (b.trashed) state.fileTrashed = true;
+      if (b.name) state.fileName = b.name;
+      return Response.json({ id: "f1", name: state.fileName || "notes.txt", trashed: !!state.fileTrashed });
+    }
+    if (/drive\/v3\/files\/f1/.test(u) && method === "DELETE") {
+      state.fileDeleted = true; return new Response(null, { status: 204 });
+    }
+    if (state.fileDeleted && /drive\/v3\/files\/f1/.test(u)) {
+      return new Response("gone", { status: 404 });
+    }
     if (u.includes("gmail.googleapis.com/gmail/v1/users/me/messages?")) {
       assert.equal(init.headers.Authorization, "Bearer google-access-2");
       return Response.json({ messages: [{ id: "m1", threadId: "t1" }] });
@@ -112,7 +170,7 @@ function mockFetch(state) {
     if (u.includes("gmail.googleapis.com/gmail/v1/users/me/messages/m1")) {
       const full = u.includes("format=full");
       return Response.json({ id: "m1", threadId: "t1", snippet: "hello",
-        labelIds: ["INBOX"],
+        labelIds: state.trashed ? ["TRASH"] : (state.labels || ["INBOX"]),
         payload: { mimeType: "text/plain",
           headers: [{ name: "From", value: "x@y.z" },
             { name: "Subject", value: "Hi" }, { name: "Date", value: "today" }],
@@ -133,8 +191,9 @@ function mockFetch(state) {
       return new Response("file contents here");
     }
     if (u.includes("drive/v3/files/f1?")) {
-      return Response.json({ id: "f1", name: "notes.txt",
-        mimeType: "text/plain" });
+      return Response.json({ id: "f1", name: state.fileName || "notes.txt",
+        mimeType: "text/plain", trashed: !!state.fileTrashed,
+        modifiedTime: "2026-12-24T00:00:00Z" });
     }
     return new Response("?", { status: 404 });
   };
@@ -191,8 +250,8 @@ test("OAuth: PKCE+state, single-use, encrypted row, status clean", async () => {
   assert.equal(url.searchParams.get("access_type"), "offline");
   assert.equal(url.searchParams.get("redirect_uri"),
     "https://alwakil.pages.dev/api/connectors/google/callback");
-  assert.ok(url.searchParams.get("scope").includes("gmail.readonly"));
-  assert.ok(!url.searchParams.get("scope").includes("gmail.modify"));
+  assert.ok(url.searchParams.get("scope").includes("gmail.modify"));
+  assert.ok(!url.searchParams.get("scope").includes("auth/mail") && !url.searchParams.get("scope").includes("gmail.readonly"));
   const oauthState = url.searchParams.get("state");
   // State record in KV is ciphertext, no verifier/user plaintext.
   const stored = [...kvMap.values()].join("");
@@ -261,7 +320,7 @@ async function connectedEnv(service = "gmail") {
   return { env, state, f };
 }
 
-test("tools: approval gate, then real read-only reads", async () => {
+test("tools: approval gate, then real reads", async () => {
   const { env, f } = await connectedEnv("gmail");
   const registry = createToolRegistry(googleConnectorTools);
   // No trusted context -> refused, handler never reads.
@@ -272,7 +331,7 @@ test("tools: approval gate, then real read-only reads", async () => {
   await assert.rejects(executeTool(registry,
     { name: "gmail_search", args: {}, env, fetchImpl: f,
       connectorContext: { userId: "user-1", approvedServices: ["calendar"] } }),
-    /did not explicitly approve/);
+    /explicit request/);
   // Model-supplied identity fields are rejected by schema.
   await assert.rejects(executeTool(registry,
     { name: "gmail_search", args: { userId: "user-2" }, env, fetchImpl: f,
@@ -363,9 +422,10 @@ test("schema/docs/UI wiring: service-role table, honest dormant UI", () => {
   assert.match(sql, /fateen_google_connections/);
   assert.match(sql, /revoke all on public\.fateen_google_connections from anon, authenticated/);
   const doc = read("docs/google-connectors-setup.md");
-  assert.match(doc, /gmail\.readonly/);
-  assert.match(doc, /calendar\.events\.readonly/);
-  assert.match(doc, /drive\.readonly/);
+  assert.match(doc, /gmail\.modify/);
+  assert.match(doc, /calendar\.events\.owned/);
+  assert.match(doc, /auth\/drive/);
+  assert.match(doc, /Secret/);
   assert.match(doc, /CASA/);
   assert.match(doc, /Testing/);
   const ui = read("account-sync.js") + read("app.js") + read("i18n.js");
@@ -376,4 +436,149 @@ test("schema/docs/UI wiring: service-role table, honest dormant UI", () => {
   const chat = read("functions/api/chat.js");
   assert.match(chat, /approvedGoogleServices/);
   assert.match(chat, /verifySupabaseUser/);
+});
+
+test("polish wiring: in-chat suggestion, reconnect/disconnect, status errors", () => {
+  const ui = read("account-sync.js") + read("app.js") + read("index.html") + read("i18n.js");
+  assert.match(ui, /connectorSuggest/);
+  assert.match(ui, /fateen:user-message/);
+  assert.match(ui, /connectorNeedsReconnect/);
+  assert.match(ui, /connectorDisconnectConfirm/);
+  assert.match(ui, /connectorStatusError/);
+  assert.match(ui, /scope_not_granted/);
+});
+
+test("writes: explicit manage approval, sensitive needs task approval, verified", async () => {
+  const { env, state, f } = await connectedEnv("gmail");
+  const registry = createToolRegistry(googleConnectorTools);
+  const writeCtx = { userId: "user-1", approvedServices: ["gmail"],
+    writeServices: ["gmail"] };
+  const sensitiveCtx = { ...writeCtx, sensitiveServices: ["gmail"] };
+  // Read approval alone cannot write.
+  await assert.rejects(executeTool(registry,
+    { name: "gmail_create_draft", env, fetchImpl: f,
+      args: { to: "a@b.co", subject: "Hi", bodyText: "x" },
+      connectorContext: { userId: "user-1", approvedServices: ["gmail"] } }),
+    /explicit request/);
+  const draft = await executeTool(registry,
+    { name: "gmail_create_draft", env, fetchImpl: f,
+      args: { to: "a@b.co", subject: "Old draft", bodyText: "x" },
+      connectorContext: writeCtx });
+  assert.equal(draft.verified, true);
+  const drafts = await executeTool(registry,
+    { name: "gmail_list_drafts", args: {}, env, fetchImpl: f,
+      connectorContext: writeCtx });
+  assert.equal(drafts.drafts[0].subject, "Old draft");
+  // Sensitive delete/send refused without task approval, nothing runs.
+  await assert.rejects(executeTool(registry,
+    { name: "gmail_delete_draft", args: { draftId: "d1" }, env,
+      fetchImpl: f, connectorContext: writeCtx }), /approval/);
+  assert.ok(!state.draftDeleted);
+  await assert.rejects(executeTool(registry,
+    { name: "gmail_send", env, fetchImpl: f,
+      args: { to: "a@b.co", subject: "Hello", bodyText: "x" },
+      connectorContext: writeCtx }), /approval/);
+  const deleted = await executeTool(registry,
+    { name: "gmail_delete_draft", args: { draftId: "d1" }, env,
+      fetchImpl: f, connectorContext: sensitiveCtx });
+  assert.equal(deleted.action, "draft_deleted");
+  assert.equal(deleted.verified, true);
+  const sent = await executeTool(registry,
+    { name: "gmail_send", env, fetchImpl: f,
+      args: { to: "a@b.co", subject: "Hello", bodyText: "x" },
+      connectorContext: sensitiveCtx });
+  assert.equal(sent.action, "email_sent");
+  const labelled = await executeTool(registry,
+    { name: "gmail_modify_labels", env, fetchImpl: f,
+      args: { messageId: "m1", addLabelIds: ["STARRED"],
+        removeLabelIds: ["INBOX"] },
+      connectorContext: writeCtx });
+  assert.ok(labelled.labels.includes("STARRED"));
+  const trashed = await executeTool(registry,
+    { name: "gmail_trash_message", args: { messageId: "m1" }, env,
+      fetchImpl: f, connectorContext: writeCtx });
+  assert.equal(trashed.action, "message_trashed");
+});
+
+test("calendar + drive writes with approval tiers", async () => {
+  const cal = await connectedEnv("calendar");
+  const registry = createToolRegistry(googleConnectorTools);
+  const calWrite = { userId: "user-1", approvedServices: ["calendar"],
+    writeServices: ["calendar"] };
+  const created = await executeTool(registry,
+    { name: "calendar_create_event", env: cal.env, fetchImpl: cal.f,
+      args: { title: "Meet", start: "2026-12-25T10:00:00+03:00",
+        end: "2026-12-25T11:00:00+03:00", timezone: "Asia/Riyadh" },
+      connectorContext: calWrite });
+  assert.equal(created.action, "event_created");
+  await assert.rejects(executeTool(registry,
+    { name: "calendar_delete_event", args: { eventId: "e1" },
+      env: cal.env, fetchImpl: cal.f, connectorContext: calWrite }),
+    /approval/);
+  const calSensitive = { ...calWrite, sensitiveServices: ["calendar"] };
+  const updated = await executeTool(registry,
+    { name: "calendar_update_event", env: cal.env, fetchImpl: cal.f,
+      args: { eventId: "e1", title: "Meet" },
+      connectorContext: calSensitive });
+  assert.equal(updated.action, "event_updated");
+  const removed = await executeTool(registry,
+    { name: "calendar_delete_event", args: { eventId: "e1" },
+      env: cal.env, fetchImpl: cal.f, connectorContext: calSensitive });
+  assert.equal(removed.action, "event_deleted");
+
+  const drv = await connectedEnv("drive");
+  const drvWrite = { userId: "user-1", approvedServices: ["drive"],
+    writeServices: ["drive"] };
+  const file = await executeTool(registry,
+    { name: "drive_create_file", env: drv.env, fetchImpl: drv.f,
+      args: { name: "notes.txt", content: "hello" },
+      connectorContext: drvWrite });
+  assert.equal(file.action, "file_created");
+  const trashed = await executeTool(registry,
+    { name: "drive_trash_file", args: { fileId: "f1" },
+      env: drv.env, fetchImpl: drv.f, connectorContext: drvWrite });
+  assert.equal(trashed.action, "file_trashed");
+  await assert.rejects(executeTool(registry,
+    { name: "drive_delete_file", args: { fileId: "f1" },
+      env: drv.env, fetchImpl: drv.f, connectorContext: drvWrite }),
+    /approval/);
+  const gone = await executeTool(registry,
+    { name: "drive_delete_file", args: { fileId: "f1" },
+      env: drv.env, fetchImpl: drv.f,
+      connectorContext: { ...drvWrite, sensitiveServices: ["drive"] } });
+  assert.equal(gone.action, "file_deleted");
+});
+
+test("write approval detection: manage verbs only, negation closed", () => {
+  assert.deepEqual(approvedGoogleWrites("احذف المسودات غير اللازمة في Gmail"), ["gmail"]);
+  assert.deepEqual(approvedGoogleWrites("أنشئ مسودة إيميل لفلان"), ["gmail"]);
+  assert.deepEqual(approvedGoogleWrites("أضف موعد اجتماع في التقويم"), ["calendar"]);
+  assert.deepEqual(approvedGoogleWrites("احذف ملف notes من Drive"), ["drive"]);
+  assert.deepEqual(approvedGoogleWrites("اكتب لي نص إيميل"), []);
+  assert.deepEqual(approvedGoogleWrites("جدول لي تذكير بكرة"), []);
+  assert.deepEqual(approvedGoogleWrites("لا تحذف المسودات"), []);
+  assert.deepEqual(approvedGoogleWrites("don't delete my drafts"), []);
+  assert.deepEqual(approvedGoogleServices("نظّم يومي"), []);
+});
+
+test("upgrade: old read-only grant reads, manage refused, status flags", async () => {
+  const { env, state, f } = await connectedEnv("gmail");
+  state.rows[0].scopes = ["openid", "email",
+    "https://www.googleapis.com/auth/gmail.readonly"];
+  const status = await googleConnectionStatus(env, "user-1", f);
+  const gmail = status.connections.find((c) => c.service === "gmail");
+  assert.equal(gmail.canRead, true);
+  assert.equal(gmail.canManage, false);
+  assert.equal(gmail.upgradeNeeded, true);
+  assert.equal(gmail.needsReconnect, true);
+  const registry = createToolRegistry(googleConnectorTools);
+  const found = await executeTool(registry,
+    { name: "gmail_search", args: {}, env, fetchImpl: f,
+      connectorContext: { userId: "user-1", approvedServices: ["gmail"] } });
+  assert.equal(found.messages[0].subject, "Hi");
+  await assert.rejects(executeTool(registry,
+    { name: "gmail_create_draft", env, fetchImpl: f,
+      args: { to: "a@b.co", subject: "Hi", bodyText: "x" },
+      connectorContext: { userId: "user-1", approvedServices: ["gmail"],
+        writeServices: ["gmail"] } }), /reconnect/);
 });

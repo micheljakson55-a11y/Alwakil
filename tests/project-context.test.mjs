@@ -26,7 +26,7 @@ const EVIL = "guest-87654321-wxyz";
 const TOKEN = "bg-token-1234567890";
 const TASK = "task-1";
 const KEY = `fateen-task:${TASK}:step:step-1`;
-const BG = { ownerId: G, taskId: TASK, stepId: "step-1", scopeKey: KEY, mode: "background" };
+const BG = { ownerId: G, taskId: TASK, stepId: "step-1", scopeKey: KEY, taskApproved: false, mode: "background" };
 const FG = { ownerId: G, mode: "foreground" };
 
 const json = (body, status = 200) => new Response(JSON.stringify(body),
@@ -88,7 +88,7 @@ test("background verified: execute receives exact context; body fields cannot ov
     // Attacker-shaped body extras: owner/task/context are not inputs.
     body: { background: true, guestId: G, ownerId: EVIL, taskId: "task-9",
       projectContext: { ownerId: EVIL, taskId: "task-9", stepId: "step-9",
-        scopeKey: "fateen-task:task-9:step:step-9", mode: "background" } },
+        scopeKey: "fateen-task:task-9:step:step-9", taskApproved: false, mode: "background" } },
     execute: async (ctx) => { seen.push(ctx); return json({ text: "done" }); } });
   assert.equal(res.status, 200);
   assert.deepEqual(seen, [BG]);
@@ -280,7 +280,7 @@ async function chatWithGemini({ body, env, headers = {} }) {
 }
 const evilBody = { ownerId: EVIL, taskId: "task-9",
   projectContext: { ownerId: EVIL, taskId: "task-9", stepId: "step-9",
-    scopeKey: "fateen-task:task-9:step:step-9", mode: "background" } };
+    scopeKey: "fateen-task:task-9:step:step-9", taskApproved: false, mode: "background" } };
 
 test("chat foreground bound session: body context ignored, nothing leaks, tools unchanged", async () => {
   const secret = "sess-secret";

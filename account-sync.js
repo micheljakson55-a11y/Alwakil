@@ -9,7 +9,7 @@
   var KEYS = { chats: "alwakil_chats_v1", prefs: "alwakil_prefs_v1",
     ideas: "fateen_ideas_v1", goals: "fateen_goals_v1",
     tasks: "alwakil_tasks_v1" };
-  var cfg = null, connectorCfg = null, connectorStatus = null, connectorBusy = {},
+  var cfg = null, connectorCfg = null, connectorStatus = null, connectorBusy = {}, connectorChecking = false, connectorStatusError = false, connectorCheckedAt = 0, connectorNotice = "", lastSyncedAt = 0,
     session = load(ACCT_KEY, null), revision = Number(localStorage.getItem(REV_KEY) || 0) || 0;
   var lastHash = "", pushing = false, pendingEmail = "";
 
@@ -19,22 +19,22 @@
   var S = {
     ar: { title: "حسابك ومزامنتك", desc: "سجّل بالبريد ليصلك رمز دخول، وتتزامن محادثتك وأفكارك وأهدافك وذاكرتك ومهامك بين أجهزتك. الضيف يبقى متاحًا دائمًا.",
       email: "البريد الإلكتروني", send: "أرسل رمز الدخول", code: "رمز الدخول من بريدك", verify: "دخول",
-      sent: "أرسلنا رمزًا إلى بريدك. أدخله هنا.", signed: "مسجل الدخول", synced: "متزامن", syncing: "جارٍ المزامنة…",
+      sent: "أرسلنا إلى بريدك رمزًا أو رابط دخول. أدخل الرمز هنا أو افتح الرابط.", resend: "إعادة الإرسال", retrySync: "إعادة المزامنة", lastSync: "آخر مزامنة", signed: "مسجل الدخول", synced: "متزامن", syncing: "جارٍ المزامنة…",
       offline: "غير متزامن الآن — بياناتك محفوظة على هذا الجهاز وستتزامن عند عودة الاتصال.",
       out: "تسجيل الخروج", exp: "تصدير بياناتي", del: "حذف الحساب وبياناته",
       delConfirm: "سيُحذف حسابك وبياناتك المتزامنة وبيانات الضيف على الخادم نهائيًا. متابعة؟",
       err: "تعذّر إتمام ذلك الآن. حاول مرة أخرى.", badEmail: "أدخل بريدًا صحيحًا.",
       soon: "الحسابات غير مفعّلة على الخادم بعد؛ تابع كضيف وبياناتك محفوظة على هذا الجهاز.",
-      connectors: "التطبيقات المتصلة", connectorsDesc: "Gmail والتقويم وDrive بقراءة فقط، كل خدمة بموافقة منفصلة، ولا تُقرأ إلا عندما تطلبها صراحة." },
+      connectors: "التطبيقات المتصلة", connectorsDesc: "Gmail والتقويم وDrive: قراءة وإدارة بطلبك الصريح، كل خدمة بموافقة منفصلة، والإرسال والحذف والتعديل الحساس بموافقتك قبل التنفيذ." },
     en: { title: "Your account & sync", desc: "Sign in with email to get a login code; your chat, ideas, goals, memory and tasks sync across devices. Guest stays available.",
       email: "Email", send: "Send login code", code: "Login code from your email", verify: "Sign in",
-      sent: "We sent a code to your email. Enter it here.", signed: "Signed in", synced: "Synced", syncing: "Syncing…",
+      sent: "We sent a login code or link to your email. Enter the code here or open the link.", resend: "Resend", retrySync: "Retry sync", lastSync: "Last synced", signed: "Signed in", synced: "Synced", syncing: "Syncing…",
       offline: "Not synced right now — your data is saved on this device and will sync when back online.",
       out: "Sign out", exp: "Export my data", del: "Delete account & data",
       delConfirm: "Your account, synced data and server guest data will be permanently deleted. Continue?",
       err: "That could not be completed now. Please retry.", badEmail: "Enter a valid email.",
       soon: "Accounts are not enabled on the server yet; continue as guest, your data stays on this device.",
-      connectors: "Connected apps", connectorsDesc: "Gmail, Calendar and Drive, read-only, each with separate consent, read only when you explicitly ask." }
+      connectors: "Connected apps", connectorsDesc: "Gmail, Calendar and Drive: read and manage on your explicit request, each with separate consent; sending, deleting, and sensitive edits need your approval first." }
   };
   function t(k) { return S[lang()][k]; }
 
@@ -83,16 +83,28 @@
   }
 
   function authHeaders() { return { apikey: cfg.supabaseAnonKey, "Content-Type": "application/json" }; }
+  var refreshInFlight = null;
   function refreshIfNeeded() {
     if (!session) return Promise.resolve(false);
     if (session.expiresAt && session.expiresAt > Date.now() + 60000) return Promise.resolve(true);
-    return fetch(cfg.supabaseUrl + "/auth/v1/token?grant_type=refresh_token", {
+    // Single-flight: parallel refreshes with token rotation can
+    // invalidate each other and spuriously sign the user out.
+    if (refreshInFlight) return refreshInFlight;
+    refreshInFlight = fetch(cfg.supabaseUrl + "/auth/v1/token?grant_type=refresh_token", {
       method: "POST", headers: authHeaders(),
       body: JSON.stringify({ refresh_token: session.refreshToken })
-    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+    }).then(function (r) {
+      // Only a definitive auth rejection clears the session; a
+      // transient 5xx/network failure keeps it for the next retry.
+      if (r.status === 400 || r.status === 401) return null;
+      return r.ok ? r.json() : false;
+    }).then(function (d) {
+      if (d === false) return false;
       if (!d || !d.access_token) { session = null; save(ACCT_KEY, null); render(); return false; }
       setSession(d); return true;
-    }).catch(function () { return false; });
+    }).catch(function () { return false; })
+      .then(function (ok) { refreshInFlight = null; return ok; });
+    return refreshInFlight;
   }
   function setSession(d) {
     session = { accessToken: d.access_token, refreshToken: d.refresh_token,
@@ -141,7 +153,7 @@
         if (!r.ok) throw new Error("push");
         return r.json().then(function (d) {
           revision = d.revision; localStorage.setItem(REV_KEY, String(revision));
-          lastHash = hash; setStatus(t("synced"));
+          lastHash = hash; lastSyncedAt = Date.now(); setStatus(t("synced"));
         });
       }).catch(function () { setStatus(t("offline")); })
       .then(function () { pushing = false; });
@@ -152,7 +164,7 @@
       { action: "push", state: collect(), baseRevision: revision }) })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d) { revision = d.revision;
-        localStorage.setItem(REV_KEY, String(revision)); lastHash = JSON.stringify(collect()); setStatus(t("synced")); } });
+        localStorage.setItem(REV_KEY, String(revision)); lastHash = JSON.stringify(collect()); lastSyncedAt = Date.now(); setStatus(t("synced")); } });
   }
   function afterSignIn() { refreshConnectors();
     return api("/api/sync", { method: "POST", body: JSON.stringify({ action: "link" }) })
@@ -203,17 +215,33 @@
   }
   function refreshConnectors() {
     if (!connectorCfg || !connectorCfg.enabled || !cfg || !session) {
-      connectorStatus = null; renderConnectorSurfaces();
+      connectorStatus = null; connectorChecking = false;
+      connectorStatusError = false; renderConnectorSurfaces();
       return Promise.resolve();
     }
+    connectorChecking = true; renderConnectorSurfaces();
     return api("/api/connectors/google").then(function (r) {
       return r.ok ? r.json() : null;
     }).then(function (d) {
-      connectorStatus = d; renderConnectorSurfaces();
-    }).catch(function () { connectorStatus = null; renderConnectorSurfaces(); });
+      connectorChecking = false;
+      if (d) { connectorStatus = d; connectorStatusError = false; connectorCheckedAt = Date.now(); }
+      else connectorStatusError = true;
+      renderConnectorSurfaces();
+    }).catch(function () {
+      connectorChecking = false; connectorStatusError = true;
+      renderConnectorSurfaces();
+    });
+  }
+  function setConnectorNotice(text) {
+    connectorNotice = text || "";
+    document.querySelectorAll(".connector-note").forEach(function (note) {
+      note.textContent = connectorNotice || it(connectorCfg && connectorCfg.enabled && cfg
+        ? "connectorReadyNote" : "connectorSoonNote");
+    });
   }
   function connectorAction(service, action, btn) {
     if (connectorBusy[service]) return;
+    if (action === "disconnect" && !confirm(it("connectorDisconnectConfirm"))) return;
     connectorBusy[service] = true;
     if (btn) { btn.disabled = true; btn.textContent = it("connectorWorking"); }
     api("/api/connectors/google", { method: "POST",
@@ -224,10 +252,11 @@
         if (action === "start" && d.authorizationUrl) {
           location.assign(d.authorizationUrl); return;
         }
+        if (action === "disconnect") setConnectorNotice(it(
+          d.revokedAtGoogle === false ? "connectorDisconnectLocal" : "connectorDisconnected"));
         return refreshConnectors();
       }).catch(function () {
-        var note = document.querySelector(".connector-note");
-        if (note) note.textContent = it("connectorError");
+        setConnectorNotice(it("connectorError"));
       }).then(function () {
         connectorBusy[service] = false; renderConnectorSurfaces();
       });
@@ -241,9 +270,13 @@
     if (!badge || !actions) return;
     actions.querySelectorAll("button").forEach(function (b) { b.remove(); });
     var enabled = !!(connectorCfg && connectorCfg.enabled && cfg);
-    badge.textContent = state.connected
+    badge.textContent = connectorChecking && !connectorStatus
+      ? it("connectorChecking") : state.upgradeNeeded
+      ? it("connectorUpgrade") : state.needsReconnect
+      ? it("connectorNeedsReconnect") : state.connected
       ? it("connectorConnected") : it("connectorNotConnected");
-    badge.classList.toggle("is-connected", !!state.connected);
+    badge.classList.toggle("is-connected", !!state.connected && !state.needsReconnect);
+    badge.classList.toggle("needs-reconnect", !!state.needsReconnect);
     if (email) {
       email.hidden = !(state.connected && state.email);
       email.textContent = state.email || "";
@@ -262,20 +295,37 @@
       btn.addEventListener("click", function () {
         connectorAction(service, "disconnect", btn);
       });
+      actions.appendChild(btn);
     } else {
       btn.textContent = it(state.needsReconnect
         ? "connectorReconnect" : "connectorConnect");
       btn.addEventListener("click", function () {
         connectorAction(service, "start", btn);
       });
+      actions.appendChild(btn);
+      if (state.connected) {
+        var disc = el("button", "btn btn-ghost btn-small", it("connectorDisconnect"));
+        disc.type = "button";
+        disc.addEventListener("click", function () { connectorAction(service, "disconnect", disc); });
+        actions.appendChild(disc);
+      }
     }
-    actions.appendChild(btn);
+    if (connectorStatusError && session) {
+      var retry = el("button", "btn btn-ghost btn-small", it("connectorRetryStatus"));
+      retry.type = "button";
+      retry.addEventListener("click", function () { refreshConnectors(); });
+      actions.appendChild(retry);
+    }
   }
   function hydrateConnectors(list, note) {
     if (!list) return;
     list.querySelectorAll("[data-connector]").forEach(paintConnectorRow);
-    if (note) note.textContent = it(connectorCfg && connectorCfg.enabled && cfg
-      ? "connectorReadyNote" : "connectorSoonNote");
+    if (note) note.textContent = connectorNotice || (connectorStatusError
+      ? it("connectorStatusError") : it(connectorCfg && connectorCfg.enabled && cfg
+      ? "connectorReadyNote" : "connectorSoonNote")) +
+      (connectorCheckedAt && !connectorNotice ? " · " + it("connectorLastChecked") + " " +
+        new Date(connectorCheckedAt).toLocaleTimeString(lang() === "ar" ? "ar" : "en",
+          { hour: "numeric", minute: "2-digit" }) : "");
   }
   function renderConnectorSurfaces() {
     document.querySelectorAll(".connector-list").forEach(function (list) {
@@ -305,6 +355,18 @@
         it("connectorNotConnected")));
       row.append(meta, actions); list.appendChild(row);
     });
+    [["whatsapp", "connectorWhatsApp"], ["telegram", "connectorTelegram"]]
+      .forEach(function (pair) {
+        var row = el("div", "connector-row");
+        var meta = el("div", "connector-meta");
+        meta.appendChild(el("strong", "", it(pair[1])));
+        var actions = el("div", "connector-actions");
+        var on = !!(window.FATEEN_MESSAGING && window.FATEEN_MESSAGING[pair[0]] &&
+          window.FATEEN_MESSAGING[pair[0]].enabled);
+        actions.appendChild(el("span", "connector-state",
+          it(on ? "connectorMessagingReady" : "connectorMessagingSoon")));
+        row.append(meta, actions); list.appendChild(row);
+      });
     var note = el("p", "product-note connector-note");
     box.append(list, note);
     var accountBox = document.getElementById("accountBox");
@@ -321,7 +383,7 @@
   });
   function handleConnectorCallback() {
     var params = new URLSearchParams(location.search);
-    var status = params.get("connectorStatus");
+    var status = params.get("connectorStatus"); var callbackService = params.get("connector");
     if (!status) return;
     params.delete("connector"); params.delete("connectorStatus");
     history.replaceState(null, "", location.pathname +
@@ -329,13 +391,73 @@
     var ideas = document.querySelector(
       ".nav-item[data-view-target='ideas'], #navIdeasBtn");
     if (ideas) ideas.click();
+    var service = callbackService;
     setTimeout(function () {
-      var note = document.querySelector(".connector-note");
-      if (note) note.textContent = it(status === "connected"
+      var label = service === "gmail" ? "Gmail" : service === "calendar"
+        ? it("ideaCalendarTitle") : service === "drive" ? "Drive" : "";
+      setConnectorNotice((label ? label + ": " : "") + it(status === "connected"
         ? "connectorDone" : status === "cancelled"
-          ? "connectorCancelled" : "connectorError");
+          ? "connectorCancelled" : status === "scope_not_granted"
+            ? "connectorScope" : "connectorError"));
+      refreshConnectors();
     }, 300);
   }
+
+  /* Inline connect suggestion (Muse-style): when the user's own
+     message names a service that is not usable yet, offer the real
+     connect/sign-in action above the composer. Dismissible, never
+     persisted, and never claims data was read. */
+  var SUGGEST_SIGNALS = {
+    gmail: /\b(gmail|inbox|e-?mail|mail)\b|بريد|إيميل|ايميل|جيميل/i,
+    calendar: /\b(calendar|appointments?|meetings?)\b|تقويم|مواعيدي|اجتماعاتي/i,
+    drive: /\b(google\s+drive|drive|my\s+(?:files?|documents?|docs?))\b|درايف|ملفاتي|مستنداتي/i
+  };
+  function serviceLabel(service) {
+    return service === "gmail" ? "Gmail" : service === "calendar"
+      ? it("ideaCalendarTitle") : "Drive";
+  }
+  function suggestConnector(text) {
+    var host = document.getElementById("connectorSuggest");
+    if (!host || !connectorCfg || !connectorCfg.enabled || !cfg) return;
+    if (/لا\s*(?:تقرأ|تفحص|تفتح)|don'?t\s+(?:read|check|open)/i.test(text || "")) return;
+    var service = CONNECTOR_SERVICES.map(function (x) { return x[0]; })
+      .find(function (id) { return SUGGEST_SIGNALS[id].test(text || ""); });
+    if (!service) return;
+    var state = connectorState(service);
+    if (session && state.connected && !state.needsReconnect) return;
+    host.textContent = "";
+    var card = el("div", "connector-suggest");
+    var meta = el("div", "connector-suggest-meta");
+    meta.appendChild(el("strong", "", it("connectorSuggestTitle")
+      .replace("{service}", serviceLabel(service))));
+    meta.appendChild(el("span", "", session
+      ? it("connectorSuggestDesc")
+      : it("connectorSuggestSignIn").replace("{service}", serviceLabel(service))));
+    var actions = el("div", "connector-suggest-actions");
+    var go = el("button", "btn btn-primary btn-small", it(session
+      ? (state.needsReconnect ? "connectorReconnect" : "connectorConnect")
+      : "connectorNeedSignIn"));
+    go.type = "button";
+    go.addEventListener("click", function () {
+      if (!session) {
+        var open = document.querySelector("[data-open-panel='profilePanel']");
+        if (open) open.click();
+      } else connectorAction(service, "start", go);
+    });
+    var dismiss = el("button", "btn btn-ghost btn-small", it("connectorDismiss"));
+    dismiss.type = "button";
+    dismiss.addEventListener("click", function () { host.textContent = ""; });
+    actions.append(go, dismiss);
+    card.append(meta, actions);
+    host.appendChild(card);
+  }
+  document.addEventListener("fateen:user-message", function (e) {
+    suggestConnector(e.detail && e.detail.text);
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) refreshConnectors();
+  });
+  window.addEventListener("focus", function () { refreshConnectors(); });
 
   /* ---------- profile UI ---------- */
   var statusEl = null;
@@ -361,14 +483,23 @@
       code.placeholder = t("code"); code.hidden = true;
       var btn = el("button", "btn btn-primary", t("send")); btn.type = "submit";
       statusEl = el("p", "ftue-auth-status"); statusEl.setAttribute("role", "status");
-      form.append(email, code, btn, statusEl);
+      var resend = el("button", "btn btn-ghost btn-small", t("resend"));
+      resend.type = "button"; resend.hidden = true;
+      resend.addEventListener("click", function () {
+        resend.disabled = true;
+        sendCode(pendingEmail || email.value.trim())
+          .then(function () { setStatus(t("sent")); })
+          .catch(function () { setStatus(t("err")); })
+          .then(function () { resend.disabled = false; });
+      });
+      form.append(email, code, btn, resend, statusEl);
       form.addEventListener("submit", function (e) {
         e.preventDefault(); btn.disabled = true;
         var done = function () { btn.disabled = false; };
         if (code.hidden) {
           var value = email.value.trim();
           if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)) { setStatus(t("badEmail")); done(); return; }
-          sendCode(value).then(function () { code.hidden = false; btn.textContent = t("verify");
+          sendCode(value).then(function () { code.hidden = false; resend.hidden = false; btn.textContent = t("verify");
             setStatus(t("sent")); code.focus(); }).catch(function () { setStatus(t("err")); }).then(done);
         } else {
           verifyCode(pendingEmail || email.value.trim(), code.value.trim())
@@ -412,7 +543,18 @@
           session = null; save(ACCT_KEY, null); connectorStatus = null; render(); renderConnectorSurfaces(); })
         .catch(function () { setStatus(t("err")); });
       });
-      row.append(out, exp, del); box.appendChild(row);
+      var retry = el("button", "btn btn-ghost", t("retrySync")); retry.type = "button";
+      retry.addEventListener("click", function () {
+        retry.disabled = true; lastHash = "";
+        pullAndMerge().then(function () { return push(); })
+          .then(function () {
+            if (lastSyncedAt) setStatus(t("synced") + " · " + t("lastSync") + " " +
+              new Date(lastSyncedAt).toLocaleTimeString(lang() === "ar" ? "ar" : "en",
+                { hour: "numeric", minute: "2-digit" }));
+          }).catch(function () { setStatus(t("offline")); })
+          .then(function () { retry.disabled = false; });
+      });
+      row.append(out, retry, exp, del); box.appendChild(row);
     }
     var anchor = document.getElementById("accountAnchor");
     var connectorsBox = document.getElementById("googleConnectorsBox");
@@ -469,6 +611,8 @@
     if (d && d.accounts && d.accounts.enabled) cfg = d.accounts;
     if (d && d.connectors && d.connectors.google) {
       connectorCfg = d.connectors.google;
+      window.FATEEN_MESSAGING = { whatsapp: d.connectors.whatsapp,
+        telegram: d.connectors.telegram };
     }
     render(); wireLandingForms(); handleConnectorCallback();
     refreshConnectors();

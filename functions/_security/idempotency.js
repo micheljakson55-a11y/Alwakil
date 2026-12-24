@@ -30,7 +30,7 @@ import {
   envString, errorResponse, jsonResponse, originCheck, SECURITY_HEADERS,
 } from "./flags.js";
 import { isBackgroundWorker } from "./gate.js";
-import { isValidGuestId } from "../_db.js";
+import { approvalHash, isValidGuestId } from "../_db.js";
 import { backgroundProjectContext } from "./project-context.js";
 
 const TASK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -285,8 +285,21 @@ export async function handleBackgroundStep({ request, env, body, execute, now = 
   // Body fields (guestId hint, or any owner/task/context fields a
   // caller adds) play no part. A context that cannot be formed
   // exactly is unverified: no marker, no execution.
+  // Sensitive connector writes need the user's approval of THIS
+  // gated step: verify decision, hash (binds objective+plan),
+  // expiry, and single-use step binding before flagging it.
+  let taskApproved = false;
+  if (step.requiresApproval || step.approvalRequired) {
+    const a = task.approval;
+    taskApproved = Boolean(a && a.decision === "approved" && a.nonce &&
+      a.stepId === stepId && a.expiresAt &&
+      Date.parse(a.expiresAt) > now &&
+      (!a.consumedAt || a.consumedStepId === stepId) &&
+      a.hash === await approvalHash(task));
+    if (!taskApproved) return unverified();
+  }
   const projectContext = backgroundProjectContext({
-    ownerId, taskId, stepId, scopeKey: idempotencyKey,
+    ownerId, taskId, stepId, scopeKey: idempotencyKey, taskApproved,
   });
   if (!projectContext) return unverified();
 

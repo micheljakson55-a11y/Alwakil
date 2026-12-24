@@ -34,6 +34,8 @@
   Cache-Control: no-cache
 /account-sync.js
   Cache-Control: no-cache
+/schedule-ui.js
+  Cache-Control: no-cache
 /core-ui.js
   Cache-Control: no-cache
 /theme-init.js

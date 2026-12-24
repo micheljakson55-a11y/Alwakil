@@ -474,6 +474,11 @@ export function nextScheduleOccurrence(schedule, afterMs) {
   let local = { ...tzParts(new Date(afterMs), timezone),
     hour: anchor.hour, minute: anchor.minute, second: anchor.second || 0 };
   if (recurrence === "daily") {
+    const dayMs = 86400000;
+    const anchorDay = Date.UTC(anchor.year, anchor.month - 1, anchor.day);
+    const thisDay = Date.UTC(local.year, local.month - 1, local.day);
+    const offset = ((Math.round((thisDay - anchorDay) / dayMs) % interval) + interval) % interval;
+    if (offset) local = addDays(local, interval - offset);
     let candidate = zonedToUtc(local, timezone);
     while (candidate.getTime() <= afterMs) {
       local = addDays(local, interval);
@@ -498,8 +503,15 @@ export function nextScheduleOccurrence(schedule, afterMs) {
     return null;
   }
   if (recurrence === "monthly") {
-    let cursor = { ...local, day: Math.min(anchor.day,
-      new Date(Date.UTC(local.year, local.month, 0)).getUTCDate()) };
+    const monthDiff = (local.year - anchor.year) * 12 + (local.month - anchor.month);
+    const mOffset = ((monthDiff % interval) + interval) % interval;
+    let startLocal = local;
+    if (mOffset) {
+      const b = new Date(Date.UTC(local.year, local.month - 1 + (interval - mOffset), 1));
+      startLocal = { ...local, year: b.getUTCFullYear(), month: b.getUTCMonth() + 1 };
+    }
+    let cursor = { ...startLocal, day: Math.min(anchor.day,
+      new Date(Date.UTC(startLocal.year, startLocal.month, 0)).getUTCDate()) };
     for (let i = 0; i < 48; i++) {
       const candidate = zonedToUtc(cursor, timezone);
       if (candidate.getTime() > afterMs) return candidate;

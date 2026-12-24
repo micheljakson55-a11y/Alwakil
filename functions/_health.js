@@ -138,6 +138,12 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
     tasks: { total: 0, byStatus: {}, truncated: false, stuckRunning: 0 },
     schedules: { total: 0, byStatus: {}, dueNow: 0, truncated: false },
     feedback: { total: 0, byCategory: {}, recent: [], truncated: false },
+    warnings: [
+      ...(!ownerDashboardConfigured(env) ? ["owner_dashboard_token_missing"] : []),
+      ...(googleConfig(env, "https://alwakil.pages.dev/").configured
+        ? ["verify_cloudflare_secret_types", "google_testing_refresh_expiry"] : []),
+      ...(supabaseConfig(env).configured ? ["verify_supabase_service_role_secret_type"] : []),
+    ],
     notes: [
       "Provider counts are observed chat outcomes (successes sampled 1-in-10 and scaled; errors exact); concurrent writes can undercount.",
       "Task/schedule/feedback scans are capped at 1000 records each.",

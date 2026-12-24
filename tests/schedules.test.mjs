@@ -237,6 +237,7 @@ test("owner health: dormant without token, aggregates with token", async () => {
   assert.equal(gemini.today.ok, 1);
   assert.equal(gemini.today.error, 1);
   assert.equal(summary.feedback.recent[0].message, "زر لا يعمل");
+  assert.ok(summary.warnings.includes("owner_dashboard_token_missing"));
 
   const token = "owner-token-for-tests-0123456789";
   const authedEnv = { ...env, OWNER_DASHBOARD_TOKEN: token };

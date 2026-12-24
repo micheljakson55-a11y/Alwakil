@@ -12,6 +12,7 @@ import { envString, flagOn, errorResponse, jsonResponse } from "../_security/fla
 import { quotaLimits } from "../_security/quota.js";
 import { supabaseConfig } from "../_security/supabase.js";
 import { publicGoogleConfig } from "../_connectors/google.js";
+import { publicMessagingConfig } from "../_connectors/messaging.js";
 import { ownerDashboardConfigured } from "../_health.js";
 
 export function publicConfig(env) {
@@ -26,7 +27,7 @@ export function publicConfig(env) {
       ? { enabled: true, supabaseUrl: sb.url, supabaseAnonKey: sb.anonKey }
       : { enabled: false },
     // No client id/secret: OAuth starts server-side after sign-in.
-    connectors: { google: publicGoogleConfig(env) },
+    connectors: { google: publicGoogleConfig(env), ...publicMessagingConfig(env) },
     schedules: { enabled: Boolean(env?.FATEEN_KV), defaultTimezone: "Asia/Riyadh", push: false },
     ownerDashboard: ownerDashboardConfigured(env),
   };

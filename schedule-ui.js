@@ -33,7 +33,7 @@
       providers: "المزودون اليوم", tasks: "المهام", schedules: "الجداول",
       feedback: "أحدث الملاحظات", config: "الإعدادات", lastChat: "آخر محادثة",
       configured: "مهيأ", notConfigured: "غير مهيأ", ok: "ناجح", failed: "فاشل",
-      dueNow: "مستحقة الآن", stuck: "عالقة", awaiting: "تنتظر موافقة"
+      dueNow: "مستحقة الآن", stuck: "عالقة", awaiting: "تنتظر موافقة", warnings: "تنبيهات المالك", warnSecretTypes: "تحقق في Cloudflare أن SUPABASE_SERVICE_ROLE_KEY وGOOGLE_OAUTH_CLIENT_SECRET وGOOGLE_CONNECTOR_ENCRYPTION_KEY محفوظة كنوع Secret لا Text؛ الخادم لا يستطيع رؤية نوع المتغير.", warnGoogleTesting: "Google في وضع Testing: قد تنتهي رموز الربط بعد نحو ٧ أيام، فيحتاج المستخدم إعادة الربط. الفتح للعامة يحتاج تحقق Google وتقييم CASA.", warnOwnerToken: "أضف OWNER_DASHBOARD_TOKEN (٣٢ حرفًا فأكثر) كنوع Secret في Cloudflare ثم أعد النشر."
     },
     en: {
       title: "Schedules & reminders",
@@ -62,7 +62,7 @@
       providers: "Providers today", tasks: "Tasks", schedules: "Schedules",
       feedback: "Latest feedback", config: "Configuration", lastChat: "Last chat",
       configured: "configured", notConfigured: "not configured", ok: "ok", failed: "failed",
-      dueNow: "due now", stuck: "stuck", awaiting: "awaiting approval"
+      dueNow: "due now", stuck: "stuck", awaiting: "awaiting approval", warnings: "Owner warnings", warnSecretTypes: "In Cloudflare, verify SUPABASE_SERVICE_ROLE_KEY, GOOGLE_OAUTH_CLIENT_SECRET and GOOGLE_CONNECTOR_ENCRYPTION_KEY are Secret type, not Text; the server cannot see variable type.", warnGoogleTesting: "Google is in Testing mode: connector refresh tokens may expire after about 7 days, requiring reconnect. Public launch needs Google verification and CASA.", warnOwnerToken: "Add OWNER_DASHBOARD_TOKEN (32+ chars) as a Secret in Cloudflare and redeploy."
     }
   };
   function app() { return window.FATEEN_APP || null; }
@@ -228,9 +228,35 @@
     return s;
   }
 
+  var scheduleDraft = null;
+  function captureScheduleDraft() {
+    var form = document.querySelector("#schedulesContent .schedule-form");
+    if (!form) return;
+    var fields = form.querySelectorAll("input, textarea, select");
+    scheduleDraft = Array.prototype.map.call(fields, function (f) {
+      return f.type === "checkbox" ? f.checked : f.value;
+    });
+    scheduleDraft.focusIndex = Array.prototype.indexOf.call(fields, document.activeElement);
+  }
+  function restoreScheduleDraft() {
+    if (!scheduleDraft) return;
+    var form = document.querySelector("#schedulesContent .schedule-form");
+    if (!form) return;
+    var fields = form.querySelectorAll("input, textarea, select");
+    fields.forEach(function (f, i) {
+      if (scheduleDraft[i] == null) return;
+      if (f.type === "checkbox") f.checked = !!scheduleDraft[i];
+      else if (scheduleDraft[i] !== "") f.value = scheduleDraft[i];
+      f.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    if (scheduleDraft.focusIndex >= 0 && fields[scheduleDraft.focusIndex]) {
+      fields[scheduleDraft.focusIndex].focus({ preventScroll: true });
+    }
+  }
   function render() {
     var box = document.getElementById("schedulesContent");
     if (!box) return;
+    captureScheduleDraft();
     var wasOpen = !document.getElementById("schedulesView").hidden;
     if (!wasOpen && state.loaded) { updateBadge(); return; }
     box.textContent = "";
@@ -421,6 +447,10 @@
     });
   }
 
+  /* restore draft after render rebuild */
+  var _renderSchedule = render;
+  render = function () { _renderSchedule(); restoreScheduleDraft(); };
+
   /* ---------------- timezone setting ---------------- */
   function initTimezone() {
     var selectEl = document.getElementById("timezoneSelect");
@@ -495,10 +525,22 @@
     });
     if (data.lastChat) {
       config.appendChild(healthLine(t("lastChat"),
-        data.lastChat.provider + " · " + data.lastChat.outcome + " · " +
+        data.lastChat.provider + " · " + (data.lastChat.lastErrorCode || t("ok")) + " · " +
         data.lastChat.at));
     }
     box.appendChild(config);
+    if ((data.warnings || []).length) {
+      var warn = el("section", "owner-health-section");
+      warn.appendChild(el("h4", "", t("warnings")));
+      var warnText = { verify_cloudflare_secret_types: t("warnSecretTypes"),
+        verify_supabase_service_role_secret_type: t("warnSecretTypes"),
+        google_testing_refresh_expiry: t("warnGoogleTesting"),
+        owner_dashboard_token_missing: t("warnOwnerToken") };
+      [...new Set(data.warnings)].forEach(function (code) {
+        warn.appendChild(el("p", "owner-warning", warnText[code] || code));
+      });
+      box.appendChild(warn);
+    }
     var feedback = el("section", "owner-health-section");
     feedback.appendChild(el("h4", "", t("feedback")));
     var recent = (data.feedback || {}).recent || [];
