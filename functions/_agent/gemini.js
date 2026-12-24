@@ -7,7 +7,7 @@
 // back to `contents` — Gemini may attach thoughtSignature fields to
 // functionCall parts and rejects histories that drop them.
 
-import { buildGeminiPayload, extractGeminiText } from "../_providers/gemini.js";
+import { buildGeminiPayload, extractGeminiText, resolveGeminiModel } from "../_providers/gemini.js";
 import {
   ProviderError,
   combinedSignal,
@@ -91,7 +91,7 @@ export async function callGeminiAgent({
       "The AI provider is not configured on the server (missing GEMINI_API_KEY)."
     );
   }
-  const url = `${API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
+  const url = `${API_BASE}/models/${encodeURIComponent(resolveGeminiModel(model, env))}:generateContent`;
   const doFetch = fetchImpl || fetch;
 
   let response;

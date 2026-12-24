@@ -31,7 +31,35 @@ import {
 
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
+// Client-selectable model ids. These are the ids the app (and stored
+// user preferences) send; they stay stable for backwards compatibility.
 export const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
+
+// Upstream model each client id actually calls. Floating "-latest"
+// aliases are hot-swapped by Google with every release, so production
+// pins an explicit stable model code instead.
+//   gemini-3.5-flash-lite: stable (GA 21 Jul 2026), the model the
+//   gemini-flash-lite-latest alias served at the time of pinning.
+//   Source: https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite
+// gemini-2.5-flash is already a stable model code, so it is unchanged.
+// Override without a code change: GEMINI_MODEL (replaces the default /
+// fast model) and GEMINI_MODEL_FLASH (replaces gemini-2.5-flash).
+export const PINNED_GEMINI_MODELS = {
+  "gemini-flash-lite-latest": "gemini-3.5-flash-lite",
+  "gemini-2.5-flash": "gemini-2.5-flash",
+};
+const MODEL_ENV_OVERRIDES = {
+  "gemini-flash-lite-latest": "GEMINI_MODEL",
+  "gemini-2.5-flash": "GEMINI_MODEL_FLASH",
+};
+const MODEL_CODE_RE = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
+
+export function resolveGeminiModel(model, env) {
+  const envName = MODEL_ENV_OVERRIDES[model];
+  const override = envName && env?.[envName] != null ? String(env[envName]).trim() : "";
+  if (override && MODEL_CODE_RE.test(override)) return override;
+  return PINNED_GEMINI_MODELS[model] || model;
+}
 
 export { ProviderError };
 
@@ -125,7 +153,8 @@ async function callGemini({ env, model, payload, stream, signal, fetchImpl }) {
   }
 
   const method = stream ? "streamGenerateContent?alt=sse" : "generateContent";
-  const url = `${API_BASE}/models/${encodeURIComponent(model)}:${method}`;
+  const upstream = resolveGeminiModel(model, env);
+  const url = `${API_BASE}/models/${encodeURIComponent(upstream)}:${method}`;
   const doFetch = fetchImpl || fetch;
 
   let response;
