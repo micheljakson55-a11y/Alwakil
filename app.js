@@ -1,8 +1,15 @@
 /* FATEEN frontend — vanilla JS, no build step, no API keys in the browser.
    Backend contract: POST /api/chat {messages, model, attachments, memory,
-   guestId}; background tasks: GET /api/tasks?guestId= -> {tasks:[...]},
-   POST /api/tasks {guestId, prompt, lang} creates, POST /api/tasks
-   {guestId, action:"cancel"|"resume"|"approve", taskId} acts on one;
+   guestId, conversationId:"main", clientRequestId} — the ONE main
+   conversation is central; a reply may carry {backgroundTask:{...}} (or
+   backgroundTaskId) handing long work to the server, rendered as a task
+   card inside that same conversation. Background tasks:
+   GET /api/tasks?guestId= -> {tasks:[...]} (tasks whose
+   metadata.source is "chat", whose conversationId is "main", and legacy
+   tasks with neither are merged into the main conversation), POST
+   /api/tasks {guestId, prompt, lang, conversationId} creates, POST
+   /api/tasks {guestId, action:"cancel"|"pause"|"resume"|"approve"|
+   "clarify", taskId, message?} acts on one;
    memory sync: GET /api/memories?guestId= -> {memories:[{id,text,
    createdAt}]}, POST /api/memories {guestId, id, text} upserts one,
    DELETE /api/memories?guestId=&id= removes one. List/task/memory
@@ -147,7 +154,16 @@
       return m && (m.role === "user" || m.role === "assistant")
         && typeof m.content === "string";
     }).map(function (m) {
-      if (m.status === "streaming") {
+      /* A background-task message is keyed by backgroundTaskId: the work
+         lives on the server, so an interrupted foreground stream (page
+         closed mid-reply) must NEVER mark it error/cancelled — the card
+         is restored from cache and refreshed by polling instead. */
+      var bgId = m.role === "assistant" && typeof m.backgroundTaskId === "string"
+        ? cleanTaskStr(m.backgroundTaskId, 120) : "";
+      if (bgId) m.backgroundTaskId = bgId; else delete m.backgroundTaskId;
+      if (bgId) {
+        m.status = "done"; delete m.errorKind; delete m.errorMessage;
+      } else if (m.status === "streaming") {
         /* Page closed/left mid-stream: this was a foreground chat run,
            NOT a background task. Say so precisely instead of the
            generic connection error; keep any partial text/artifacts. */
@@ -155,7 +171,10 @@
         if (m.status === "error") { m.errorKind = "interrupted"; delete m.errorMessage; }
       }
       if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
-      if (m.role === "assistant" && m.task) {
+      if (bgId) {
+        m.task = sanitizeServerTask(Object.assign({}, m.task || {}, { id: bgId }));
+        if (!m.task) { delete m.task; delete m.backgroundTaskId; }
+      } else if (m.role === "assistant" && m.task) {
         m.task = sanitizeTask(m.task);
         if (!m.task) delete m.task;
         else if (!isTerminalTask(m.task.status)) {
@@ -170,6 +189,9 @@
         m.artifacts = sanitizeArtifacts(m.artifacts, true);
         if (!m.artifacts.length) delete m.artifacts;
       } else delete m.artifacts;
+      if (m.backgroundTaskId && m.task && !m.artifacts &&
+          m.task.artifacts && m.task.artifacts.length)
+        m.artifacts = sanitizeArtifacts(m.task.artifacts, true);
       return m;
     });
     return c;
@@ -235,9 +257,17 @@
   function saveChats() {
     saveJSON(CHATS_KEY, chats.map(function (c) {
       return Object.assign({}, c, { messages: c.messages.map(function (m) {
-        return m.artifacts ? Object.assign({}, m, {
+        var out = m;
+        if (m.artifacts) out = Object.assign({}, out, {
           artifacts: m.artifacts.map(function (a) { return persistedArtifact(a); }).filter(Boolean)
-        }) : m;
+        });
+        /* Background-task snapshots carry artifacts too: persist them
+           under the same size cap, never duplicate big bodies. */
+        if (m.task && m.task.artifacts && m.task.artifacts.length)
+          out = Object.assign({}, out, { task: Object.assign({}, m.task, {
+            artifacts: m.task.artifacts.map(function (a) {
+              return persistedArtifact(a); }).filter(Boolean) }) });
+        return out;
       }) });
     }));
   }
@@ -1141,17 +1171,27 @@
     var dot = document.createElement("span"); dot.className = "task-status-dot"; dot.setAttribute("aria-hidden", "true");
     var pillText = document.createElement("span"); pillText.textContent = t(taskStatusKey(task.status));
     pill.append(dot, pillText); head.appendChild(pill);
-    if (task.steps.length) {
-      var doneCount = task.steps.filter(function (st) { return st.status === "completed"; }).length;
+    if (task.steps.length || typeof task.progressPct === "number") {
+      /* Compact progress on the existing card: "2 من 5 · 40%" — no
+         separate progress UI inside the conversation. */
       var prog = document.createElement("span"); prog.className = "task-progress";
-      prog.textContent = doneCount + " " + t("taskProgress") + " " + task.steps.length;
+      var parts = [];
+      if (task.steps.length) {
+        var doneCount = task.steps.filter(function (st) { return st.status === "completed"; }).length;
+        parts.push(doneCount + " " + t("taskProgress") + " " + task.steps.length);
+      }
+      if (typeof task.progressPct === "number") parts.push(task.progressPct + "%");
+      prog.textContent = parts.join(" · ");
       head.appendChild(prog);
     }
     if (opts && opts.streaming && !isTerminalTask(task.status)) {
       var cancel = document.createElement("button");
       cancel.type = "button"; cancel.className = "task-cancel-btn";
       cancel.textContent = t("taskCancel");
-      cancel.addEventListener("click", function () { stopGeneration(); });
+      cancel.addEventListener("click", function () {
+        if (opts.backgroundTaskId) runServerTaskAction({ id: opts.backgroundTaskId }, "cancel");
+        else stopGeneration();
+      });
       head.appendChild(cancel);
     }
     card.appendChild(head);
@@ -1209,8 +1249,12 @@
     var cancelFocused = !!(document.activeElement && wrap.contains(document.activeElement) &&
       document.activeElement.classList.contains("task-cancel-btn"));
     wrap.querySelectorAll(".task-card,.artifact-list").forEach(function (n) { n.remove(); });
-    var node = assistant.task
-      ? buildTaskCard(assistant.task, assistant.artifacts || [], { streaming: true })
+    var node = assistant.backgroundTaskId && assistant.task
+      ? buildServerTask(Object.assign({}, assistant.task,
+          { artifacts: assistant.artifacts || assistant.task.artifacts || [] }), { inline: true })
+      : assistant.task
+      ? buildTaskCard(assistant.task, assistant.artifacts || [],
+          { streaming: true, backgroundTaskId: assistant.backgroundTaskId })
       : (assistant.artifacts && assistant.artifacts.length ? buildArtifactList(assistant.artifacts) : null);
     if (!node) return;
     var body = wrap.querySelector(".msg-body");
@@ -1361,11 +1405,13 @@
   }
 
 
-  /* ---------------- background task center (server tasks) ----------------
-     Server tasks live behind /api/tasks keyed by guestId; the local
-     history above stays as this device's record of in-chat agent runs.
-     The panel polls only while open; a failed fetch keeps the last list
-     on screen and says so instead of pretending the server answered. */
+  /* ---------------- background tasks (server tasks) ----------------
+     The main conversation is central: server tasks render as cards
+     inside it (keyed by backgroundTaskId) and update in place. The
+     tasks panel is now only an optional history view of the same list.
+     Polling runs every 5s while any task is nonterminal, panel open or
+     not; a failed fetch keeps the last known state and says so instead
+     of pretending the server answered. */
   var SERVER_TASKS_CACHE_KEY = "alwakil_server_tasks_v1";
   /* Last known server tasks survive reload/close on this device, so
      reopening shows results/artifacts immediately even if the first
@@ -1444,8 +1490,9 @@
   function sanitizeServerTask(raw) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     if ((typeof raw.id !== "string" || !raw.id) &&
-        typeof raw.taskId === "string" && raw.taskId)
-      raw = Object.assign({}, raw, { id: raw.taskId });
+        typeof (raw.taskId || raw.backgroundTaskId) === "string" &&
+        (raw.taskId || raw.backgroundTaskId))
+      raw = Object.assign({}, raw, { id: raw.taskId || raw.backgroundTaskId });
     if (typeof raw.id !== "string" || !raw.id) return null;
     var task = sanitizeTask(raw);
     if (!task) return null;
@@ -1468,6 +1515,17 @@
     task.artifacts = sanitizeServerArtifacts(raw.artifacts);
     task.needsApproval = raw.needsApproval === true || raw.approvalRequired === true ||
       /approval/.test(String(raw.status || "").toLowerCase());
+    /* Conversation linkage: top-level or under metadata. Only the two
+       routing strings survive sanitising, never arbitrary metadata. */
+    var meta = (raw.metadata && typeof raw.metadata === "object" &&
+      !Array.isArray(raw.metadata)) ? raw.metadata : {};
+    task.conversationId = cleanTaskStr(raw.conversationId || meta.conversationId, 120);
+    task.source = cleanTaskStr(meta.source || raw.source, 60);
+    task.metadata = {};
+    if (task.source) task.metadata.source = task.source;
+    if (task.conversationId) task.metadata.conversationId = task.conversationId;
+    if (!task.message && typeof raw.progress === "string")
+      task.message = cleanTaskStr(raw.progress, 500);
     return task;
   }
   function extractServerTaskList(data) {
@@ -1490,17 +1548,22 @@
   }
   function serverTaskActions(task) {
     var actions = [];
-    if (task.status === "waiting") actions.push("approve");
+    if (task.status === "waiting" || (task.needsApproval && !isTerminalTask(task.status)))
+      actions.push("approve");
     if (task.status === "paused" || task.status === "error" || task.status === "cancelled")
       actions.push("resume");
     if (!isTerminalTask(task.status)) actions.push("cancel");
     return actions;
   }
-  function buildServerTask(task) {
+  function buildServerTask(task, opts) {
+    var inline = !!(opts && opts.inline); /* inside the main conversation */
     var wrap = document.createElement("div");
-    wrap.className = "server-task";
+    wrap.className = "server-task" + (inline ? " is-inline" : "");
+    wrap.dataset.backgroundTaskId = task.id;
     wrap.appendChild(buildTaskCard(task, task.artifacts, { streaming: false }));
-    if (task.progressPct != null && task.status !== "completed") {
+    /* Inline, progress is the compact label on the card head and the
+       result is the message body — no duplicate bar/result blocks. */
+    if (!inline && task.progressPct != null && task.status !== "completed") {
       var prog = document.createElement("div"); prog.className = "server-task-progress";
       var label = document.createElement("span");
       label.textContent = t("taskProgressLabel") + " · " + task.progressPct + "%";
@@ -1514,7 +1577,7 @@
       prog.append(label, bar);
       wrap.appendChild(prog);
     }
-    if (task.result && task.result !== task.message) {
+    if (!inline && task.result && task.result !== task.message) {
       var result = document.createElement("div"); result.className = "server-task-result";
       var head = document.createElement("div"); head.className = "task-artifacts-title";
       head.textContent = t("taskResult");
@@ -1533,15 +1596,18 @@
         btn.textContent = t(action === "approve" ? "taskApprove"
           : action === "resume" ? "taskResume" : "taskCancel");
         btn.disabled = !!serverTaskActionPending[task.id];
+        btn.dataset.taskAction = action;
         btn.setAttribute("aria-label", btn.textContent + ": " + (task.title || t("taskUntitled")));
         btn.addEventListener("click", function () { runServerTaskAction(task, action); });
         row.appendChild(btn);
       });
       wrap.appendChild(row);
     }
-    var when = document.createElement("p"); when.className = "server-task-when";
-    when.textContent = t("taskUpdated") + ": " + taskDateLabel(task.updatedAt);
-    wrap.appendChild(when);
+    if (!inline) {
+      var when = document.createElement("p"); when.className = "server-task-when";
+      when.textContent = t("taskUpdated") + ": " + taskDateLabel(task.updatedAt);
+      wrap.appendChild(when);
+    }
     return wrap;
   }
   function renderServerTasks(force) {
@@ -1568,6 +1634,177 @@
     }
     serverTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
   }
+  /* ---- merge server tasks into the ONE main conversation ----
+     Eligible: metadata.source "chat", conversationId "main", or legacy
+     tasks carrying neither (created before linkage existed). Each task
+     is one assistant message keyed by backgroundTaskId, updated in
+     place (progress/result/artifacts) — never duplicated. Restored on
+     reopen from the local cache first, then refreshed by fetch. */
+  function isMainConversationTask(task) {
+    if (!task) return false;
+    if (task.conversationId === MAIN_CHAT_ID || task.source === "chat") return true;
+    return !task.conversationId && !task.source; /* legacy */
+  }
+  function hasNonterminalServerTask() {
+    return serverTasks.some(function (task) { return !isTerminalTask(task.status); });
+  }
+  function refreshBackgroundMessageDom(chat, msg) {
+    var idx = chat.messages.indexOf(msg);
+    if (idx === -1 || !els.messages) return false;
+    var wrap = els.messages.querySelector('[data-msg-index="' + idx + '"]');
+    if (!wrap) return false;
+    var active = document.activeElement;
+    var focusAction = active && wrap.contains(active) && active.dataset
+      ? active.dataset.taskAction : "";
+    wrap.replaceWith(buildMessage(chat, msg, idx));
+    if (focusAction) {
+      var next = els.messages.querySelector('[data-msg-index="' + idx +
+        '"] [data-task-action="' + focusAction + '"]');
+      if (next && !next.disabled) next.focus();
+    }
+    if (stickToBottom && currentView === "chat") {
+      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+      savedChatScrollTop = els.chatScroll.scrollTop;
+    }
+    return true;
+  }
+  function syncBackgroundTasksToConversation(opts) {
+    opts = opts || {};
+    var chat = ensureChat();
+    var eligible = serverTasks.filter(isMainConversationTask).slice()
+      .sort(function (a, b) { return (a.createdAt - b.createdAt) || (a.updatedAt - b.updatedAt); });
+    var changed = false, inserted = false, updated = [];
+    eligible.forEach(function (task) {
+      var msg = null;
+      chat.messages.forEach(function (m) {
+        if (m.role === "assistant" && m.backgroundTaskId === task.id) msg = m;
+      });
+      var artifacts = msg && msg.artifacts ? msg.artifacts.slice() : [];
+      (task.artifacts || []).forEach(function (a) { artifacts = mergeArtifact(artifacts, a); });
+      artifacts = artifacts.slice(0, 10);
+      var content = task.result || (msg && msg.content) || "";
+      var before = msg ? JSON.stringify([msg.task, msg.artifacts, msg.content]) : "";
+      var after = JSON.stringify([task, artifacts, content]);
+      if (!msg) {
+        msg = { role: "assistant", content: content, status: "done",
+          backgroundTaskId: task.id, task: task, artifacts: artifacts };
+        /* Keep a live streaming reply last: its DOM/typewriter lookups
+           address the final message. */
+        var last = chat.messages[chat.messages.length - 1];
+        if (generating && last && last.status === "streaming")
+          chat.messages.splice(chat.messages.length - 1, 0, msg);
+        else chat.messages.push(msg);
+        changed = true; inserted = true;
+      } else if (before !== after) {
+        msg.task = task; msg.artifacts = artifacts; msg.content = content;
+        if (msg.status !== "streaming") msg.status = "done";
+        delete msg.errorKind; delete msg.errorMessage;
+        changed = true; updated.push(msg);
+      }
+    });
+    if (changed) {
+      chat.updatedAt = Date.now();
+      saveChats();
+      if (!opts.skipRender) {
+        if (inserted) renderMessages();
+        else updated.forEach(function (msg) {
+          if (!refreshBackgroundMessageDom(chat, msg)) renderMessages();
+        });
+        if (els.emptyState) els.emptyState.hidden = !!chat.messages.length;
+      }
+    }
+    ensureServerTaskPolling();
+    return changed;
+  }
+  /* The task a plain-language command refers to: newest nonterminal
+     main-conversation task, from the server list or a just-created
+     in-conversation card not yet echoed back by a fetch. */
+  function activeBackgroundTask() {
+    var best = null;
+    serverTasks.forEach(function (task) {
+      if (isMainConversationTask(task) && !isTerminalTask(task.status) &&
+          (!best || task.updatedAt >= best.updatedAt)) best = task;
+    });
+    if (best) return best;
+    var chat = activeChat();
+    if (chat) for (var i = chat.messages.length - 1; i >= 0; i--) {
+      var m = chat.messages[i];
+      if (m.role === "assistant" && m.backgroundTaskId && m.task &&
+          !isTerminalTask(m.task.status)) return m.task;
+    }
+    return null;
+  }
+  function normalizeTaskCommand(text) {
+    return String(text || "").trim().toLowerCase()
+      .replace(/[\u064b-\u065f\u0640]/g, "")
+      .replace(/[إأآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه")
+      .replace(/^(please|لو سمحت|من فضلك|رجاء)[\s،,]+/, "")
+      .replace(/[.!؟?،,؛;:]+$/, "").replace(/\s+/g, " ").trim();
+  }
+  /* Obvious commands only — exact short phrases (ar/en). Anything else
+     is ordinary chat, even while a background task is active. A
+     prefixed clarification ("توضيح: …" / "clarify: …") always routes
+     to the task. Returns {action, message?} or null. */
+  function parseBackgroundTaskCommand(text, task) {
+    var raw = String(text || "").trim();
+    var clarify = raw.match(/^(?:توضيح|clarify|clarification)\s*[:：-]\s*([\s\S]+)$/i);
+    if (clarify && clarify[1].trim())
+      return { action: "clarify", message: clarify[1].trim().slice(0, 2000) };
+    var n = normalizeTaskCommand(raw);
+    var waiting = task && (task.status === "waiting" || task.needsApproval);
+    var phrases = {
+      cancel: ["cancel", "cancel it", "cancel the task", "cancel task",
+        "stop", "stop it", "stop the task", "stop task", "abort", "abort the task",
+        "الغي", "الغاء", "الغيها", "الغاءها", "الغي المهمه", "الغاء المهمه",
+        "وقف", "اوقف", "توقف",
+        "اوقف المهمه", "وقف المهمه", "اوقفها نهائيا", "الغي المهمه الخلفيه"],
+      pause: ["pause", "pause it", "pause the task", "pause task", "hold the task",
+        "ايقاف مؤقت", "اوقف مؤقتا", "وقفها مؤقتا", "اوقفها مؤقتا",
+        "علق المهمه", "ايقاف المهمه مؤقتا"],
+      resume: ["resume", "resume it", "resume the task", "resume task",
+        "continue", "continue the task", "carry on", "keep going",
+        "استئناف", "استانف", "استانف المهمه", "تابع", "تابع المهمه",
+        "اكمل", "كمل", "كملها", "اكمل المهمه", "واصل", "واصل المهمه"],
+      approve: ["approve", "approved", "approve it", "approve the task",
+        "go ahead", "yes approve",
+        "موافقه", "اوافق", "وافق", "وافق عليها", "اعتمد", "موافق", "تمام وافق"]
+    };
+    for (var action in phrases) {
+      if (phrases[action].indexOf(n) !== -1) {
+        /* While waiting on approval, "continue" means approve. */
+        if (action === "resume" && waiting) action = "approve";
+        return { action: action };
+      }
+    }
+    if (waiting && ["yes", "نعم", "ايوه", "ايوا"].indexOf(n) !== -1)
+      return { action: "approve" };
+    return null;
+  }
+  /* Route a command/clarification to the active task and acknowledge
+     it in the conversation itself (user line + assistant ack). */
+  function handleBackgroundTaskCommand(text, task, cmd) {
+    var chat = ensureChat();
+    var ackKeys = { cancel: "taskAckCancel", pause: "taskAckPause",
+      resume: "taskAckResume", approve: "taskAckApprove", clarify: "taskAckClarify" };
+    var ack = { role: "assistant", content: t(ackKeys[cmd.action] || "taskAckClarify"),
+      status: "done" };
+    var pair = [{ role: "user", content: text }, ack];
+    var last = chat.messages[chat.messages.length - 1];
+    if (generating && last && last.status === "streaming")
+      chat.messages.splice.apply(chat.messages,
+        [chat.messages.length - 1, 0].concat(pair));
+    else chat.messages.push.apply(chat.messages, pair);
+    chat.updatedAt = Date.now();
+    saveChats(); renderMessages({ scroll: "bottom" });
+    if (els.liveStatus) els.liveStatus.textContent = ack.content;
+    runServerTaskAction(task, cmd.action, cmd.message).then(function (ok) {
+      if (ok) return;
+      ack.content = t("taskActionError");
+      saveChats(); renderMessages();
+      if (els.liveStatus) els.liveStatus.textContent = ack.content;
+    });
+  }
+
   function fetchServerTasks() {
     if (serverTasksInFlight) return Promise.resolve(false);
     serverTasksInFlight = true;
@@ -1579,12 +1816,14 @@
       serverTasksState = "ok"; serverTasksErrorKind = "";
       serverTasksInFlight = false;
       renderServerTasks();
+      syncBackgroundTasksToConversation();
       return true;
     }, function (err) {
       serverTasksState = "error"; /* keep last known list + results */
       serverTasksErrorKind = classifyApiError(err);
       serverTasksInFlight = false;
       renderServerTasks(true);
+      ensureServerTaskPolling(); /* retry on the 5s tick while nonterminal */
       return false;
     });
   }
@@ -1593,34 +1832,52 @@
       mergeServerTasks(extractServerTaskList(raw));
       serverTasksState = "ok";
       renderServerTasks(true);
+      syncBackgroundTasksToConversation();
       return true;
     }
-    var task = sanitizeServerTask(raw && (raw.task || raw));
+    var task = sanitizeServerTask(raw && (raw.backgroundTask || raw.task || raw));
     if (!task) return false;
     serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
     serverTasks.unshift(task);
     cacheServerTasks();
     serverTasksState = "ok";
     renderServerTasks(true);
+    syncBackgroundTasksToConversation();
     return true;
   }
-  function runServerTaskAction(task, action) {
-    if (serverTaskActionPending[task.id]) return;
+  function runServerTaskAction(task, action, message) {
+    if (serverTaskActionPending[task.id]) return Promise.resolve(false);
     serverTaskActionPending[task.id] = true;
     renderServerTasks(true);
-    apiJson("/api/tasks", { method: "POST",
-      body: { guestId: guest.id, action: action, taskId: task.id, id: task.id } })
+    refreshBackgroundTaskDom(task.id);
+    var body = { guestId: guest.id, action: action, taskId: task.id, id: task.id,
+      conversationId: MAIN_CHAT_ID };
+    if (message) { body.message = message; body.text = message; body.clarification = message; }
+    return apiJson("/api/tasks", { method: "POST", body: body })
       .then(function (data) {
         delete serverTaskActionPending[task.id];
         if (!upsertServerTask(data)) { renderServerTasks(true); fetchServerTasks(); }
+        refreshBackgroundTaskDom(task.id);
+        ensureServerTaskPolling();
+        return true;
       }, function (err) {
         delete serverTaskActionPending[task.id];
         renderServerTasks(true);
+        refreshBackgroundTaskDom(task.id);
         if (els.serverTaskNote) {
           els.serverTaskNote.textContent = apiErrorMessage(err, "taskActionError");
           els.serverTaskNote.classList.add("is-local");
         }
+        return false;
       });
+  }
+  function refreshBackgroundTaskDom(taskId) {
+    var chat = activeChat();
+    if (!chat) return;
+    chat.messages.forEach(function (msg) {
+      if (msg.role === "assistant" && msg.backgroundTaskId === taskId)
+        refreshBackgroundMessageDom(chat, msg);
+    });
   }
   function createServerTask(prompt) {
     if (serverTaskCreating) return;
@@ -1632,6 +1889,8 @@
     var clientRequestId = "req-" + uid() + uid();
     apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
       body: { guestId: guest.id, prompt: prompt, lang: prefs.lang,
+        conversationId: MAIN_CHAT_ID,
+        metadata: { source: "chat", conversationId: MAIN_CHAT_ID },
         clientRequestId: clientRequestId } }, 3)
       .then(function (data) {
         serverTaskCreating = false;
@@ -1658,15 +1917,25 @@
       if (els.bgTaskForm.requestSubmit) els.bgTaskForm.requestSubmit();
     }
   });
-  function startServerTaskPolling() {
-    fetchServerTasks();
+  function ensureServerTaskPolling() {
     if (serverTaskPollTimer) return;
     serverTaskPollTimer = setInterval(function () {
-      if (openPanelId === "tasksPanel") fetchServerTasks();
+      /* Poll every 5s while any task is nonterminal — panel closed or
+         not — so the in-conversation card stays live; the optional
+         history panel also refreshes while open. */
+      if (openPanelId === "tasksPanel" || hasNonterminalServerTask())
+        fetchServerTasks();
     }, 5000);
   }
+  function startServerTaskPolling() {
+    fetchServerTasks();
+    ensureServerTaskPolling();
+  }
   function stopServerTaskPolling() {
-    if (serverTaskPollTimer) { clearInterval(serverTaskPollTimer); serverTaskPollTimer = null; }
+    /* Closing the panel no longer stops recovery: nonterminal tasks
+       keep polling for the conversation card. The tick itself idles
+       once everything is terminal and the panel is closed. */
+    ensureServerTaskPolling();
   }
 
   /* Browser usage dashboard (Settings): derived ONLY from local task
@@ -1782,6 +2051,7 @@
     var wrap = document.createElement("article");
     wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
     wrap.dataset.msgIndex = String(idx);
+    if (msg.backgroundTaskId) wrap.dataset.backgroundTaskId = msg.backgroundTaskId;
 
     var srRole = document.createElement("span"); srRole.className = "visually-hidden";
     srRole.textContent = t(msg.role === "assistant" ? "assistant" : "you");
@@ -1807,7 +2077,12 @@
         : t(msg.content ? "statusWriting" : "statusThinking");
       head.append(cimg, cname, cstatus); wrap.appendChild(head);
     }
-    if (msg.role === "assistant" && msg.task) {
+    if (msg.role === "assistant" && msg.backgroundTaskId && msg.task) {
+      /* Background task card inside the conversation, with inline
+         cancel/approve/resume actions (buildServerTask). */
+      wrap.appendChild(buildServerTask(Object.assign({}, msg.task,
+        { artifacts: msg.artifacts || msg.task.artifacts || [] }), { inline: true }));
+    } else if (msg.role === "assistant" && msg.task) {
       wrap.appendChild(buildTaskCard(msg.task, msg.artifacts || [],
         { streaming: msg.status === "streaming" }));
     } else if (msg.role === "assistant" && msg.artifacts && msg.artifacts.length) {
@@ -1846,7 +2121,7 @@
         copyText(msg.content, btn);
       }));
       var isLast = idx === chat.messages.length - 1;
-      if (isLast) {
+      if (isLast && !msg.backgroundTaskId) {
         actions.appendChild(actionBtn(msg.status === "error" ? t("retry") : t("regenerate"),
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>',
           function () { regenerate(); }));
@@ -2225,9 +2500,23 @@
   }
 
   function sendMessage(text, attachments) {
-    if (generating) return;
     text = String(text || "").trim();
     attachments = attachments || [];
+    /* While a background task is active, an obvious cancel/pause/
+       resume/approve phrase — or a prefixed clarification — goes to
+       that task, not to a new chat reply. Everything else is normal
+       chat. Works even mid-stream: the ack slots before the live reply. */
+    if (text && !attachments.length) {
+      var bgTask = activeBackgroundTask();
+      var bgCmd = bgTask && parseBackgroundTaskCommand(text, bgTask);
+      if (bgTask && bgCmd) {
+        if (navigator.onLine === false) { showNotice(t("offline")); return; }
+        showNotice("");
+        handleBackgroundTaskCommand(text, bgTask, bgCmd);
+        return;
+      }
+    }
+    if (generating) return;
     if (!text && attachments.length) {
       text = t(attachments.some(function (a) { return a.mimeType.indexOf("image/") === 0; }) ? "promptImage" : "promptFile");
     }
@@ -2251,7 +2540,7 @@
     if (generating) return;
     var chat = activeChat(); if (!chat) return;
     var last = chat.messages[chat.messages.length - 1];
-    if (!last || last.role !== "assistant") return;
+    if (!last || last.role !== "assistant" || last.backgroundTaskId) return;
     var userMsg = chat.messages[chat.messages.length - 2];
     if (!userMsg || userMsg.role !== "user") return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
@@ -2283,6 +2572,8 @@
       .map(function (m) { return { role: m.role, content: m.content }; })
       .slice(-50); // backend accepts at most 50 messages
     while (history.length && history[0].role !== "user") history.shift();
+    var clientRequestId = "req-" + uid() + uid();
+    assistant.clientRequestId = clientRequestId;
     var payload = {
       messages: history,
       model: prefs.model,
@@ -2290,7 +2581,9 @@
         return { mimeType: sendMime(a.mimeType), data: a.data, name: String(a.name).slice(0, 200) };
       }),
       memory: memoryHint(),
-      guestId: guest.id
+      guestId: guest.id,
+      conversationId: MAIN_CHAT_ID,
+      clientRequestId: clientRequestId
     };
 
     /* Typewriter smoothing: SSE deltas (or one big JSON reply) land in
@@ -2500,7 +2793,38 @@
       updateStreamingTaskDom(chat, assistant);
       saveChats();
     }
+    function onBackgroundTask(rawTask) {
+      var task = sanitizeServerTask(rawTask);
+      if (!task) return;
+      if (!task.conversationId) task.conversationId = MAIN_CHAT_ID;
+      if (!task.source) task.source = "chat";
+      task.metadata = { source: task.source, conversationId: task.conversationId };
+      assistant.backgroundTaskId = task.id;
+      assistant.task = task;
+      if (task.artifacts && task.artifacts.length) {
+        assistant.artifacts = assistant.artifacts || [];
+        task.artifacts.forEach(function (a) {
+          assistant.artifacts = mergeArtifact(assistant.artifacts, a);
+        });
+        assistant.artifacts = assistant.artifacts.slice(0, 10);
+      }
+      if (task.result && !received.trim()) assistant.content = task.result;
+      /* Register in the server list + cache: polling and reopen
+         restore take over from here, card updates in place. */
+      serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
+      serverTasks.unshift(task);
+      cacheServerTasks(); serverTasksState = "ok";
+      renderServerTasks(true);
+      updateStreamingTaskDom(chat, assistant);
+      saveChats();
+      ensureServerTaskPolling();
+      if (els.liveStatus)
+        els.liveStatus.textContent = task.message || t(taskStatusKey(task.status));
+    }
     function finalizeTask(finalStatus, errorMessage) {
+      /* A background task outlives this stream: never terminalise it
+         because the foreground reply ended/stopped/failed. */
+      if (assistant.backgroundTaskId) return;
       if (!assistant.task) return;
       if (!isTerminalTask(assistant.task.status)) {
         assistant.task.status = finalStatus;
@@ -2528,12 +2852,21 @@
       body: JSON.stringify(payload),
       signal: abortController ? abortController.signal : undefined
     }).then(function (res) {
-      return readResponse(res, pushDelta, { onTask: onTaskEvent, onArtifact: onArtifactEvent });
+      return readResponse(res, pushDelta, { onTask: onTaskEvent,
+        onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask });
     }).then(function (fullText) {
       if (fullText != null && fullText) pushDelta(fullText); /* JSON reply types out too */
       return waitDrain();
     }).then(function () {
-      if (stopRequested) {
+      if (assistant.backgroundTaskId) {
+        /* Handed off: card stays live via polling, whatever the
+           foreground stream did (stop/empty/short ack text). */
+        assistant.content = received.trim() ? received
+          : (assistant.task && assistant.task.result) || assistant.content || "";
+        assistant.status = "done";
+        delete assistant.errorKind; delete assistant.errorMessage;
+        ensureServerTaskPolling();
+      } else if (stopRequested) {
         assistant.content = received.slice(0, shown);
         finalizeTask("cancelled");
         assistant.status = (assistant.content || assistant.task ||
@@ -2551,7 +2884,15 @@
       }
     }).catch(function (err) {
       if (rafId) cancelAnimationFrame(rafId); rafId = null;
-      if ((err && err.name === "AbortError") || stopRequested) {
+      if (assistant.backgroundTaskId) {
+        /* Interrupted stream, live background task: not an error and
+           not cancelled — polling reconciles the card. */
+        assistant.content = received || assistant.content || "";
+        assistant.status = "done";
+        delete assistant.errorKind; delete assistant.errorMessage;
+        ensureServerTaskPolling();
+        fetchServerTasks();
+      } else if ((err && err.name === "AbortError") || stopRequested) {
         assistant.content = received.slice(0, shown);
         finalizeTask("cancelled");
         assistant.status = (assistant.content || assistant.task ||
@@ -2711,7 +3052,14 @@
   }
   function dispatchAgentEvents(data, handlers) {
     if (!data || !handlers) return;
-    if (data.task && handlers.onTask) {
+    var bgRaw = data.backgroundTask ||
+      (data.backgroundTaskId
+        ? (data.task ? Object.assign({}, data.task, { id: data.backgroundTaskId })
+                     : { id: data.backgroundTaskId, status: data.status || "running" })
+        : null);
+    if (bgRaw && handlers.onBackgroundTask) handlers.onBackgroundTask(
+      typeof bgRaw === "string" ? { id: bgRaw, status: "running" } : bgRaw);
+    else if (data.task && handlers.onTask) {
       handlers.onTask(data.browserUsage && !data.task.browserUsage
         ? Object.assign({}, data.task, { browserUsage: data.browserUsage })
         : data.task);
@@ -2757,8 +3105,8 @@
       if (!data || data === "[DONE]") return;
       var parsed;
       try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
-      if (parsed && (parsed.task || parsed.artifact || parsed.artifacts ||
-          parsed.type === "task"))
+      if (parsed && (parsed.task || parsed.backgroundTask || parsed.backgroundTaskId ||
+          parsed.artifact || parsed.artifacts || parsed.type === "task"))
         dispatchAgentEvents(parsed, handlers);
       /* A task-event error is progress, not the reply failing: the
          pre-tool fallback error is followed by plain-provider text,
@@ -2913,7 +3261,7 @@
     var backdrop = $(id);
     if (!backdrop) return;
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
-    if (id === "tasksPanel") startServerTaskPolling(); /* poll only while open */
+    if (id === "tasksPanel") startServerTaskPolling(); /* fresh history + poll */
     else stopServerTaskPolling();
     if (id === "settingsPanel") { renderBrowserUsage(); loadServerMemories(); } /* fresh on open */
     var wasOpen = !!openPanelId;
@@ -3051,9 +3399,15 @@
     }
   });
   function submitComposer() {
-    if (generating || chatIntroNeeded()) return;
+    if (chatIntroNeeded()) return;
     var text = els.composerInput.value;
     var attachments = pendingAttachments;
+    if (generating) {
+      /* Only a background-task command/clarification may go out
+         mid-stream; ordinary sends still wait for the reply. */
+      var bgTask = !attachments.length && activeBackgroundTask();
+      if (!bgTask || !parseBackgroundTaskCommand(text.trim(), bgTask)) return;
+    }
     if (!text.trim() && !attachments.length) return;
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
@@ -3098,6 +3452,7 @@
           }).map(function (m) {
             var out = { role: m.role, content: m.content };
             if (m.attachments) out.attachments = m.attachments;
+            if (m.backgroundTaskId) out.backgroundTaskId = m.backgroundTaskId;
             if (m.task) out.task = m.task;
             if (m.artifacts) out.artifacts = m.artifacts.map(function (a) { return persistedArtifact(a); }).filter(Boolean);
             return out;
@@ -3135,7 +3490,13 @@
         var msg = { role: m.role, content: m.content.slice(0, 20000) };
         if (m.role === "assistant") {
           msg.status = "done";
-          if (m.task) { msg.task = sanitizeTask(m.task); if (!msg.task) delete msg.task; }
+          var bgId = typeof m.backgroundTaskId === "string"
+            ? cleanTaskStr(m.backgroundTaskId, 120) : "";
+          if (bgId) {
+            msg.backgroundTaskId = bgId;
+            msg.task = sanitizeServerTask(Object.assign({}, m.task || {}, { id: bgId }));
+            if (!msg.task) { delete msg.task; delete msg.backgroundTaskId; }
+          } else if (m.task) { msg.task = sanitizeTask(m.task); if (!msg.task) delete msg.task; }
           if (m.artifacts) {
             msg.artifacts = sanitizeArtifacts(m.artifacts, true);
             if (!msg.artifacts.length) delete msg.artifacts;
@@ -3525,6 +3886,7 @@
   els.memoryStyle.value = prefs.memoryStyle;
   applyTheme();
   setModel(prefs.model);
+  syncBackgroundTasksToConversation({ skipRender: true }); /* cache restore */
   applyI18n();
   autoResize();
   /* Re-entering the app lands on the latest message, not the start of
@@ -3544,13 +3906,13 @@
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if (hiddenAt && Date.now() - hiddenAt > 30000) {
-      fetchServerTasks(); /* returning after an absence: refresh tasks */
+      fetchServerTasks(); ensureServerTaskPolling(); /* refresh after absence */
       if (currentView === "chat" && activeChat()) scrollToBottom();
     }
     hiddenAt = 0;
   });
   loadServerMemories();
-  fetchServerTasks(); /* task recovery is independent of chat restore */
+  startServerTaskPolling(); /* fetch + 5s poll while nonterminal, panel or not */
   bindFtue();
   /* First-time (no completed onboarding) always lands on the intro,
      even if local chats exist. Returning completed users and future

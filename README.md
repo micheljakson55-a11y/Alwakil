@@ -693,3 +693,20 @@ Only فطين is the brand/agent. A new user is asked inside the one main chat w
   registered (propagation not yet observed).
 - Task center + memory sync in the existing UI; guestId is an
   unauthenticated device capability until real accounts land.
+
+## V5 — Unified autonomous agent experience
+
+- One persistent main conversation: simple chat requests answer directly;
+  complex/long guest requests auto-create a background task
+  (`functions/_agent/unified.js` heuristic + localized plan) linked to
+  `conversationId:"main"`, enqueued on `fateen-tasks-q`, with progress,
+  result and artifacts rendered inside the conversation and restored on
+  reopen (cache + `/api/tasks` merge, 5s polling while nonterminal).
+- Internal specialists (research/coding/browser/analysis/general,
+  `functions/_agent/specialists.js`) route prompts; consequential actions
+  (send/purchase/submit/delete/publish) start `awaiting_approval` and are
+  not enqueued until the user approves in the conversation.
+- Interrupt/clarify from chat: cancel/pause/resume/approve phrases and
+  `توضيح:` / `clarify:` prefixes act on the active background task;
+  clarifications are stored on the task and fed to worker step prompts.
+- The task panel is demoted to optional history; nothing requires it.

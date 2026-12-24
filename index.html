@@ -237,7 +237,7 @@
         </button>
         <button type="button" class="nav-item" data-open-panel="tasksPanel">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
-          <span data-i18n="taskCenter">مركز المهام</span>
+          <span data-i18n="taskCenter">سجل المهام · اختياري</span>
         </button>
         <button type="button" class="nav-item profile-nav" data-open-panel="profilePanel">
           <span class="avatar avatar-sm" id="sidebarAvatar" aria-hidden="true">ض</span>
@@ -483,23 +483,23 @@
   </section>
 </div>
 
-<!-- Task center panel: background server tasks + local task history -->
+<!-- Optional task history panel: background tasks live in the main conversation; this is history only -->
 <div class="panel-backdrop" id="tasksPanel" hidden>
   <section class="panel" role="dialog" aria-modal="true" aria-labelledby="tasksTitle">
     <header class="panel-head">
-      <h2 id="tasksTitle" data-i18n="taskCenter">مركز المهام</h2>
+      <h2 id="tasksTitle" data-i18n="taskCenter">سجل المهام · اختياري</h2>
       <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
-    <p class="panel-desc" data-i18n="taskCenterDesc">أنشئ مهمة تعمل في الخلفية على الخادم بمعرّف الضيف، وتابع تقدّمها ونتيجتها وملفاتها من هنا.</p>
+    <p class="panel-desc" data-i18n="taskCenterDesc">مهام الخلفية تعيش في محادثتك الرئيسية: تقدّمها ونتيجتها وملفاتها وإجراءاتها هناك. هذه اللوحة سجل اختياري فقط، ويمكنك أيضاً بدء مهمة من هنا.</p>
     <form class="bg-task-form" id="bgTaskForm">
       <textarea id="bgTaskInput" class="input bg-task-input" rows="2" maxlength="2000" dir="auto"
         data-i18n-placeholder="taskCreatePlaceholder" data-i18n-aria="taskCreatePlaceholder"
         placeholder="صِف المهمة التي تريد إنجازها في الخلفية…" aria-label="صِف المهمة التي تريد إنجازها في الخلفية…"></textarea>
       <button type="submit" class="btn btn-primary" id="bgTaskBtn" data-i18n="taskCreateBtn">بدء المهمة</button>
     </form>
-    <h3 class="panel-sub" data-i18n="serverTasksTitle">مهام الخلفية</h3>
+    <h3 class="panel-sub" data-i18n="serverTasksTitle">مهام الخلفية (سجل)</h3>
     <p class="sync-note" id="serverTaskNote" role="status" aria-live="polite"></p>
     <div class="server-task-list" id="serverTaskList"></div>
     <h3 class="panel-sub" data-i18n="taskHistory">سجل المهام</h3>
