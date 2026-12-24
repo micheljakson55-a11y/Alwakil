@@ -39,22 +39,6 @@ function disabledTool({ name, description, risk, inputSchema, needs }) {
   };
 }
 
-export const runCodeTool = disabledTool({
-  name: "run_code",
-  description: "Run code in a sandbox and return its output.",
-  risk: "execute",
-  needs: "No code sandbox is connected.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      language: { type: "string", enum: ["javascript", "python"] },
-      code: { type: "string", minLength: 1, maxLength: 20000 },
-    },
-    required: ["language", "code"],
-    additionalProperties: false,
-  },
-});
-
 export const executeTaskTool = disabledTool({
   name: "execute_task",
   description: "Execute a real-world task in a connected account or service.",
@@ -88,7 +72,6 @@ export const placeOrderTool = disabledTool({
 });
 
 export const disabledTools = [
-  runCodeTool,
   executeTaskTool,
   placeOrderTool,
 ];

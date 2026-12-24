@@ -52,18 +52,18 @@ function geminiFunctionCall(name, args) {
 test("registry: enabled tools declared, disabled adapters honest", async () => {
   assert.deepEqual(
     enabledTools({}).map((t) => t.name),
-    ["web_search", "fetch_page", "create_file"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
   );
   const declarations = geminiFunctionDeclarations({});
   assert.deepEqual(
     declarations.map((d) => d.name),
-    ["web_search", "fetch_page", "create_file"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
   );
   // additionalProperties is our bookkeeping, stripped for Gemini.
   assert.equal(declarations[0].parameters.additionalProperties, undefined);
   assert.deepEqual(declarations[0].parameters.required, ["query"]);
 
-  for (const name of ["run_code", "execute_task", "place_order"]) {
+  for (const name of ["execute_task", "place_order"]) {
     const tool = toolRegistry.get(name);
     assert.equal(tool.isConfigured({}), false, name);
     assert.equal(evaluateApproval({ tool }).decision, "deny", name);
@@ -366,7 +366,7 @@ test("agent: Gemini tool loop feeds untrusted results back, emits events", async
       if (modelCalls === 1) {
         // Tools are declared; disabled adapters are not.
         const names = requests[0].tools[0].functionDeclarations.map((d) => d.name);
-        assert.deepEqual(names, ["web_search", "fetch_page", "create_file"]);
+        assert.deepEqual(names, ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]);
         return geminiFunctionCall("web_search", { query: "Riyadh weather" });
       }
       return geminiReply([{ text: "Sunny. Source: https://example.com/riyadh" }]);

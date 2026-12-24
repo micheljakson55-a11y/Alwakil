@@ -15,25 +15,26 @@ import {
 test("enabled by default: web_search, fetch_page, create_file", () => {
   assert.deepEqual(
     enabledTools({}).map((t) => t.name),
-    ["web_search", "fetch_page", "create_file"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
   );
   // Kill switches turn each one off; all off = no tools declared.
   assert.deepEqual(
     enabledTools({ ALWAKIL_WEB_SEARCH: "false" }).map((t) => t.name),
-    ["fetch_page", "create_file"]
+    ["fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
   );
   assert.deepEqual(
     enabledTools({
       ALWAKIL_WEB_SEARCH: "false",
       ALWAKIL_FETCH_PAGE: "false",
       ALWAKIL_CREATE_FILE: "false",
+      ALWAKIL_CODE_EXECUTION: "false",
     }),
     []
   );
 });
 
 test("disabled adapters refuse honestly with 503", async () => {
-  for (const name of ["run_code", "execute_task", "place_order"]) {
+  for (const name of ["execute_task", "place_order"]) {
     assert.ok(disabledToolNames({}).includes(name), `${name} disabled`);
     await assert.rejects(
       () => executeTool(toolRegistry, { name, args: {}, env: {} }),

@@ -101,8 +101,8 @@ functions/_tools/              Tool registry + approval gate + SSRF
    │                           create_file enabled; browser_* enabled
    │                           only with BROWSER_RUNTIME_URL+TOKEN
    │                           (browser-service/ Playwright runtime);
-   │                           run_code / execute_task / place_order
-   │                           disabled and never declared to the model
+   │                           code tools via Judge0 CE sandbox;
+   │                           execute_task / place_order disabled and never declared to the model
    ▼
 functions/_providers/index.js  Adapter registry + model allowlist
 functions/_providers/router.js Gemini → Groq → OpenRouter fallback
@@ -321,8 +321,20 @@ see Deployment needs.)
     are set (see browser-worker/README.md for deploy/activation).
     Isolated sessions, SSRF guards, consequential actions blocked
     pending approval.
+  - Code execution (V3): `create_project`, `write_code`,
+    `execute_code`, `read_execution_output`, `inspect_errors`,
+    `run_tests`, `export_project` — Python 3.12 / Node 22 run in the
+    Judge0 CE public sandbox (ce.judge0.com, free, no key; optional
+    `JUDGE0_BASE_URL`/`JUDGE0_API_KEY` for a private instance),
+    network disabled, 2s CPU / 5s wall / 128MB / 30 processes,
+    max 8 executions per task, project state per task, zip export
+    artifact. HTML projects are browser artifacts, not
+    server-executed. Public Judge0 has no SLA/quota guarantee and
+    its submission host can return 502 — failures are reported
+    honestly, never as success. Kill switch:
+    `ALWAKIL_CODE_EXECUTION=false`.
   - Disabled, never declared to the model, handlers refuse with 503:
-    `run_code`, `execute_task`, `place_order`.
+    `execute_task`, `place_order`.
 - **Prompt-injection guard**: search/fetch output is wrapped as
   untrusted data for the model and the system prompt forbids
   following instructions inside it. Tool results are size-capped;

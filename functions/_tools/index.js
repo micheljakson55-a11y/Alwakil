@@ -27,9 +27,10 @@ import { fetchPageTool } from "./fetch-page.js";
 import { createFileTool } from "./create-file.js";
 import { disabledTools } from "./disabled.js";
 import { browserTools } from "./browser.js";
+import { codeTools, createProjectStore } from "./code.js";
 
 export { ToolError, isRetryableToolError, evaluateApproval };
-export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools };
+export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -60,6 +61,7 @@ export const toolRegistry = createToolRegistry([
   fetchPageTool,
   createFileTool,
   ...browserTools,
+  ...codeTools,
   ...disabledTools,
 ]);
 
@@ -83,7 +85,7 @@ export function geminiFunctionDeclarations(env, registry = toolRegistry) {
   }));
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin } = {}) {
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore } = {}) {
   const tool = registry?.get?.(name);
   if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${name}".`);
   if (!tool.isConfigured(env)) {
@@ -108,7 +110,7 @@ export async function executeTool(registry, { name, args, env, signal, fetchImpl
         : `${name} is not allowed.`
     );
   }
-  return tool.handler(clean, { env, signal, fetchImpl, origin });
+  return tool.handler(clean, { env, signal, fetchImpl, origin, projectStore });
 }
 
 // Honest capability summary injected into the system prompt. Built
@@ -122,7 +124,7 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
     parts.push(
       `Tools actually available to you in this conversation: ${live
         .map((t) => `${t.name} (${toolPermissionLevel(t)})`)
-        .join(", ")}. Use them when they genuinely help: search/fetch for current or factual questions instead of guessing, create_file when the user wants a file.`
+        .join(", ")}. Use them when they genuinely help: search/fetch for current or factual questions instead of guessing, create_file when the user wants a file. For coding: create_project -> write_code -> execute_code/run_tests -> inspect_errors and fix/retry within limits -> export_project; only claim code works from real execution output.`
     );
   } else {
     parts.push(
@@ -131,7 +133,7 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
   }
   if (off.length > 0) {
     parts.push(
-      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no code execution, no ordering/spending, no actions in the user's accounts; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
+      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending, no actions in the user's accounts; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
     );
   }
   parts.push(

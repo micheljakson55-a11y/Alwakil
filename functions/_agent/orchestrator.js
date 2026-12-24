@@ -51,6 +51,7 @@ import {
   geminiFunctionDeclarations,
   isRetryableToolError,
   toolRegistry,
+  createProjectStore,
 } from "../_tools/index.js";
 import { ProviderError } from "../_providers/shared.js";
 import { buildAgentPayload, callGeminiAgent } from "./gemini.js";
@@ -122,7 +123,7 @@ function argsPreview(args) {
   if (!args || typeof args !== "object") return "";
   const parts = [];
   for (const [key, value] of Object.entries(args)) {
-    if (["content","text","value","password","sessionId"].includes(key)) {
+    if (["content","text","value","password","sessionId","stdin"].includes(key)) {
       parts.push(`${key}: <${String(value ?? "").length} chars>`);
     } else if (typeof value === "string") {
       parts.push(`${key}: ${value.slice(0, 120)}`);
@@ -249,6 +250,7 @@ export async function runAgent(opts = {}) {
     updatedAt: new Date(startedAt).toISOString(),
   };
   const artifacts = [];
+  const projectStore = createProjectStore();
   let toolsUsed = false;
   let activeBrowserSessionId = null; // exact signed ID, server-side
   let activeBrowserUrl = null; // final URL after redirects
@@ -318,6 +320,7 @@ export async function runAgent(opts = {}) {
         signal: signalOverride || runSignal,
         fetchImpl: toolFetchImpl || fetchImpl,
         origin,
+        projectStore,
       });
       if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
         throw new AgentError(
@@ -496,6 +499,7 @@ export async function runAgent(opts = {}) {
               signal: runSignal,
               fetchImpl: toolFetchImpl || fetchImpl,
               origin,
+              projectStore,
             });
         record.status = "completed";
         delete record.error;
@@ -528,7 +532,7 @@ export async function runAgent(opts = {}) {
           });
           throw err;
         }
-        if (record.attempts === 1 && call.name !== "create_file" && !call.name.startsWith("browser_") && isRetryableToolError(err)) {
+        if (record.attempts === 1 && call.name !== "create_file" && !call.name.startsWith("browser_") && !["execute_code","run_tests","export_project"].includes(call.name) && isRetryableToolError(err)) {
           emit({
             event: "tool", status: "retrying", step: stepRecord.step,
             tool: call.name, error: { code: err.code || "tool_failed" },
