@@ -1,0 +1,54 @@
+# Fateen — every environment variable the code reads. NO VALUES HERE.
+# Copy to .dev.vars for `npm run dev` (wrangler pages dev) and delete the
+# lines you do not use. In production
+# set these in Cloudflare Pages -> alwakil -> Settings -> Variables and
+# Secrets (use "Encrypt"/secret for anything marked [secret]).
+# Every Phase 1 hardening flag is OFF when unset.
+
+# --- AI providers -----------------------------------------------------
+GEMINI_API_KEY=                  # [secret] primary provider (Google AI Studio)
+GEMINI_MODEL=                    # optional: upstream model for the default/fast option (default gemini-3.5-flash-lite)
+GEMINI_MODEL_FLASH=              # optional: upstream model for the "smarter" option (default gemini-2.5-flash)
+GROQ_API_KEY=                    # [secret] optional fallback
+GROQ_MODEL=                      # optional (default openai/gpt-oss-120b)
+OPENROUTER_API_KEY=              # [secret] optional fallback
+OPENROUTER_MODEL=                # optional (default openrouter/free)
+CLAUDE_API_KEY=                  # [secret] stub provider, not registered yet
+OPENAI_API_KEY=                  # [secret] stub provider, not registered yet
+ALWAKIL_FIRST_CHUNK_TIMEOUT_MS=  # optional streaming first-chunk timeout
+
+# --- Agent + tools ----------------------------------------------------
+ALWAKIL_AGENT_TIMEOUT_MS=        # optional, 5000..180000 (default 90000)
+ALWAKIL_WEB_SEARCH=              # "false" disables web_search
+ALWAKIL_FETCH_PAGE=              # "false" disables fetch_page
+ALWAKIL_CREATE_FILE=             # "false" disables create_file
+ALWAKIL_CODE_EXECUTION=          # "false" disables the code tools (public Wandbox/Judge0 sandboxes)
+ALWAKIL_CODE_PROVIDER=           # wandbox | judge0
+WANDBOX_BASE_URL=                # optional
+WANDBOX_TIMEOUT_MS=              # optional
+JUDGE0_BASE_URL=                 # optional
+JUDGE0_API_KEY=                  # [secret] optional
+BROWSER_RUNTIME_URL=             # browser-worker URL; enables browser_* tools
+BROWSER_RUNTIME_TOKEN=           # [secret] shared with browser-worker
+BROWSER_RETRY_BASE_MS=           # optional
+
+# --- Files ------------------------------------------------------------
+FILE_SIGNING_SECRET=             # [secret] signs download links; once set, the GEMINI_API_KEY-derived key is no longer accepted
+# Bindings (Settings -> Bindings, not variables): FATEEN_FILES (R2), FATEEN_FILES_KV (KV)
+
+# --- Phase 1 hardening (all OFF by default) ---------------------------
+TURNSTILE_SITE_KEY=              # public Turnstile site key; the app shows the widget only when set
+TURNSTILE_SECRET_KEY=            # [secret] Turnstile secret; /api/session verifies tokens when set
+SESSION_SECRET=                  # [secret] signs guest session cookies (32+ random chars)
+REQUIRE_SESSION=                 # 1 = /api/chat requires a guest session cookie
+STRICT_ORIGIN=                   # 1 = /api/chat refuses requests with no Origin header
+DAILY_LIMIT=                     # per-session requests/day (default 50) — needs KV binding RATE_LIMIT
+DAILY_IP_LIMIT=                  # per-IP requests/day (default 4 x DAILY_LIMIT) — needs KV binding RATE_LIMIT
+DEBUG_TASKS=                     # 1 = include internal task metadata in responses (debug only)
+LOG_CHAT=                        # 0 = turn off the one-line JSON request log (on by default)
+# Binding: RATE_LIMIT (KV namespace) enables the daily quota.
+# Reserved for future storage (detected, not used yet): DB (D1), TASKS_KV (KV), ARTIFACTS_R2 (R2)
+
+# --- browser-worker/ (separate Worker; set with wrangler, not in Pages) --
+# BROWSER_RUNTIME_TOKEN [secret], MAX_SESSIONS, MAX_ACTIONS_PER_SESSION,
+# SESSION_INACTIVITY_MS, SESSION_TTL_MS (legacy); binding BROWSER (Browser Run)
