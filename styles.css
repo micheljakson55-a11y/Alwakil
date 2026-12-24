@@ -151,7 +151,7 @@ html[lang="en"] .sidebar-section{letter-spacing:.08em}
 .profile-nav .profile-meta strong{font-size:16px}
 .sidebar-foot{border-top:1px solid var(--border);padding-top:10px}
 .sidebar-foot .usage-mini{flex:1;min-width:0}
-.sidebar-bottombar{display:grid;grid-template-columns:48px minmax(0,1fr) 48px;gap:10px;align-items:center}
+.sidebar-bottombar{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px;align-items:center}
 .sidebar-round{width:48px;height:48px;border-radius:50%;background:var(--surface-2);color:var(--text)}
 .sidebar-round:hover{background:var(--surface-3,var(--surface-2))}
 .sidebar-search{display:flex;align-items:center;gap:9px;min-height:48px;padding:0 16px;
@@ -308,7 +308,7 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
 /* ---------- Composer ---------- */
 .composer-wrap{flex:none;padding:6px 14px 10px;
   background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 82%,transparent) 34%)}
-.composer-inner{max-width:var(--content-w);margin:0 auto}
+.composer-inner{width:85%;max-width:calc(var(--content-w)*.85);margin:0 auto}
 .composer{display:flex;align-items:center;gap:5px;
   background:var(--composer-bg);
   border:1px solid var(--composer-border);border-radius:999px;padding:5px 6px;
@@ -763,3 +763,27 @@ html[lang="en"] .landing-heading{font-family:"Source Serif 4",Georgia,serif;lett
 html.ftue-pending .app{visibility:hidden}
 html.ftue-pending #ftue{display:block!important}
 body.ftue-open .skip-link{display:none}
+
+/* One main chat: companions, memory, thinking status */
+.persona-list{display:flex;flex-direction:column;gap:6px;padding-inline:6px}
+.persona-item{display:flex;align-items:center;gap:10px;width:100%;text-align:start;background:none;border:1px solid transparent;border-radius:16px;padding:8px 10px;color:var(--text);cursor:pointer}
+.persona-item:hover{background:var(--surface-2)}
+.persona-item.is-active{background:var(--surface-2);border-color:var(--border-strong)}
+.persona-item img{width:34px;height:36px;object-fit:contain;flex:none}
+.persona-item span{display:flex;flex-direction:column;min-width:0}
+.persona-item strong{font-size:15.5px}
+.persona-item small{color:var(--muted);font-size:12.5px;line-height:1.45}
+.sidebar-memory-btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:48px;border:0;border-radius:999px;background:var(--surface-2);color:var(--text);font:inherit;font-size:14px;cursor:pointer;padding:0 14px}
+.sidebar-memory-btn svg{width:19px;height:19px;flex:none}
+.memory-list{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.memory-item{display:flex;gap:8px;align-items:center}
+.memory-item .input{flex:1;min-width:0}
+.memory-del{flex:none;width:42px;height:42px}
+.memory-add{display:flex;gap:8px}
+.memory-add .input{flex:1;min-width:0}
+.thinking-head{display:flex;align-items:center;gap:9px;margin-bottom:8px;color:var(--text)}
+.thinking-head img{width:30px;height:32px;object-fit:contain;animation:character-sway 3.2s ease-in-out infinite;transform-origin:50% 96%}
+.thinking-head strong{font-size:16px}
+.thinking-status{color:var(--muted);font-size:14.5px;animation:thinking-pulse 1.6s ease-in-out infinite}
+@keyframes thinking-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.thinking-head img,.thinking-status{animation:none}}

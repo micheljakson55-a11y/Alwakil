@@ -24,7 +24,7 @@ Inter sans for English and elegant Noto Naskh serif for Arabic,
 streamed replies typing continuously with a fading word tail,
 assistant replies as clean plain white text, user messages in
 dark blue-grey bubbles, suggestion cards on the empty state, bottom-sheet
-panels on mobile, `Ctrl/⌘+K` for a new chat, and
+panels on mobile, `Ctrl/⌘+K` to jump to the one main chat, and
 `prefers-reduced-motion` respected throughout. An icon-only bottom
 navigation bar below the composer (no divider line, glow on the
 active icon itself, mirrored by UI language — Arabic Goals-right /
@@ -34,8 +34,7 @@ Ideas-right — labels kept for assistive tech) switches between Chat (الدر�
 attachments, scroll and any in-flight streaming reply. The whole
 sidebar is Muse-style: agent name on top, Tabs (one main chat,
 Ideas, Goals), More (library & tools, connectors soon, subscription,
-profile), searchable conversation history, and a fixed bottom bar
-(settings / search chats / new chat). The whole
+profile), selectable named companions (فطين/رفيق/حكيم/مَرَح), transparent on-device memory, and a fixed bottom bar (settings / memory). The whole
 chrome mirrors with UI language (sidebar side, menus, composer
 +/mic/send sides, message sides — user inline-start, assistant
 inline-end) via logical CSS properties; only code blocks stay LTR.

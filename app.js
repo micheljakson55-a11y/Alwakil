@@ -17,8 +17,8 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
-  ["sidebar","scrim","menuBtn","sidebarClose","newChatBtn","brandHome","historyList","historyEmpty","historySearch",
-   "usageMini","chatTitle","topNewChatBtn","settingsModelSelect","themeToggle","langToggle",
+  ["sidebar","scrim","menuBtn","sidebarClose","brandHome","personaList","personaSelect","personaDesc","memoryList","memoryAddInput","memoryAddBtn",
+   "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","suggestions","messages","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","planLimit",
@@ -81,6 +81,19 @@
   prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.installBannerDismissed = prefs.installBannerDismissed === true;
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
+  var PERSONAS = {
+    fateen: { nameKey: "personaFateen", descKey: "personaFateenDesc", prompt: "You are Fateen, the user's calm, clear AI agent and companion. Focus on helping them think and get things done." },
+    rafiq: { nameKey: "personaRafiq", descKey: "personaRafiqDesc", prompt: "You are Rafiq, the user's warm, close companion within Fateen. Be friendly, simple, encouraging, like a trusted friend who also gets things done." },
+    hakim: { nameKey: "personaHakim", descKey: "personaHakimDesc", prompt: "You are Hakim, a calm thoughtful companion within Fateen. Explain deeply, connect ideas, ask wise clarifying questions, never rush." },
+    marah: { nameKey: "personaMarah", descKey: "personaMarahDesc", prompt: "You are Marah, a light playful companion within Fateen. Bring energy and gentle humour while staying genuinely helpful and clear." }
+  };
+  if (!PERSONAS[prefs.persona]) prefs.persona = "fateen";
+  prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
+    return m && typeof m.text === "string" && m.text.trim();
+  }).slice(0, 50).map(function (m) {
+    return { id: typeof m.id === "string" && m.id ? m.id : "mem-" + Math.random().toString(36).slice(2, 9),
+      text: m.text.trim().slice(0, 160), createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now() };
+  }) : [];
 
   /* Guest identity: stable anonymous id on this device only. It is NOT an
      account and never leaves the device; when Supabase Auth lands, this id
@@ -102,6 +115,8 @@
     return c && typeof c.id === "string" && c.id && Array.isArray(c.messages);
   }).map(function (c) {
     c.title = typeof c.title === "string" ? c.title : "";
+    c.createdAt = typeof c.createdAt === "number" ? c.createdAt : 0;
+    c.updatedAt = typeof c.updatedAt === "number" ? c.updatedAt : c.createdAt;
     c.messages = c.messages.filter(function (m) {
       return m && (m.role === "user" || m.role === "assistant")
         && typeof m.content === "string";
@@ -112,8 +127,22 @@
     });
     return c;
   }).filter(function (c) { return c.messages.length; });
-  var activeChatId = prefs.activeChatId || null;
-  if (!chats.some(function (c) { return c.id === activeChatId; })) activeChatId = null;
+  /* ONE main chat only: deterministically merge every legacy conversation
+     chronologically (oldest chat first, message order preserved, id as
+     tie-break) into the single persistent thread. Nothing is dropped. */
+  var MAIN_CHAT_ID = "main";
+  (function migrateToMainChat() {
+    var sorted = chats.slice().sort(function (a, b) {
+      return (a.createdAt - b.createdAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+    var messages = [];
+    sorted.forEach(function (c) { messages = messages.concat(c.messages); });
+    var now = Date.now();
+    chats = [{ id: MAIN_CHAT_ID, title: "", createdAt: sorted.length ? sorted[0].createdAt || now : now,
+      updatedAt: sorted.length ? Math.max.apply(null, sorted.map(function (c) { return c.updatedAt || 0; })) : now,
+      messages: messages }];
+  })();
+  var activeChatId = MAIN_CHAT_ID;
 
   var pendingAttachments = []; // {name, mimeType, data(base64), size}
   var generating = false;
@@ -153,12 +182,13 @@
   function t(key) {
     return (I18N[prefs.lang] && I18N[prefs.lang][key]) || I18N.ar[key] || key;
   }
-  function savePrefs() { prefs.activeChatId = activeChatId; saveJSON(PREFS_KEY, prefs); }
+  function savePrefs() { prefs.activeChatId = MAIN_CHAT_ID; saveJSON(PREFS_KEY, prefs); }
   function saveChats() { saveJSON(CHATS_KEY, chats); }
   function activeChat() {
     for (var i = 0; i < chats.length; i++) if (chats[i].id === activeChatId) return chats[i];
     return null;
   }
+  saveJSON(CHATS_KEY, chats); /* persist one-main-chat migration */
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
 
   /* ---------------- usage (local daily counter) ---------------- */
@@ -225,7 +255,7 @@
     });
     renderSuggestions();
     renderTools();
-    renderHistory();
+    renderPersona(); renderMemories();
     renderMessages();
     renderUsage();
     renderAttachPreview();
@@ -342,63 +372,103 @@
   }
 
   /* ---------------- rendering: history / messages ---------------- */
-  function dayGroup(ts) {
-    var d = new Date(ts), now = new Date();
-    var start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    if (ts >= start) return t("today");
-    if (ts >= start - 86400000) return t("yesterday");
-    return t("earlier");
+  /* One main chat: history list is gone; keep a no-op for legacy calls. */
+  function renderHistory() {}
+  function personaName() { return t(PERSONAS[prefs.persona].nameKey); }
+  function setPersona(id) {
+    if (!PERSONAS[id]) return;
+    prefs.persona = id; savePrefs(); renderPersona(); renderMessages();
   }
-  function renderHistory() {
-    var norm = function (v) { return String(v || "").toLowerCase()
-      .replace(/[\u064B-\u065F\u0640]/g, "")
-      .replace(/[إأآ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه"); };
-    var query = els.historySearch ? norm(els.historySearch.value.trim()) : "";
-    var sorted = chats.slice().sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
-    if (query) sorted = sorted.filter(function (chat) {
-      if (norm(chat.title).indexOf(query) !== -1) return true;
-      return (chat.messages || []).some(function (m) {
-        return norm(m.content).indexOf(query) !== -1;
+  function renderPersona() {
+    if (els.personaList) {
+      els.personaList.textContent = "";
+      Object.keys(PERSONAS).forEach(function (id) {
+        var b = document.createElement("button");
+        b.type = "button"; b.className = "persona-item" + (id === prefs.persona ? " is-active" : "");
+        b.setAttribute("role", "radio"); b.setAttribute("aria-checked", id === prefs.persona ? "true" : "false");
+        var img = document.createElement("img"); img.src = "/character.png"; img.alt = ""; img.width = 34; img.height = 36;
+        var meta = document.createElement("span");
+        var strong = document.createElement("strong"); strong.textContent = t(PERSONAS[id].nameKey);
+        var small = document.createElement("small"); small.textContent = t(PERSONAS[id].descKey);
+        meta.append(strong, small); b.append(img, meta);
+        b.addEventListener("click", function () { setPersona(id); closeSidebar(); });
+        els.personaList.appendChild(b);
       });
-    });
-    els.historyList.textContent = "";
-    els.historyEmpty.hidden = sorted.length > 0;
-    els.historyEmpty.textContent = t(query ? "noSearchResults" : "noHistory");
-    var lastGroup = null;
-    sorted.forEach(function (chat) {
-      var group = dayGroup(chat.updatedAt || chat.createdAt || 0);
-      if (group !== lastGroup) {
-        lastGroup = group;
-        var h = document.createElement("div"); h.className = "history-group"; h.textContent = group;
-        els.historyList.appendChild(h);
-      }
-      var row = document.createElement("div");
-      row.className = "history-item" + (chat.id === activeChatId ? " active" : "");
-      row.setAttribute("role", "listitem");
-      var open = document.createElement("button");
-      open.type = "button"; open.className = "history-open";
-      open.textContent = chat.title || t("untitledChat");
-      open.title = open.textContent;
-      if (chat.id === activeChatId) open.setAttribute("aria-current", "true");
-      open.addEventListener("click", function () {
-        if (generating) return;
-        stopDictation();
-        activeChatId = chat.id; savePrefs(); setView("chat");
-        renderHistory(); renderMessages({ scroll: "bottom" }); closeSidebar();
+    }
+    if (els.personaSelect) {
+      els.personaSelect.textContent = "";
+      Object.keys(PERSONAS).forEach(function (id) {
+        var o = document.createElement("option"); o.value = id; o.textContent = t(PERSONAS[id].nameKey);
+        els.personaSelect.appendChild(o);
       });
-      var del = document.createElement("button");
-      del.type = "button"; del.className = "history-del";
-      del.setAttribute("aria-label", t("deleteChat") + ": " + (chat.title || t("untitledChat")));
-      del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m3 0l-.8 13a1 1 0 0 1-1 .9H7.8a1 1 0 0 1-1-.9L6 7"/></svg>';
+      els.personaSelect.value = prefs.persona;
+    }
+    if (els.personaDesc) els.personaDesc.textContent = t(PERSONAS[prefs.persona].descKey);
+    /* Brand/sidebar name follows companion; app name stays Fateen in title. */
+    document.querySelectorAll(".brand-text strong").forEach(function (el) { el.textContent = personaName(); });
+  }
+  function normMemory(v) { return String(v || "").toLowerCase().replace(/[\u064B-\u065F\u0640]/g, "").replace(/[إأآ]/g, "ا").replace(/\s+/g, " ").trim(); }
+  function addMemory(text) {
+    text = String(text || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    if (text.length < 3) return false;
+    if (prefs.memories.some(function (m) { return normMemory(m.text) === normMemory(text); })) return false;
+    prefs.memories.unshift({ id: uid(), text: text, createdAt: Date.now() });
+    prefs.memories = prefs.memories.slice(0, 50);
+    savePrefs(); renderMemories();
+    return true;
+  }
+  function renderMemories() {
+    if (!els.memoryList) return;
+    els.memoryList.textContent = "";
+    if (!prefs.memories.length) {
+      var empty = document.createElement("p"); empty.className = "panel-desc"; empty.textContent = t("memoriesEmpty");
+      els.memoryList.appendChild(empty); return;
+    }
+    prefs.memories.forEach(function (mem) {
+      var row = document.createElement("div"); row.className = "memory-item";
+      var input = document.createElement("input"); input.className = "input"; input.type = "text";
+      input.maxLength = 160; input.value = mem.text; input.dir = "auto";
+      input.setAttribute("aria-label", t("memoriesTitle"));
+      input.addEventListener("change", function () {
+        var v = input.value.trim().slice(0, 160);
+        if (!v) { input.value = mem.text; return; }
+        mem.text = v; savePrefs();
+        if (els.savedNote) els.savedNote.textContent = t("saved");
+      });
+      var del = document.createElement("button"); del.type = "button"; del.className = "icon-btn memory-del";
+      del.setAttribute("aria-label", t("memoryDelete") + ": " + mem.text);
+      del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
       del.addEventListener("click", function () {
-        if (!window.confirm(t("confirmDeleteChat"))) return;
-        chats = chats.filter(function (c) { return c.id !== chat.id; });
-        if (activeChatId === chat.id) activeChatId = null;
-        saveChats(); savePrefs(); renderHistory(); renderMessages();
+        prefs.memories = prefs.memories.filter(function (m) { return m.id !== mem.id; });
+        savePrefs(); renderMemories();
       });
-      row.append(open, del);
-      els.historyList.appendChild(row);
+      row.append(input, del); els.memoryList.appendChild(row);
     });
+  }
+  /* Transparent local extraction: only clear self-statements, never
+     guesses. Saved memories are visible/editable in Settings. */
+  function extractMemories(text) {
+    var src = String(text || "").trim();
+    if (!src) return;
+    var nameMatch = src.match(/(?:اسمي|أنا اسمي|نادني|my name is|call me)\s+([^\s.,!?؟،؛:]{2,30})/i);
+    if (nameMatch && !prefs.memoryName) {
+      prefs.memoryName = nameMatch[1].slice(0, 60);
+      if (els.memoryName) els.memoryName.value = prefs.memoryName;
+      renderProfile();
+    }
+    var patterns = [
+      /(?:تذكّر أن|تذكر أن|احفظ أن|remember that|note that)\s+(.{3,140})/i,
+      /(?:هدفي(?: هو)?|أهدافي|my goal is|my goals are)\s+(.{3,140})/i,
+      /(?:أفضّل|افضل|أحب|احب|أكره|اكره|لا أحب|i prefer|i like|i love|i hate|i don't like)\s+(.{2,120})/i,
+      /(?:أعمل|اعمل|وظيفتي|i work as|my job is)\s+(.{2,120})/i,
+      /(?:أعيش في|اعيش في|أسكن في|اسكن في|i live in)\s+(.{2,80})/i,
+      /(?:اسمي|أنا اسمي|my name is)\s+(.{2,60})/i
+    ];
+    patterns.forEach(function (re) {
+      var m = src.match(re);
+      if (m) addMemory(m[0].replace(/[.!؟?]+$/, "").trim());
+    });
+    savePrefs();
   }
 
   function distFromBottom() {
@@ -444,7 +514,7 @@
     var wasStick = stickToBottom;
     var prevTop = currentView === "chat" ? els.chatScroll.scrollTop : savedChatScrollTop;
     var chat = activeChat();
-    els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName"); els.chatTitle.title = els.chatTitle.textContent;
+    els.chatTitle.textContent = personaName(); els.chatTitle.title = personaName();
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     if (currentView !== "chat") syncViewChrome();
     els.emptyState.hidden = !!(chat && chat.messages.length);
@@ -485,6 +555,14 @@
       wrap.appendChild(atts);
     }
 
+    if (msg.role === "assistant" && msg.status === "streaming") {
+      var head = document.createElement("div"); head.className = "thinking-head";
+      var cimg = document.createElement("img"); cimg.src = "/character.png"; cimg.alt = ""; cimg.width = 30; cimg.height = 32;
+      var cname = document.createElement("strong"); cname.textContent = personaName();
+      var cstatus = document.createElement("span"); cstatus.className = "thinking-status";
+      cstatus.textContent = t(msg.content ? "statusWriting" : "statusThinking");
+      head.append(cimg, cname, cstatus); wrap.appendChild(head);
+    }
     var body = document.createElement("div");
     body.className = "msg-body";
     body.dir = "auto";
@@ -733,7 +811,9 @@
 
   /* ---------------- chat request ---------------- */
   function memoryHint() {
-    var parts = [];
+    var parts = [PERSONAS[prefs.persona].prompt];
+    if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
+      prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
     if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) + ".");
     var styles = {
       concise: "Reply concisely and directly.",
@@ -747,9 +827,20 @@
     return parts.join(" ");
   }
 
+  var thinkingTimer = null, thinkingPhase = 0;
   function setGenerating(on) {
     generating = on;
-    if (on) stopDictation();
+    if (on) {
+      stopDictation(); thinkingPhase = 0;
+      clearInterval(thinkingTimer);
+      thinkingTimer = setInterval(function () {
+        thinkingPhase++;
+        var chat = activeChat(), last = chat && chat.messages[chat.messages.length - 1];
+        var key = last && last.content ? "statusWriting" : (thinkingPhase % 2 ? "statusAnalyzing" : "statusThinking");
+        document.querySelectorAll(".thinking-status").forEach(function (el) { el.textContent = t(key); });
+        if (els.liveStatus) els.liveStatus.textContent = personaName() + " " + t(key) + "…";
+      }, 1600);
+    } else { clearInterval(thinkingTimer); thinkingTimer = null; }
     updateSendState();
   }
   /* Composer has exactly three actions: + on one side, mic beside send
@@ -872,13 +963,9 @@
     launch();
   }
 
-  function ensureChat(firstText) {
+  function ensureChat() {
     var chat = activeChat();
-    if (!chat) {
-      chat = { id: uid(), title: firstText.slice(0, 60), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
-      chats.unshift(chat); activeChatId = chat.id;
-    }
-    if (!chat.title) chat.title = firstText.slice(0, 60);
+    if (!chat) { chat = { id: MAIN_CHAT_ID, title: "", createdAt: Date.now(), updatedAt: Date.now(), messages: [] }; chats = [chat]; activeChatId = MAIN_CHAT_ID; }
     return chat;
   }
 
@@ -893,7 +980,8 @@
     if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
     showNotice("");
-    var chat = ensureChat(text);
+    extractMemories(text);
+    var chat = ensureChat();
     chat.messages.push({
       role: "user", content: text,
       attachments: attachments.map(function (a) { return { name: a.name, mimeType: a.mimeType }; })
@@ -932,7 +1020,7 @@
     chat.updatedAt = Date.now();
     saveChats(); renderMessages({ scroll: "bottom" });
     setGenerating(true);
-    els.liveStatus.textContent = t("thinking");
+    els.liveStatus.textContent = personaName() + " " + t("statusThinking") + "…";
     abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
 
     var history = chat.messages
@@ -1265,7 +1353,7 @@
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
     else {
       var chat = activeChat();
-      els.chatTitle.textContent = chat && chat.title ? chat.title : t("appName"); els.chatTitle.title = els.chatTitle.textContent;
+      els.chatTitle.textContent = personaName(); els.chatTitle.title = personaName();
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     }
     if (els.skipLink) {
@@ -1343,19 +1431,6 @@
     setView(btn.getAttribute("data-view-target"));
     closeSidebar();
   });
-  if (els.historySearch) {
-    els.historySearch.addEventListener("input", renderHistory);
-    els.historySearch.addEventListener("focus", function () {
-      if (els.historyList) els.historyList.scrollIntoView({ block: "start" });
-    });
-    els.historySearch.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && els.historySearch.value) {
-        e.stopPropagation();
-        els.historySearch.value = "";
-        renderHistory();
-      }
-    });
-  }
 
   /* ---------------- sidebar & panels ---------------- */
   function syncSidebarInert() {
@@ -1457,9 +1532,9 @@
   document.addEventListener("keydown", function (e) {
     if (document.body.classList.contains("ftue-open")) return;
     if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
-    /* Ctrl/⌘+K: new chat (hint shown in the sidebar on desktop). */
+    /* Ctrl/⌘+K: jump to the one main chat composer. */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
-      e.preventDefault(); newChat();
+      e.preventDefault(); setView("chat"); els.composerInput.focus();
     }
   });
 
@@ -1467,17 +1542,6 @@
   els.menuBtn.addEventListener("click", openSidebar);
   els.sidebarClose.addEventListener("click", closeSidebar);
   els.scrim.addEventListener("click", closeSidebar);
-  function newChat() {
-    if (generating) return;
-    stopDictation();
-    setView("chat");
-    activeChatId = null; pendingAttachments = [];
-    els.composerInput.value = ""; autoResize(); showNotice("");
-    savePrefs(); renderHistory(); renderMessages(); renderAttachPreview(); updateSendState();
-    closeSidebar(); els.composerInput.focus();
-  }
-  els.newChatBtn.addEventListener("click", newChat);
-  if (els.topNewChatBtn) els.topNewChatBtn.addEventListener("click", newChat);
   els.brandHome.addEventListener("click", function (e) { e.preventDefault(); setView("chat"); closeSidebar(); });
 
   els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
@@ -1497,15 +1561,24 @@
   }
   els.memoryName.addEventListener("input", memoryChanged);
   els.memoryStyle.addEventListener("change", memoryChanged);
+  if (els.personaSelect) els.personaSelect.addEventListener("change", function () { setPersona(els.personaSelect.value); });
+  function addMemoryFromInput() {
+    if (els.memoryAddInput && addMemory(els.memoryAddInput.value)) els.memoryAddInput.value = "";
+  }
+  if (els.memoryAddBtn) els.memoryAddBtn.addEventListener("click", addMemoryFromInput);
+  if (els.memoryAddInput) els.memoryAddInput.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { e.preventDefault(); addMemoryFromInput(); }
+  });
   els.clearMemoryBtn.addEventListener("click", function () {
-    prefs.memoryName = ""; prefs.memoryStyle = "";
+    prefs.memoryName = ""; prefs.memoryStyle = ""; prefs.memories = [];
     els.memoryName.value = ""; els.memoryStyle.value = "";
-    savePrefs(); renderProfile(); els.savedNote.textContent = t("saved");
+    savePrefs(); renderProfile(); renderMemories(); els.savedNote.textContent = t("saved");
   });
   els.clearChatsBtn.addEventListener("click", function () {
-    if (!window.confirm(t("confirmClearChats"))) return;
-    chats = []; activeChatId = null;
-    saveChats(); savePrefs(); renderHistory(); renderMessages();
+    if (!window.confirm(t("confirmClearMainChat"))) return;
+    chats = [{ id: MAIN_CHAT_ID, title: "", createdAt: Date.now(), updatedAt: Date.now(), messages: [] }];
+    activeChatId = MAIN_CHAT_ID;
+    saveChats(); savePrefs(); renderMessages();
   });
 
   els.attachBtn.addEventListener("click", function () { stopDictation(); els.fileInput.click(); });
@@ -1559,14 +1632,14 @@
     dataNote._t = setTimeout(function () { els.dataNote.textContent = ""; }, 2800);
   }
   function exportData() {
-    if (!chats.length) { dataNote(t("noChatsToExport")); return; }
+    if (!activeChat() || !activeChat().messages.length) { dataNote(t("noChatsToExport")); return; }
     var payload = {
       app: "alwakil", kind: "alwakil-export", version: 1,
       exportedAt: new Date().toISOString(),
       /* guest id deliberately NOT exported: it is the future account-claim
          key and must never leave this device. */
       prefs: { lang: prefs.lang, theme: prefs.theme, model: prefs.model,
-               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle },
+               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, persona: prefs.persona, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
           messages: c.messages.filter(function (m) { return m.content; }).map(function (m) {
@@ -1638,14 +1711,17 @@
       var incoming = sanitiseImportedChats(data.chats);
       if (!incoming || !incoming.length) { dataNote(t("importFailed")); return; }
       if (!window.confirm(t("confirmImport"))) return;
-      var existingIds = new Set(chats.map(function (c) { return c.id; }));
       var before = chats;
-      var merged = chats.slice();
-      incoming.forEach(function (c) {
-        if (existingIds.has(c.id)) c.id = uid();   // merge, never overwrite
-        existingIds.add(c.id);
-        merged.push(c);
+      var main = activeChat() || { id: MAIN_CHAT_ID, title: "", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+      var seen = new Set(main.messages.map(function (m) { return m.role + "\u0000" + m.content; }));
+      var mergedMessages = main.messages.slice();
+      incoming.slice().sort(function (a, b) { return a.createdAt - b.createdAt; }).forEach(function (c) {
+        c.messages.forEach(function (m) {
+          var key = m.role + "\u0000" + m.content;
+          if (!seen.has(key)) { seen.add(key); mergedMessages.push(m); }
+        });
       });
+      var merged = [{ id: MAIN_CHAT_ID, title: "", createdAt: main.createdAt, updatedAt: Date.now(), messages: mergedMessages }];
       /* Atomic: only commit if the whole merged set fits in storage. */
       if (!saveJSON(CHATS_KEY, merged)) {
         saveJSON(CHATS_KEY, before);
@@ -1660,10 +1736,14 @@
         if (["concise","detailed","friendly","formal"].indexOf(data.prefs.memoryStyle) !== -1
             && !prefs.memoryStyle)
           prefs.memoryStyle = data.prefs.memoryStyle;
+        if (PERSONAS[data.prefs.persona]) prefs.persona = data.prefs.persona;
+        if (Array.isArray(data.prefs.memories)) data.prefs.memories.slice(0, 50).forEach(function (m) {
+          if (m && typeof m.text === "string") addMemory(m.text);
+        });
         els.memoryName.value = prefs.memoryName;
         els.memoryStyle.value = prefs.memoryStyle;
       }
-      saveChats(); savePrefs(); renderHistory(); renderMessages(); renderProfile();
+      saveChats(); savePrefs(); renderPersona(); renderMemories(); renderMessages(); renderProfile();
       dataNote(t("importDone"));
     }, function () { dataNote(t("importFailed")); });
   }
@@ -1828,7 +1908,7 @@
   var welcomePreview = false;
   try {
     var bootParams = new URLSearchParams(location.search);
-    if (bootParams.get("new") === "1") activeChatId = null;
+    /* ?new=1 legacy shortcut: one main chat only, so it just opens it. */
     welcomePreview = bootParams.get("welcome") === "1";
     if (bootParams.has("new") || bootParams.has("welcome")) {
       bootParams.delete("new"); bootParams.delete("welcome");

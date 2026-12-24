@@ -221,6 +221,15 @@
       ftueSkip: "تخطي",
       logoutGuest: "تسجيل الخروج كضيف",
       logoutGuestDesc: "يعود بك إلى شاشة البداية. محادثاتك تبقى محفوظة على هذا الجهاز.",
+      personaTitle: "الشخصية", personaFateen: "فطين", personaFateenDesc: "وكيلك الذكي الافتراضي — هادئ، واضح، ويركّز على الإنجاز.",
+      personaRafiq: "رفيق", personaRafiqDesc: "صديق قريب — دافئ وبسيط ويشجّعك.",
+      personaHakim: "حكيم", personaHakimDesc: "هادئ ومتأنٍّ — يشرح بعمق ويربط الأفكار.",
+      personaMarah: "مَرَح", personaMarahDesc: "خفيف ومرح — طاقة وحماس دون إزعاج.",
+      memoriesTitle: "ما يتذكره فطين عنك", memoriesDesc: "تُستخرج تلقائياً مما تكتبه، وتُحفظ على هذا الجهاز فقط. عدّلها أو احذفها متى شئت.",
+      memoriesEmpty: "لا ذكريات بعد. اذكر اسمك أو هدفك أو ما تفضّله وسيتذكره.",
+      memoryAddPlaceholder: "أضف معلومة ليتذكرها", memoryAdd: "إضافة", memoryDelete: "حذف الذكرى",
+      statusThinking: "يفكّر", statusAnalyzing: "يحلّل", statusWriting: "يكتب",
+      clearMainChat: "مسح المحادثة الرئيسية", confirmClearMainChat: "مسح كل رسائل المحادثة الرئيسية؟ لا يمكن التراجع.",
       dataPortabilityDesc: "صدّر نسخة احتياطية من محادثاتك وتفضيلاتك، أو استورد نسخة سابقة. الملف يبقى عندك ولا يُرفع لأي خادم."
     },
     en: {
@@ -442,6 +451,15 @@
       ftueSkip: "Skip",
       logoutGuest: "Sign out as guest",
       logoutGuestDesc: "Returns you to the welcome screen. Your conversations stay saved on this device.",
+      personaTitle: "Companion", personaFateen: "Fateen", personaFateenDesc: "Your default agent — calm, clear, focused on getting things done.",
+      personaRafiq: "Rafiq", personaRafiqDesc: "A close friend — warm, simple, encouraging.",
+      personaHakim: "Hakim", personaHakimDesc: "Calm and thoughtful — explains deeply and connects ideas.",
+      personaMarah: "Marah", personaMarahDesc: "Light and playful — energy without noise.",
+      memoriesTitle: "What Fateen remembers about you", memoriesDesc: "Extracted automatically from what you write, stored only on this device. Edit or delete anytime.",
+      memoriesEmpty: "No memories yet. Mention your name, goal, or preferences and it will remember.",
+      memoryAddPlaceholder: "Add something to remember", memoryAdd: "Add", memoryDelete: "Delete memory",
+      statusThinking: "Thinking", statusAnalyzing: "Analyzing", statusWriting: "Writing",
+      clearMainChat: "Clear main chat", confirmClearMainChat: "Clear every message in the main chat? This cannot be undone.",
       dataPortabilityDesc: "Export a backup of your conversations and preferences, or import a previous one. The file stays with you and is never uploaded."
     }
   };

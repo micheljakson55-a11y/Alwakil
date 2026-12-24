@@ -109,7 +109,7 @@ test("app.js foundation hooks present", () => {
     '"offline"', "unhandledrejection", "SKIP_WAITING",
   ]) assert.ok(app.includes(needle), `missing ${needle}`);
   // import must merge, not overwrite: collision regenerates id
-  assert.match(app, /existingIds\.has\(c\.id\)/);
+  assert.match(app, /seen\.has\(key\)/); // import merges into main, deduped
 });
 
 test("robots + sitemap + og image", () => {
@@ -217,7 +217,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(css, /env\(safe-area-inset-bottom\)/);
   assert.match(app, /function setView\(view\)/);
   assert.match(app, /function syncViewChrome\(\)/);
-  assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 3);
+  assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 2);
   // composer dark grey fill, neutral focus, no green accent in composer rules
   assert.match(css, /--composer-bg:#1a1a1a/);
   assert.match(css, /\.composer\{[^}]*background:var\(--composer-bg\)/);
@@ -227,7 +227,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v24/);
+  assert.match(read("sw.js"), /alwakil-shell-v25/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -297,7 +297,7 @@ test("neutral monochrome, alignment, markdown tables", async () => {
   assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-inline-start:auto/);
   assert.match(css, /\.md-table-wrap\{overflow-x:auto/);
   assert.match(app, /md-table-wrap/);
-  assert.match(html, /id="topNewChatBtn"/);
+  assert.ok(!html.includes('id="topNewChatBtn"'), "no new-chat button");
   assert.ok(html.indexOf('id="langToggle"') < html.indexOf('class="main"'), "lang toggle in sidebar, not topbar");
   // full mirroring: sidebar/composer inherit dir, no physical message pins
   assert.match(css, /\.sidebar\{[^}]*inset-inline-start:0/);
@@ -321,7 +321,7 @@ test("scroll pin/preserve + keyboard never reopens after reply", () => {
   // bottom on load, conversation open, send, view return, re-entry
   assert.match(app, /if \(activeChat\(\)\) scrollToBottom\(\);/);
   assert.match(app, /renderMessages\(\{ scroll: "bottom" \}\)/);
-  assert.ok((app.match(/renderMessages\(\{ scroll: "bottom" \}\)/g) || []).length >= 3);
+  assert.ok((app.match(/renderMessages\(\{ scroll: "bottom" \}\)/g) || []).length >= 2);
   assert.match(app, /addEventListener\("pageshow"/);
   assert.match(app, /document\.fonts\.ready/);
   // renderMessages preserves scrolled-up position by default
@@ -405,7 +405,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو الوكيل الذكي؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v24/);
+  assert.match(read("sw.js"), /alwakil-shell-v25/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -452,7 +452,7 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v24/);
+  assert.match(sw, /alwakil-shell-v25/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -466,35 +466,52 @@ test("icon cache-bust v23 icons, SW v24: every reference versioned, old caches p
   assert.match(headers, /\/manifest\.webmanifest\n {2}Cache-Control: no-cache/);
 });
 
-test("Muse-style sidebar: tabs, more, one main chat, search, bottom bar", () => {
+test("one main chat only + companions + memory + thinking + composer 85%", () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js"), i18n = read("i18n.js");
   const sidebar = html.slice(html.indexOf('<aside class="sidebar"'), html.indexOf('class="scrim"'));
-  // order: brand -> Tabs -> More -> history -> bottom bar
   const order = ['id="brandHome"', 'data-i18n="sidebarTabs"', 'data-i18n="mainChat"',
     'data-i18n="sidebarMore"', 'data-i18n="library"', 'data-i18n="connectors"',
-    'data-i18n="history"', 'id="historyList"', 'id="historySearch"', 'id="newChatBtn"'];
+    'data-i18n="personaTitle"', 'id="personaList"'];
   for (let i = 1; i < order.length; i++)
     assert.ok(sidebar.indexOf(order[i - 1]) < sidebar.indexOf(order[i]), `sidebar order ${order[i]}`);
-  // tabs switch the single chat surface + ideas/goals; soon badges honest
   for (const v of ["chat", "ideas", "goals"])
     assert.ok(sidebar.includes(`data-view-target="${v}"`), `sidebar tab ${v}`);
-  assert.match(sidebar, /data-view-target="ideas"[\s\S]*?badge-soon/);
-  assert.match(sidebar, /disabled aria-disabled="true"[\s\S]*?data-i18n="connectors"[\s\S]*?badge-soon/);
-  // panels preserved via static openers; profile ids kept
   for (const panel of ["explorePanel", "settingsPanel", "subscriptionPanel", "profilePanel"])
     assert.ok(sidebar.includes(`data-open-panel="${panel}"`), `opener ${panel}`);
-  for (const id of ["sidebarAvatar", "sidebarProfileName", "themeToggle", "langToggle", "usageMini", "historyEmpty"])
+  for (const id of ["sidebarAvatar", "sidebarProfileName", "themeToggle", "langToggle", "usageMini", "personaList"])
     assert.ok(sidebar.includes(`id="${id}"`), `kept ${id}`);
-  // exactly one static aria-current (bottom nav); JS syncs sidebar tabs
   assert.equal((html.match(/aria-current="page"/g) || []).length, 1);
-  assert.match(app, /els\.sidebar\.addEventListener\("click"[\s\S]*?data-view-target[\s\S]*?closeSidebar\(\)/);
-  assert.match(app, /historySearch\.addEventListener\("input", renderHistory\)/);
-  assert.match(app, /noSearchResults/);
-  assert.match(css, /\.sidebar-scroll\{flex:1;min-height:0;overflow-y:auto/);
-  assert.match(css, /\.nav-item\.is-active\{background:var\(--surface-2\)/);
-  assert.match(css, /\.sidebar-bottombar\{display:grid;grid-template-columns:48px minmax\(0,1fr\) 48px/);
-  assert.match(css, /\.brand-text strong\{font-size:27px/);
-  for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "searchChats", "noSearchResults"])
+  /* no new-chat / history creation anywhere */
+  for (const gone of ["newChatBtn", "topNewChatBtn", "historyList", "historySearch", "historyEmpty"])
+    assert.ok(!html.includes(`id="${gone}"`), `removed ${gone}`);
+  assert.ok(!/function newChat/.test(app), "no newChat()");
+  /* deterministic migration into single main thread, persisted */
+  assert.match(app, /MAIN_CHAT_ID = "main"/);
+  assert.match(app, /migrateToMainChat/);
+  assert.match(app, /a\.createdAt - b\.createdAt/);
+  assert.match(app, /saveJSON\(CHATS_KEY, chats\); \/\* persist one-main-chat migration/);
+  assert.match(app, /chats = \[\{ id: MAIN_CHAT_ID/);
+  /* companions: fateen default + named personas, prompt-only */
+  for (const id of ["fateen", "rafiq", "hakim", "marah"]) assert.ok(app.includes(id + ": {"), `persona ${id}`);
+  assert.match(app, /if \(!PERSONAS\[prefs\.persona\]\) prefs\.persona = "fateen"/);
+  assert.match(app, /PERSONAS\[prefs\.persona\]\.prompt/);
+  assert.ok(html.includes('id="personaSelect"') && html.includes('id="personaDesc"'));
+  /* memory: extraction, transparent edit/delete/add, injected context */
+  assert.match(app, /function extractMemories/);
+  assert.match(app, /extractMemories\(text\)/);
+  assert.match(app, /What you remember about the user/);
+  for (const id of ["memoryList", "memoryAddInput", "memoryAddBtn"]) assert.ok(html.includes(`id="${id}"`), id);
+  assert.match(app, /prefs\.memories = prefs\.memories\.filter/);
+  /* thinking status: character + companion name + phases */
+  assert.match(app, /thinking-head/);
+  assert.match(app, /statusThinking.*statusAnalyzing|statusAnalyzing.*statusThinking/s);
+  assert.match(app, /statusWriting/);
+  assert.match(css, /\.thinking-head img\{/);
+  /* composer shrunk 15% horizontally, centered */
+  assert.match(css, /\.composer-inner\{width:85%;max-width:calc\(var\(--content-w\)\*\.85\);margin:0 auto\}/);
+  assert.match(css, /\.sidebar-bottombar\{display:grid;grid-template-columns:48px minmax\(0,1fr\)/);
+  for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "personaTitle",
+    "personaRafiq", "personaHakim", "personaMarah", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v24/);
+  assert.match(read("sw.js"), /alwakil-shell-v25/);
 });

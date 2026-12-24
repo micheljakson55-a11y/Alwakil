@@ -34,7 +34,7 @@
   "short_name": "فطين",
   "shortcuts": [
     {
-      "description": "ابدأ محادثة جديدة مع فطين",
+      "description": "افتح محادثتك الرئيسية مع فطين",
       "icons": [
         {
           "sizes": "192x192",
@@ -42,9 +42,9 @@
           "type": "image/png"
         }
       ],
-      "name": "محادثة جديدة",
-      "short_name": "جديدة",
-      "url": "/?new=1"
+      "name": "المحادثة الرئيسية",
+      "short_name": "الرئيسية",
+      "url": "/"
     }
   ],
   "start_url": "/",
