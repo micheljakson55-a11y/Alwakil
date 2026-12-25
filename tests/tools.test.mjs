@@ -15,12 +15,12 @@ import {
 test("enabled by default: web_search, fetch_page, create_file", () => {
   assert.deepEqual(
     enabledTools({}).map((t) => t.name),
-    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project", "get_weather", "convert_currency", "lookup_reference"]
   );
   // Kill switches turn each one off; all off = no tools declared.
   assert.deepEqual(
     enabledTools({ ALWAKIL_WEB_SEARCH: "false" }).map((t) => t.name),
-    ["fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
+    ["fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project", "get_weather", "convert_currency", "lookup_reference"]
   );
   assert.deepEqual(
     enabledTools({
@@ -28,6 +28,7 @@ test("enabled by default: web_search, fetch_page, create_file", () => {
       ALWAKIL_FETCH_PAGE: "false",
       ALWAKIL_CREATE_FILE: "false",
       ALWAKIL_CODE_EXECUTION: "false",
+      ALWAKIL_PUBLIC_DATA: "false",
     }),
     []
   );
