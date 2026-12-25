@@ -1552,7 +1552,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=69";
+        frame.src = "/preview?v=70";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
