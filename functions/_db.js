@@ -1532,6 +1532,7 @@ export async function loadExecutionScopeCount(env, owner, scopeKey) {
 // routes stay thin. Same conventions as chat.js: same-origin only, no
 // CORS headers ever, security headers on every response.
 export const SECURITY_HEADERS = {
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",

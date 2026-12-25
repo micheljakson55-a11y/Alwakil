@@ -54,7 +54,7 @@ function direct(name, args, ctx) {
 const parse = (kv, key) => JSON.parse(kv.store.get(key));
 
 test("background persisted flow: keys, checksum, exact sha/bytes, association, recovery, export", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv }, counter = { count: 0 };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv }, counter = { count: 0 };
   const run = runner(env, BG, wandbox(counter));
   const p = await run("create_project", { name: "calc", language: "python" });
   assert.equal(p.persisted, true);
@@ -100,7 +100,7 @@ test("background persisted flow: keys, checksum, exact sha/bytes, association, r
 });
 
 test("foreground persisted: active pointer recovery; cross-owner is not-found", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv }, counter = { count: 0 };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv }, counter = { count: 0 };
   const run = runner(env, FG, wandbox(counter));
   const p = await run("create_project", { name: "site", language: "html" });
   assert.equal(parse(kv, projectActiveKey(OWNER)).activeProjectId, p.projectId);
@@ -127,7 +127,7 @@ test("foreground persisted: active pointer recovery; cross-owner is not-found", 
 
 test("fallback: no KV or no/malformed context -> in-memory, persisted:false, KV untouched", async () => {
   const counter = { count: 0 };
-  const noKv = runner({}, BG, wandbox(counter));
+  const noKv = runner({ CODE_SANDBOX_PUBLIC: "1" }, BG, wandbox(counter));
   const p1 = await noKv("create_project", { name: "a", language: "python" });
   assert.equal(p1.persisted, false);
   assert.match(p1.note, /in-memory only \(FATEEN_KV is not configured\)/);
@@ -149,7 +149,7 @@ test("fallback: no KV or no/malformed context -> in-memory, persisted:false, KV 
 });
 
 test("deterministic create: scope retry dedupes, provided invocation/op ids, conflicts", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, BG, wandbox({ count: 0 }));
   const a = await run("create_project", { name: "calc", language: "python" });
   const b = await runner(env, BG, wandbox({ count: 0 }))
@@ -181,7 +181,7 @@ test("deterministic create: scope retry dedupes, provided invocation/op ids, con
 });
 
 test("association failure: retryable, no success, retry registers same project", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   let fail = true;
   kv.failWhen = (k) => fail && k.startsWith("task-project:");
   const run = runner(env, BG, wandbox({ count: 0 }));
@@ -201,7 +201,7 @@ test("association failure: retryable, no success, retry registers same project",
 });
 
 test("secret-shaped content: 422, no partial write; env-var reads allowed; stdin checked", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv }, counter = { count: 0 };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv }, counter = { count: 0 };
   const run = runner(env, BG, wandbox(counter));
   await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(5)\n" });
@@ -229,7 +229,7 @@ test("secret-shaped content: 422, no partial write; env-var reads allowed; stdin
 });
 
 test("limits: 20 files, 50k/file, 150k total, serialized cap, no partial", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, FG, wandbox({ count: 0 }));
   const p = await run("create_project", { name: "big", language: "python" });
   for (let i = 0; i < 20; i++) {
@@ -259,7 +259,7 @@ test("limits: 20 files, 50k/file, 150k total, serialized cap, no partial", async
 });
 
 test("backup recovery: corrupt/tampered primary restored; both corrupt is explicit", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, FG, wandbox({ count: 0 }));
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(5)\n" });
@@ -293,7 +293,7 @@ test("backup recovery: corrupt/tampered primary restored; both corrupt is explic
 });
 
 test("writer lease: live holder blocks (task and foreground), expiry and same-op reclaim", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, FG, wandbox({ count: 0 }));
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(1)\n" });
@@ -322,7 +322,7 @@ test("writer lease: live holder blocks (task and foreground), expiry and same-op
 });
 
 test("fence conflict: stale expected fence rejected; concurrent writer merged on execute", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, FG, wandbox({ count: 0 }));
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(5)\n" });
@@ -352,7 +352,7 @@ test("fence conflict: stale expected fence rejected; concurrent writer merged on
 });
 
 test("operation machine: reserved->running->completed observed; replay dedupes; write replay rules", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv }, counter = { count: 0 };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv }, counter = { count: 0 };
   const states = [];
   kv.onPut = (k, v) => {
     if (!k.startsWith("project:")) return;
@@ -389,7 +389,7 @@ test("operation machine: reserved->running->completed observed; replay dedupes; 
 });
 
 test("operation failures: provider failure -> recoverable_unknown + new attempt; quota -> failed; stale running", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   let fail = true, calls = 0;
   const fetchImpl = async () => {
     calls += 1;
@@ -441,7 +441,7 @@ test("operation failures: provider failure -> recoverable_unknown + new attempt;
 });
 
 test("execution counters: scope cap 8, next scope allowed, lifetime cap 40, opId dedupe", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv }, counter = { count: 0 };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv }, counter = { count: 0 };
   const run = runner(env, BG, wandbox(counter));
   const p = await run("create_project", { name: "calc", language: "python" });
   for (let i = 0; i < 8; i++) {
@@ -479,7 +479,7 @@ test("execution counters: scope cap 8, next scope allowed, lifetime cap 40, opId
 });
 
 test("KV put failure mid-write: old primary intact, retry applies exactly once", async () => {
-  const kv = kvMock(), env = { FATEEN_KV: kv };
+  const kv = kvMock(), env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv };
   const run = runner(env, FG, wandbox({ count: 0 }));
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(1)\n" });
@@ -503,7 +503,7 @@ test("KV put failure mid-write: old primary intact, retry applies exactly once",
 
 test("export with signing secret: download link, zip sha stays exact", async () => {
   const kv = kvMock();
-  const env = { FATEEN_KV: kv, FILE_SIGNING_SECRET: "test-signing-secret" };
+  const env = { CODE_SANDBOX_PUBLIC: "1", FATEEN_KV: kv, FILE_SIGNING_SECRET: "test-signing-secret" };
   const run = runner(env, FG, wandbox({ count: 0 }));
   await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { path: "main.py", content: "print(5)\n" });

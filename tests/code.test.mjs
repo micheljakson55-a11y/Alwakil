@@ -25,7 +25,7 @@ test("code tools declared to Gemini, run_code gone", () => {
 
 test("project flow executes via Wandbox primary and exports zip", async () => {
   const capture = [], projectStore = createProjectStore();
-  const ctx = { env: {}, fetchImpl: wandboxMock(capture), projectStore };
+  const ctx = { env: { CODE_SANDBOX_PUBLIC: "1" }, fetchImpl: wandboxMock(capture), projectStore };
   const run = (name, args) => executeTool(toolRegistry, { name, args, ...ctx });
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { projectId: p.projectId, path: "main.py", content: "print(2+3)\n" });
@@ -50,8 +50,8 @@ test("zipStore produces readable structure and path traversal rejected", async (
   const zip = zipStore([["a.txt", "hello"]]);
   assert.equal(zip[0], 0x50);
   const projectStore = createProjectStore();
-  const p = await executeTool(toolRegistry, { name: "create_project", args: { name: "x", language: "javascript" }, env: {}, projectStore });
-  await assert.rejects(() => executeTool(toolRegistry, { name: "write_code", args: { projectId: p.projectId, path: "../evil.js", content: "x" }, env: {}, projectStore }), /safe relative/);
+  const p = await executeTool(toolRegistry, { name: "create_project", args: { name: "x", language: "javascript" }, env: { CODE_SANDBOX_PUBLIC: "1" }, projectStore });
+  await assert.rejects(() => executeTool(toolRegistry, { name: "write_code", args: { projectId: p.projectId, path: "../evil.js", content: "x" }, env: { CODE_SANDBOX_PUBLIC: "1" }, projectStore }), /safe relative/);
 });
 
 test("Wandbox failure falls back to Judge0 with network off and caps", async () => {
@@ -61,7 +61,7 @@ test("Wandbox failure falls back to Judge0 with network off and caps", async () 
     if (String(url).includes("wandbox")) { capture.push({ url: String(url), body: JSON.parse(init.body) }); return new Response("502", { status: 502 }); }
     return j0(url, init);
   };
-  const ctx = { env: {}, fetchImpl, projectStore };
+  const ctx = { env: { CODE_SANDBOX_PUBLIC: "1" }, fetchImpl, projectStore };
   const run = (name, args) => executeTool(toolRegistry, { name, args, ...ctx });
   const p = await run("create_project", { name: "calc", language: "python" });
   await run("write_code", { projectId: p.projectId, path: "main.py", content: "print(2+3)\n" });
@@ -78,7 +78,7 @@ test("Wandbox failure falls back to Judge0 with network off and caps", async () 
 
 test("multi-file sent via Wandbox codes[]; JS compiler; nonzero exit not re-run", async () => {
   const capture = [], projectStore = createProjectStore();
-  const ctx = { env: {}, fetchImpl: wandboxMock(capture, { status: "1", program_output: "", program_error: "Traceback: boom\n" }), projectStore };
+  const ctx = { env: { CODE_SANDBOX_PUBLIC: "1" }, fetchImpl: wandboxMock(capture, { status: "1", program_output: "", program_error: "Traceback: boom\n" }), projectStore };
   const run = (name, args) => executeTool(toolRegistry, { name, args, ...ctx });
   const p = await run("create_project", { name: "app", language: "javascript" });
   await run("write_code", { projectId: p.projectId, path: "main.js", content: "require('./helper')\n" });
@@ -97,10 +97,10 @@ test("multi-file sent via Wandbox codes[]; JS compiler; nonzero exit not re-run"
 test("all providers failing is honest, never fake success", async () => {
   const projectStore = createProjectStore();
   const fetchImpl = async () => new Response("<html>502</html>", { status: 502 });
-  const p = await executeTool(toolRegistry, { name: "create_project", args: { name: "x", language: "python" }, env: {}, projectStore, fetchImpl });
-  await executeTool(toolRegistry, { name: "write_code", args: { projectId: p.projectId, path: "main.py", content: "print(1)" }, env: {}, projectStore, fetchImpl });
+  const p = await executeTool(toolRegistry, { name: "create_project", args: { name: "x", language: "python" }, env: { CODE_SANDBOX_PUBLIC: "1" }, projectStore, fetchImpl });
+  await executeTool(toolRegistry, { name: "write_code", args: { projectId: p.projectId, path: "main.py", content: "print(1)" }, env: { CODE_SANDBOX_PUBLIC: "1" }, projectStore, fetchImpl });
   await assert.rejects(
-    () => executeTool(toolRegistry, { name: "execute_code", args: { projectId: p.projectId }, env: {}, projectStore, fetchImpl }),
+    () => executeTool(toolRegistry, { name: "execute_code", args: { projectId: p.projectId }, env: { CODE_SANDBOX_PUBLIC: "1" }, projectStore, fetchImpl }),
     (e) => e.code === "code_provider_error" && /Do not claim/.test(e.message)
   );
 });

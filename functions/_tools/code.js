@@ -536,15 +536,51 @@ export async function runWandbox(ctx, { language, source, stdin = "", additional
 // honestly without fallback (likely infinite loop; re-running would
 // just burn the second provider). Env ALWAKIL_CODE_PROVIDER may force
 // "wandbox" or "judge0".
-export async function runCode(ctx, opts) {
-  const forced = String(ctx.env?.ALWAKIL_CODE_PROVIDER || "").toLowerCase();
-  const providers = forced === "judge0" ? ["judge0"]
+//
+// Public-sandbox gate (2026-12-25): wandbox.org and ce.judge0.com are
+// free PUBLIC services run by third parties, so user code (and any
+// data in it) leaves Fteen. They are used only when the owner opts in
+// with CODE_SANDBOX_PUBLIC=1, and every result then carries a
+// disclosure. A self-hosted/private endpoint (WANDBOX_BASE_URL or
+// JUDGE0_BASE_URL pointing elsewhere) is always allowed. Otherwise
+// execution is refused with a clear message and nothing is sent.
+export const CODE_SANDBOX_DISCLOSURE =
+  "Code ran on a free public third-party sandbox (wandbox.org / ce.judge0.com), not on Fteen servers. Do not put private data or secrets in code. " +
+  "شُغّل الكود على بيئة تجريبية عامة لطرف ثالث (wandbox.org / ce.judge0.com) وليس على خوادم فطين؛ لا تضع بيانات خاصة أو أسرارًا في الكود.";
+
+function isPublicSandboxBase(value, fallback) {
+  const base = String(value || fallback).replace(/\/$/, "");
+  return base === fallback;
+}
+
+export function allowedCodeProviders(env = {}) {
+  const publicOk = String(env?.CODE_SANDBOX_PUBLIC || "").trim() === "1" ||
+    String(env?.CODE_SANDBOX_PUBLIC || "").trim().toLowerCase() === "true";
+  const forced = String(env?.ALWAKIL_CODE_PROVIDER || "").toLowerCase();
+  const order = forced === "judge0" ? ["judge0"]
     : forced === "wandbox" ? ["wandbox"] : ["wandbox", "judge0"];
+  const isPublic = {
+    wandbox: isPublicSandboxBase(env?.WANDBOX_BASE_URL, WANDBOX_BASE),
+    judge0: isPublicSandboxBase(env?.JUDGE0_BASE_URL, JUDGE0_BASE),
+  };
+  const providers = order.filter((name) => publicOk || !isPublic[name]);
+  return { providers, publicUsed: providers.some((name) => isPublic[name]) };
+}
+
+export async function runCode(ctx, opts) {
+  const { providers, publicUsed } = allowedCodeProviders(ctx.env);
+  if (!providers.length) {
+    throw new ToolError(403, "code_sandbox_disabled",
+      "Code execution is turned off: the only configured sandboxes are free public third-party services (wandbox.org, ce.judge0.com) and the owner has not enabled them (CODE_SANDBOX_PUBLIC). Nothing was sent or run. " +
+      "Tell the user plainly that running code is not available right now, give them the code to run themselves, and do not claim it ran. " +
+      "(بالعربية: تشغيل الكود غير متاح حاليًا؛ لم يُرسل أو يُشغّل أي شيء.)");
+  }
   let lastErr = null;
   for (const name of providers) {
     try {
       const r = name === "wandbox" ? await runWandbox(ctx, opts) : await runJudge0(ctx, opts);
-      return name === "judge0" ? { provider: "Judge0 CE (ce.judge0.com)", ...r } : r;
+      const out = name === "judge0" ? { provider: "Judge0 CE (ce.judge0.com)", ...r } : r;
+      return publicUsed ? { ...out, sandboxDisclosure: CODE_SANDBOX_DISCLOSURE } : out;
     } catch (e) {
       if (ctx.signal?.aborted) throw e;
       if (!(e instanceof ToolError) || e.code === "invalid_args" || e.code === "code_execution_timeout") throw e;
