@@ -28,7 +28,7 @@
 // is complete and mock-tested so activation is configuration, not
 // new code. No real payment is ever taken by this layer alone.
 
-import { envString } from "../_security/flags.js";
+import { envString, flagOn } from "../_security/flags.js";
 import { quotaDay } from "../_security/quota.js";
 import { bearerToken, verifySupabaseUser } from "../_security/supabase.js";
 
@@ -90,6 +90,15 @@ function kv(env) {
 
 export function billingConfigured(env) {
   return kv(env) !== null;
+}
+
+// Temporary owner/testing switch. When FTEEN_POINTS_DISABLED=1,
+// work is allowed without reserving, settling, or writing ledger
+// entries; existing balances/entitlements are read for display and
+// routing only and are left untouched. Remove the variable (or set
+// it to 0) to restore normal point enforcement.
+export function pointsDisabled(env) {
+  return flagOn(env, "FTEEN_POINTS_DISABLED");
 }
 
 const cleanId = (v) =>
@@ -242,6 +251,7 @@ export async function billingStatus(env, identity, now = Date.now()) {
   }
   return {
     ...balanceView(entitlement.plan, balance, now),
+    pointsDisabled: pointsDisabled(env),
     subscription: entitlement,
     signedIn: Boolean(identity?.accountId),
     checkout: publicCheckoutConfig(env),
@@ -312,6 +322,12 @@ export async function reservePoints(env, identity, {
   points, chargeId, category = "reply", now = Date.now(), dedupeSettled = false,
 } = {}) {
   const cost = Math.max(1, Math.min(POINT_COSTS.longMax, Math.floor(Number(points) || 1)));
+  if (pointsDisabled(env)) {
+    return {
+      ok: true, enforced: false, disabled: true, reservation: null, cost: 0,
+      view: await billingStatus(env, identity, now),
+    };
+  }
   const rawId = String(chargeId || "");
   const id = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(rawId) ? rawId : newFence();
   const store = kv(env);
@@ -404,6 +420,17 @@ export async function reservePoints(env, identity, {
 // refund the difference through the ledger. actual=0 = full refund
 // for work that produced nothing.
 export async function settlePoints(env, reservation, actualPoints, { now = Date.now() } = {}) {
+  if (pointsDisabled(env)) {
+    // A reservation created before the switch was turned on is left
+    // exactly as recorded: no extra charge, refund, or ledger write
+    // while points are disabled.
+    return {
+      ok: true, enforced: false, disabled: true, actual: 0, refund: 0,
+      view: reservation?.ownerId
+        ? await billingStatus(env, { ownerId: reservation.ownerId }, now)
+        : null,
+    };
+  }
   if (!reservation?.ownerId || !reservation?.id) return { ok: true, enforced: false };
   const store = kv(env);
   if (!store) return { ok: true, enforced: false };

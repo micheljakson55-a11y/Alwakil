@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   PLANS, POINT_COSTS, actualPoints, applyWebhookEvent, billingStatus,
   estimatePoints, loadEntitlement, normalizeWebhookEvent,
-  premiumModelConfig, publicCheckoutConfig, reservePoints, settlePoints,
+  pointsDisabled, premiumModelConfig, publicCheckoutConfig, reservePoints, settlePoints,
   verifyWebhook,
 } from "../functions/_billing/subscriptions.js";
 import { claudeProvider, buildClaudePayload } from "../functions/_providers/claude.js";
@@ -264,4 +264,33 @@ test("webhook without period end or wrong amount grants nothing", () => {
   assert.equal(normalizeWebhookEvent("tap", {
     status: "CAPTURED", amount: 1, currency: "SAR", metadata: { user_id: "acct-4" },
   }), null);
+});
+
+test("FTEEN_POINTS_DISABLED: no block, reserve, settle, balance, or ledger writes", async () => {
+  const seeded = env();
+  await reservePoints(seeded, identity,
+    { points: 20, chargeId: "before-disable", now: NOW });
+  await reservePoints(seeded, identity,
+    { points: 10, chargeId: "exhaust", now: NOW });
+  const e = { ...seeded, FTEEN_POINTS_DISABLED: "1" };
+  assert.equal(pointsDisabled(e), true);
+  assert.equal(pointsDisabled({ FTEEN_POINTS_DISABLED: "0" }), false);
+  const snapshot = new Map(e.FATEEN_KV.map);
+  const reserved = await reservePoints(e, identity,
+    { points: 20, chargeId: "disabled-work", category: "long", now: NOW });
+  assert.equal(reserved.ok, true);
+  assert.equal(reserved.enforced, false);
+  assert.equal(reserved.disabled, true);
+  assert.equal(reserved.cost, 0);
+  assert.equal(reserved.reservation, null);
+  assert.equal(reserved.view.pointsDisabled, true);
+  assert.equal(reserved.view.points.remaining, 0);
+  const settled = await settlePoints(e,
+    { id: "before-disable", ownerId: identity.ownerId }, 20, { now: NOW });
+  assert.equal(settled.disabled, true);
+  assert.equal(settled.actual, 0);
+  assert.deepEqual(e.FATEEN_KV.map, snapshot);
+  const status = await billingStatus(e, identity, NOW);
+  assert.equal(status.pointsDisabled, true);
+  assert.equal(status.points.remaining, 0);
 });

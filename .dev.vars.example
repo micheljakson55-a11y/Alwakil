@@ -96,6 +96,7 @@ OWNER_DASHBOARD_TOKEN=           # [secret] min 32 chars; enables GET /api/healt
 # Checkout for a provider stays disabled until BOTH its checkout URL
 # template ({userId}/{email} placeholders) and webhook secret are set.
 # See docs/subscriptions.md. No real payment is taken while dormant.
+# FTEEN_POINTS_DISABLED=1        # temporary testing only: no point reserve/settle/block or legacy daily quota; set on Pages AND fateen-tasks worker, remove/0 to restore
 PADDLE_CHECKOUT_URL=             # hosted checkout template (global MoR, primary)
 PADDLE_WEBHOOK_SECRET=           # [secret]
 LEMONSQUEEZY_CHECKOUT_URL=       # dormant adapter only (winding down; recheck)

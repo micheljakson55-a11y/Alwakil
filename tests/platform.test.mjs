@@ -54,6 +54,15 @@ test("quota: configured KV with no identity is not daily-enforced", async () => 
   assert.equal(r.code, "quota_identity_missing");
 });
 
+test("quota: FTEEN_POINTS_DISABLED suspends legacy daily ceiling without writes", async () => {
+  const kv = quotaKv();
+  const env = { RATE_LIMIT: kv, DAILY_LIMIT: "1", DAILY_IP_LIMIT: "1",
+    FTEEN_POINTS_DISABLED: "1" };
+  const r = await checkDailyQuota(env, { ip: "9.9.9.9", sid: "a" });
+  assert.deepEqual(r, { enforced: false, allowed: true, disabled: true });
+  assert.equal(kv.map.size, 0);
+});
+
 test("quota: normal counting still allows under the limit, blocks at it", async () => {
   const env = { RATE_LIMIT: quotaKv(), DAILY_LIMIT: "2", DAILY_IP_LIMIT: "10" };
   const now = Date.UTC(2026, 11, 24, 12, 0, 0);

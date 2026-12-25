@@ -21,6 +21,13 @@ free. Charges reserve before work, settle to actual tool cost, and
 refund work that fails with no result. Every movement is a ledger
 entry (`billing:ledger:*` in FATEEN_KV, 400-day TTL).
 
+Temporary testing switch: set `FTEEN_POINTS_DISABLED=1` on the Pages
+project and the `fateen-tasks` worker to allow work without point
+reservation, settlement, blocking, scheduled-task charging, or the
+legacy daily request quota. Existing balances and ledger records are
+not changed. Remove the variable or set it to `0` on both to restore
+normal enforcement.
+
 Atomicity note: KV has no compare-and-swap. The implementation uses a
 per-owner in-isolate mutex, deterministic reservation/ledger ids
 (idempotent retries), a version+fence balance record with

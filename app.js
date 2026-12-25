@@ -369,13 +369,14 @@
   }
   function pointsLabel() {
     var v = billingView(), pts = v.points || {};
+    if (v.pointsDisabled) return t("pointsName") + ": " + t("pointsDisabled");
     return t("pointsName") + ": " + fmtNum(pts.remaining != null ? pts.remaining : 0) +
       " " + t("usageOf") + " " + fmtNum(pts.periodLimit || 30) + " " +
       (pts.period === "month" ? t("pointsMonth") : t("pointsToday"));
   }
   function renderUsage() {
     var v = billingView(), pts = v.points || {};
-    var pct = pts.periodLimit ? Math.min(100, Math.round(((pts.periodUsed || 0) / pts.periodLimit) * 100)) : 0;
+    var pct = v.pointsDisabled ? 0 : (pts.periodLimit ? Math.min(100, Math.round(((pts.periodUsed || 0) / pts.periodLimit) * 100)) : 0);
     var label = pointsLabel();
     if (els.usageMini) {
       els.usageMini.textContent = "";
@@ -519,7 +520,7 @@
       });
   }
   function pointsExhausted() {
-    return !!(billingState && billingState.points &&
+    return !!(billingState && !billingState.pointsDisabled && billingState.points &&
       billingState.points.remaining <= 0);
   }
   function incrementUsage() { renderUsage(); }

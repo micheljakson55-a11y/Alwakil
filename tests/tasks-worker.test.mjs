@@ -10,6 +10,7 @@ import {
   normalizePlan,
   DEFAULT_CONFIG,
   approvalHash,
+  chargeScheduledOccurrence,
 } from "../tasks-worker/src/index.js";
 import { handleBackgroundStep } from "../functions/_security/idempotency.js";
 
@@ -430,4 +431,12 @@ test("integration: execution_outcome_unknown retries same key, side effect once,
   assert.equal(after.executed, 0);
   assert.equal(seen.length, 3);
   assert.equal(sideEffects, 1);
+});
+
+test("pointsDisabled: scheduled occurrence allowed with no billing writes", async () => {
+  const kv = mockKv();
+  const charged = await chargeScheduledOccurrence(
+    kv, "guest-abc", "occ-1", T0, { pointsDisabled: true });
+  assert.equal(charged, true);
+  assert.equal(kv.store.size, 0);
 });

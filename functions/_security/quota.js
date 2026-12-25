@@ -19,7 +19,7 @@
 // silently become unlimited free model usage. Callers already refuse
 // on allowed:false and honour retryAfterSeconds.
 
-import { envInt } from "./flags.js";
+import { envInt, flagOn } from "./flags.js";
 
 const RIYADH_OFFSET_MS = 3 * 60 * 60 * 1000;
 const KEY_TTL_SECONDS = 2 * 24 * 60 * 60;
@@ -50,6 +50,12 @@ function kv(env) {
 // Returns { enforced, allowed, scope?, limit?, retryAfterSeconds? }.
 // Counts the request when allowed.
 export async function checkDailyQuota(env, { ip, sid, ipOnly = false }, now = Date.now()) {
+  // The temporary points-testing switch also suspends this legacy
+  // daily request ceiling; session/Turnstile/per-minute/provider
+  // protections remain in force.
+  if (flagOn(env, "FTEEN_POINTS_DISABLED")) {
+    return { enforced: false, allowed: true, disabled: true };
+  }
   const store = kv(env);
   if (!store) return { enforced: false, allowed: true };
   const limits = quotaLimits(env);

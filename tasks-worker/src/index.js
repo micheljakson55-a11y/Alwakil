@@ -69,6 +69,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxCheckpointChars: 12_000, // prior results fed back into the prompt
   maxStepMessageChars: MAX_STEP_MESSAGE_CHARS,
   backgroundToken: "", // optional shared secret -> Authorization: Bearer
+  pointsDisabled: false, // FTEEN_POINTS_DISABLED=1 temporary testing switch
 });
 
 // Statuses the worker may claim. "running" is claimable only once its
@@ -704,7 +705,10 @@ export async function emitNotification(kv, user, notification) {
 // mirroring functions/_billing/subscriptions.js KV records so the
 // app-triggered run_due path and this cron path dedupe on the same
 // chargeId. Returns false when points are insufficient.
-export async function chargeScheduledOccurrence(kv, user, occurrenceId, now) {
+export async function chargeScheduledOccurrence(kv, user, occurrenceId, now, config = DEFAULT_CONFIG) {
+  // Temporary testing switch: allow the occurrence without touching
+  // balance, reservation, or ledger records.
+  if (config?.pointsDisabled) return true;
   const chargeId = `sched-${occurrenceId}`.slice(0, 128);
   let ownerId = `guest:${user}`;
   try {
@@ -785,7 +789,7 @@ export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
     let taskId = null;
     let pointsExhausted = false;
     if (schedule.kind === "task") {
-      const charged = await chargeScheduledOccurrence(kv, user, occurrenceId, now)
+      const charged = await chargeScheduledOccurrence(kv, user, occurrenceId, now, config)
         .catch(() => false);
       if (!charged) pointsExhausted = true;
       else {
@@ -1319,6 +1323,7 @@ function configFromEnv(env = {}) {
     maxAttempts: num(env.MAX_ATTEMPTS, DEFAULT_CONFIG.maxAttempts),
     retryBaseMs: num(env.RETRY_BASE_MS, DEFAULT_CONFIG.retryBaseMs),
     backgroundToken: env.FATEEN_BACKGROUND_TOKEN || "",
+    pointsDisabled: /^(1|true|yes|on)$/i.test(String(env.FTEEN_POINTS_DISABLED ?? "").trim()),
   };
 }
 

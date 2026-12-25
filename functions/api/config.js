@@ -15,7 +15,7 @@ import { publicGoogleConfig } from "../_connectors/google.js";
 import { publicMessagingConfig } from "../_connectors/messaging.js";
 import { ownerDashboardConfigured } from "../_health.js";
 import {
-  PLANS, POINT_COSTS, premiumModelConfig, publicCheckoutConfig,
+  PLANS, POINT_COSTS, pointsDisabled, premiumModelConfig, publicCheckoutConfig,
 } from "../_billing/subscriptions.js";
 import { publicProviderConfig } from "../_providers/catalog.js";
 import { SKILL_PACKS } from "../_agent/skills.js";
@@ -31,8 +31,10 @@ export function publicConfig(env) {
     sessionRequired: flagOn(env, "REQUIRE_SESSION"),
     // Legacy field kept for old clients; points below are the real
     // user-facing allowance (30/day free, Pro 6000/month).
-    dailyLimit: (env?.RATE_LIMIT || env?.FATEEN_KV) ? quotaLimits(env).session : null,
+    dailyLimit: !pointsDisabled(env) && (env?.RATE_LIMIT || env?.FATEEN_KV)
+      ? quotaLimits(env).session : null,
     billing: {
+      pointsDisabled: pointsDisabled(env),
       plans: PLANS,
       costs: POINT_COSTS,
       checkout: publicCheckoutConfig(env),
