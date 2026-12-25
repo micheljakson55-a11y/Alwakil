@@ -31,7 +31,8 @@ import {
 } from "./shared.js";
 
 export { isProviderRejectedError };
-import { geminiProvider } from "./gemini.js";
+import { geminiProvider, geminiProApiKey, resolveGeminiProModel } from "./gemini.js";
+import { claudeProvider } from "./claude.js";
 import { groqProvider } from "./groq.js";
 import { openRouterProvider } from "./openrouter.js";
 
@@ -68,12 +69,32 @@ export function firstChunkTimeoutMs(env) {
 // Ordered [{ provider, model }] attempts for this request. Only
 // configured providers are included. `primaryModel` is the validated
 // client-selected Gemini model; fallback models are server-fixed.
-export function buildProviderChain(env, { primaryModel, hasAttachments } = {}) {
+// tier: "free" (economical chain only) | "pro". heavy: the request
+// is deep/long work where premium models earn their cost. Pro +
+// heavy tries Claude, then Gemini Pro (separate paid key), then the
+// economical chain — premium providers are dormant until the owner
+// adds paid keys, and ordinary Pro replies stay economical so the
+// subscription margin is not burned on small talk.
+export function buildProviderChain(env, { primaryModel, hasAttachments, tier = "free", heavy = false } = {}) {
   const chain = [];
+  if (tier === "pro" && heavy) {
+    if (claudeProvider.isConfigured(env)) {
+      chain.push({ provider: claudeProvider, model: claudeProvider.resolveModel(env), premium: true });
+    }
+    const proKey = geminiProApiKey(env);
+    if (proKey) {
+      chain.push({ provider: geminiProvider, model: resolveGeminiProModel(env),
+        apiKeyOverride: proKey, premium: true });
+    }
+  }
   if (geminiProvider.isConfigured(env)) {
     chain.push({ provider: geminiProvider, model: primaryModel });
   }
-  if (hasAttachments) return chain; // Gemini-only, see header.
+  if (hasAttachments) {
+    // Attachments: Gemini/Claude only, never dropped to text-only
+    // fallbacks. Claude entries above already handle image/PDF.
+    return chain.filter((e) => e.provider.id === "gemini" || e.provider.id === "claude");
+  }
   for (const provider of FALLBACK_PROVIDERS) {
     if (provider.isConfigured(env)) {
       chain.push({ provider, model: provider.resolveModel(env) });
@@ -115,7 +136,7 @@ export async function generateWithFallback(chain, opts) {
   let messages = opts.messages;
   let trimmedSameProviderRetry = false;
   for (let i = 0; i < chain.length; i++) {
-    const { provider, model } = chain[i];
+    const { provider, model, apiKeyOverride } = chain[i];
     // Fallback models (free tier) have smaller contexts than Gemini:
     // never hand them an untrimmed accumulated history.
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
@@ -125,6 +146,7 @@ export async function generateWithFallback(chain, opts) {
         ...opts,
         messages,
         model,
+        apiKeyOverride,
         signal: attempt.signal,
       });
       return { text, providerId: provider.id, model };
@@ -173,11 +195,11 @@ export async function streamWithFallback(chain, opts) {
   let trimmedSameProviderRetry = false;
 
   for (let i = 0; i < chain.length; i++) {
-    const { provider, model } = chain[i];
+    const { provider, model, apiKeyOverride } = chain[i];
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
     const attempt = attemptSignal(opts.signal);
     const iterator = provider
-      .stream({ ...opts, messages, model, signal: attempt.signal })
+      .stream({ ...opts, messages, model, apiKeyOverride, signal: attempt.signal })
       [Symbol.asyncIterator]();
 
     let timer = null;

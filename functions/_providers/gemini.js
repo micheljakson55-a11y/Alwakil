@@ -146,8 +146,8 @@ export function extractGeminiText(json) {
 // mapping; kept under this name for existing imports/tests).
 export const mapGeminiHttpError = mapHttpError;
 
-async function callGemini({ env, model, payload, stream, signal, fetchImpl }) {
-  const apiKey = env?.GEMINI_API_KEY;
+async function callGemini({ env, model, payload, stream, signal, fetchImpl, apiKeyOverride }) {
+  const apiKey = apiKeyOverride || env?.GEMINI_API_KEY;
   if (!apiKey) {
     throw new ProviderError(
       503,
@@ -206,6 +206,19 @@ async function callGemini({ env, model, payload, stream, signal, fetchImpl }) {
   return response;
 }
 
+// Pro premium Gemini: separate paid key (GEMINI_PRO_API_KEY) so the
+// free-tier key is never presented as the paid model. Dormant until
+// the owner adds it. GEMINI_PRO_MODEL overrides the model id.
+export const DEFAULT_GEMINI_PRO_MODEL = "gemini-2.5-pro";
+export function geminiProApiKey(env) {
+  const key = env?.GEMINI_PRO_API_KEY || "";
+  return typeof key === "string" ? key.trim() : "";
+}
+export function resolveGeminiProModel(env) {
+  const override = typeof env?.GEMINI_PRO_MODEL === "string" ? env.GEMINI_PRO_MODEL.trim() : "";
+  return override && MODEL_CODE_RE.test(override) ? override : DEFAULT_GEMINI_PRO_MODEL;
+}
+
 export const geminiProvider = {
   id: "gemini",
   models: GEMINI_MODELS,
@@ -214,10 +227,10 @@ export const geminiProvider = {
     return Boolean(env?.GEMINI_API_KEY);
   },
 
-  async generate({ env, model, systemPrompt, messages, attachments, signal, fetchImpl }) {
+  async generate({ env, model, systemPrompt, messages, attachments, signal, fetchImpl, apiKeyOverride }) {
     const payload = buildGeminiPayload({ systemPrompt, messages, attachments });
     const response = await callGemini({
-      env, model, payload, stream: false, signal, fetchImpl,
+      env, model, payload, stream: false, signal, fetchImpl, apiKeyOverride,
     });
 
     let json;
@@ -242,10 +255,10 @@ export const geminiProvider = {
     return { text };
   },
 
-  async *stream({ env, model, systemPrompt, messages, attachments, signal, fetchImpl }) {
+  async *stream({ env, model, systemPrompt, messages, attachments, signal, fetchImpl, apiKeyOverride }) {
     const payload = buildGeminiPayload({ systemPrompt, messages, attachments });
     const response = await callGemini({
-      env, model, payload, stream: true, signal, fetchImpl,
+      env, model, payload, stream: true, signal, fetchImpl, apiKeyOverride,
     });
 
     if (!response.body) {

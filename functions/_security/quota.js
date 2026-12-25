@@ -49,13 +49,13 @@ function kv(env) {
 
 // Returns { enforced, allowed, scope?, limit?, retryAfterSeconds? }.
 // Counts the request when allowed.
-export async function checkDailyQuota(env, { ip, sid }, now = Date.now()) {
+export async function checkDailyQuota(env, { ip, sid, ipOnly = false }, now = Date.now()) {
   const store = kv(env);
   if (!store) return { enforced: false, allowed: true };
   const limits = quotaLimits(env);
   const day = quotaDay(now);
   const buckets = [];
-  if (sid) buckets.push({ scope: "session", key: `q:${day}:s:${sid}`, limit: limits.session });
+  if (sid && !ipOnly) buckets.push({ scope: "session", key: `q:${day}:s:${sid}`, limit: limits.session });
   if (ip && ip !== "unknown") buckets.push({ scope: "ip", key: `q:${day}:ip:${ip}`, limit: limits.ip });
   if (buckets.length === 0) {
     // No identity to charge (local/dev, unknown IP, no session):

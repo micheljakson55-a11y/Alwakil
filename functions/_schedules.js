@@ -17,6 +17,9 @@
 import {
   DbError, containsSecret, createTask, isValidGuestId, requireKv,
 } from "./_db.js";
+import {
+  estimatePoints, reservePoints, settlePoints,
+} from "./_billing/subscriptions.js";
 
 export const DEFAULT_TIMEZONE = "Asia/Riyadh";
 export const SCHEDULE_LIMITS = Object.freeze({
@@ -525,29 +528,53 @@ export async function runDueSchedules(env, gid, { now = Date.now(), max = 10 } =
     await kvPutJson(kv, scheduleKey(gid, schedule.id), advanced);
 
     let task = null;
+    let pointsExhausted = false;
     if (schedule.kind === "task") {
-      task = await createTask(env, gid, {
+      // Each scheduled run is charged like any long task, once per
+      // occurrence (chargeId makes a re-run of run_due idempotent).
+      // Reminders are free. No points -> no task, honest notice.
+      const estimate = estimatePoints({ text: schedule.prompt || "" });
+      const points = Math.max(10, estimate.points);
+      const reserved = await reservePoints(env,
+        { ownerId: `guest:${gid}`, guestId: gid, accountId: "" }, {
+        points, chargeId: `sched-${occurrenceId}`, category: "long", dedupeSettled: true,
+      });
+      if (!reserved.ok) {
+        pointsExhausted = true;
+      } else {
+        try {
+          task = await createTask(env, gid, {
         id: `sched-${occurrenceId}`.slice(0, 128),
         title: schedule.title,
         prompt: schedule.prompt,
         background: true,
         conversationId: "main",
-        metadata: { scheduleId: schedule.id, occurrenceAt: advanced.lastRunAt },
-      });
-      if (!task.deduped) {
-        try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId: gid }); }
-        catch { /* cron backstop picks it up */ }
+            metadata: { scheduleId: schedule.id, occurrenceAt: advanced.lastRunAt },
+          });
+        } catch (err) {
+          if (reserved.reservation) await settlePoints(env, reserved.reservation, 0);
+          throw err;
+        }
+        if (reserved.reservation) {
+          await settlePoints(env, reserved.reservation, points);
+        }
+        if (!task.deduped) {
+          try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId: gid }); }
+          catch { /* cron backstop picks it up */ }
+        }
+        advanced.lastTaskId = task.id;
+        await kvPutJson(kv, scheduleKey(gid, schedule.id), advanced);
       }
-      advanced.lastTaskId = task.id;
-      await kvPutJson(kv, scheduleKey(gid, schedule.id), advanced);
     }
     const { notification } = await createNotification(env, gid, {
       id: `notif-${occurrenceId}`.slice(0, 128),
       kind: schedule.kind === "task" ? "schedule" : "reminder",
       title: schedule.title,
-      body: schedule.kind === "task"
-        ? "بدأت المهمة المجدولة في الخلفية."
-        : schedule.prompt,
+      body: pointsExhausted
+        ? "لم تُنفَّذ المهمة المجدولة: نقاط فطين غير كافية لهذه الفترة."
+        : schedule.kind === "task"
+          ? "بدأت المهمة المجدولة في الخلفية."
+          : schedule.prompt,
       scheduleId: schedule.id,
       ...(task ? { taskId: task.id } : {}),
       createdAt: new Date(now).toISOString(),

@@ -245,7 +245,7 @@
           <span class="avatar avatar-sm" id="sidebarAvatar" aria-hidden="true">ض</span>
           <span class="profile-meta">
             <strong id="sidebarProfileName" data-i18n="guest">ضيف</strong>
-            <small data-i18n="accountSoon">الحسابات قادمة قريباً</small>
+            <small id="sidebarPlan" data-i18n="planFreeName">المجانية</small>
           </span>
         </button>
       </nav>
@@ -262,7 +262,7 @@
           <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         </button>
         <button type="button" class="btn btn-ghost lang-btn" id="langToggle" data-i18n="toggleLanguage">English</button>
-        <div class="usage-mini" id="usageMini" aria-live="polite"></div>
+        <button type="button" class="usage-mini" id="usageMini" data-open-panel="subscriptionPanel" aria-live="polite"></button>
       </div>
       <div class="sidebar-bottombar">
         <button type="button" class="icon-btn sidebar-round" data-open-panel="settingsPanel" data-i18n-aria="settings" data-i18n-title="settings" aria-label="الإعدادات" title="الإعدادات">
@@ -588,22 +588,11 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
-    <p class="panel-desc" data-i18n="subSoonDesc">لا يوجد دفع متاح حالياً. عندما تُطلق الخطط المدفوعة ستظهر هنا بأسعار واضحة قبل أي عملية شراء.</p>
-    <div class="plan-grid">
-      <article class="plan-card is-current">
-        <span class="badge badge-available" data-i18n="currentPlan">خطتك الحالية</span>
-        <h3 data-i18n="subFree">المجانية</h3>
-        <p data-i18n="subFreeDesc">المحادثة والتحليل الأساسي ضمن الحد اليومي على هذا الجهاز.</p>
-        <p class="plan-limit" id="planLimit"></p>
-      </article>
-      <article class="plan-card">
-        <span class="badge badge-soon" data-i18n="soon">قريباً</span>
-        <h3 data-i18n="subPro">الاحترافية</h3>
-        <p data-i18n="subProDesc">حدود أعلى ومزايا إضافية — لم تُطلق بعد.</p>
-        <button type="button" class="btn btn-ghost" disabled data-i18n="checkoutSoon">الاشتراك — قريباً</button>
-      </article>
-    </div>
-    <strong class="visually-hidden" data-i18n="subSoon">الخطط المدفوعة قادمة قريباً</strong>
+    <div class="billing-balance" id="billingBalance" aria-live="polite"></div>
+    <div class="plan-grid" id="planGrid"></div>
+    <h3 class="panel-sub" data-i18n="pointsCosts">كلفة النقاط</h3>
+    <div class="points-costs" id="pointsCosts"></div>
+    <p class="panel-desc" id="checkoutNote" role="status" aria-live="polite"></p>
     <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
   </section>
 </div>

@@ -376,6 +376,10 @@
     else panel.appendChild(box);
     hydrateConnectors(list, note);
   }
+  window.FATEEN_ACCOUNT = {
+    api: api,
+    signedIn: function () { return !!(session && session.accessToken); },
+  };
   window.FATEEN_CONNECTORS = { hydrate: hydrateConnectors,
     refresh: refreshConnectors };
   document.addEventListener("fateen:lang", function () {

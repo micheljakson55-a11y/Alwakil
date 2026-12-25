@@ -135,7 +135,13 @@ import { handleForegroundIdempotent } from "../_security/foreground-idempotency.
 import {
   foregroundProjectContext, normalizeProjectContext,
 } from "../_security/project-context.js";
-import { resolveGeminiModel } from "../_providers/gemini.js";
+import {
+  resolveGeminiModel, geminiProApiKey, resolveGeminiProModel,
+} from "../_providers/gemini.js";
+import {
+  actualPoints, billingIdentity, estimatePoints, loadEntitlement,
+  reservePoints, resolveEntitlementOwner, settlePoints,
+} from "../_billing/subscriptions.js";
 import { classifyRequest } from "../_agent/unified.js";
 import { specialistPrompt } from "../_agent/specialists.js";
 import { bearerToken, verifySupabaseUser } from "../_security/supabase.js";
@@ -1131,6 +1137,7 @@ export function createTaskEventTranslator() {
 async function agentStreamingResponse({
   env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
+  billing = null, agentModel = null, geminiApiKey = undefined,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1153,7 +1160,8 @@ async function agentStreamingResponse({
     projectContext,
     connectorContext,
     scheduleContext,
-    model: parsed.model,
+    model: agentModel || parsed.model,
+    geminiApiKey,
     systemPrompt: adapterOpts.systemPrompt,
     messages: parsed.messages,
     attachments: parsed.attachments,
@@ -1179,7 +1187,7 @@ async function agentStreamingResponse({
   if (!outcome) {
     // A tool is running: go live.
     return sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log,
-      onAgentSuccess, setLiveSend: (send) => { liveSend = send; } });
+      onAgentSuccess, billing, setLiveSend: (send) => { liveSend = send; } });
   }
 
   cleanup();
@@ -1188,7 +1196,11 @@ async function agentStreamingResponse({
     const memoryInfo = onAgentSuccess
       ? await onAgentSuccess(outcome.result).catch(() => null)
       : null;
-    return sseFromBuffered(buffered, outcome.result.text, memoryInfo);
+    const billingInfo = billing
+      ? await billing.settle(actualPoints({
+          task: outcome.result.task, artifacts: outcome.result.artifacts }))
+      : null;
+    return sseFromBuffered(buffered, outcome.result.text, memoryInfo, billingInfo);
   }
 
   const err = outcome.err;
@@ -1214,14 +1226,20 @@ async function agentStreamingResponse({
             fallback: fallbackChain.map((entry) => entry.provider.id),
           }), env),
         ];
+        if (billing) await billing.settle(1);
         return sseFromBufferedAndIterator(events, started.firstChunk, started.iterator, log);
       } catch (fallbackErr) {
+        if (billing) await billing.settle(0);
         if (adapterOpts.signal?.aborted) {
           return errorResponse(499, "client_disconnected", "The client disconnected.");
         }
         return mapFailure(fallbackErr);
       }
     }
+  }
+  if (billing) {
+    await billing.settle(err?.artifacts?.length || err?.task?.toolCalls
+      ? actualPoints({ task: err.task, artifacts: err.artifacts || [] }) : 0);
   }
   return mapFailure(err);
 }
@@ -1240,12 +1258,15 @@ function sseTextChunks(sendJson, text) {
   }
 }
 
-function sseFromBuffered(events, text, memoryInfo = null) {
+function sseFromBuffered(events, text, memoryInfo = null, billingInfo = null) {
   const body =
     events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") +
     `data: ${JSON.stringify({ text })}\n\n` +
     (memoryInfo
       ? `data: ${JSON.stringify({ type: "memory", ...memoryInfo })}\n\n`
+      : "") +
+    (billingInfo
+      ? `data: ${JSON.stringify({ type: "billing", ...billingInfo })}\n\n`
       : "") +
     "data: [DONE]\n\n";
   return new Response(body, { status: 200, headers: SSE_HEADERS });
@@ -1284,7 +1305,7 @@ function sseFromBufferedAndIterator(events, firstChunk, iterator, log) {
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
 }
 
-function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log, setLiveSend, onAgentSuccess }) {
+function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log, setLiveSend, onAgentSuccess, billing = null }) {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -1310,8 +1331,24 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
             ? await onAgentSuccess(outcome.result).catch(() => null)
             : null;
           if (memoryInfo) sendJson({ type: "memory", ...memoryInfo });
-        } else if (!abort.signal.aborted) {
+          if (billing) {
+            const info = await billing.settle(actualPoints({
+              task: outcome.result.task, artifacts: outcome.result.artifacts }));
+            if (info) sendJson({ type: "billing", ...info });
+          }
+        } else if (abort.signal.aborted) {
+          if (billing) {
+            await billing.settle(outcome.err?.artifacts?.length || outcome.err?.task?.toolCalls
+              ? actualPoints({ task: outcome.err.task, artifacts: outcome.err.artifacts || [] })
+              : 1);
+          }
+        } else {
           noteAgentError(log, outcome.err);
+          if (billing) {
+            await billing.settle(outcome.err?.artifacts?.length || outcome.err?.task?.toolCalls
+              ? actualPoints({ task: outcome.err.task, artifacts: outcome.err.artifacts || [] })
+              : 0);
+          }
           sendJson({
             error: streamErrorFor(outcome.err, hasAttachments),
             ...(outcome.err?.task
@@ -1612,38 +1649,111 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     background: parsed.background,
     ...(specialistOverride ? { specialist: specialistOverride } : {}),
   });
-  // Daily quota (Phase 1, RATE_LIMIT KV only) is charged before V5 may
-  // turn the request into a background task, so auto-created tasks
-  // cannot bypass it; the worker's own step calls are exempt.
+  // نقاط فطين: reserve the estimated cost before any work (so a
+  // background task cannot bypass it), settle to actual tool cost
+  // afterwards, refund failures that produced nothing. The worker's
+  // own step calls are exempt — the long-task charge happened at
+  // creation. A per-IP daily ceiling remains as anti-abuse only.
   const quota = worker
     ? { enforced: false, allowed: true }
-    : await checkDailyQuota(env, { ip: clientIp(request), sid: session?.gid || session?.sid });
+    : await checkDailyQuota(env, { ip: clientIp(request), ipOnly: true });
   if (quota.enforced) log.set({ quota: true });
   if (!quota.allowed) {
     return errorResponse(
-      429,
-      "daily_limit_reached",
-      "You have reached today's message limit. Please come back tomorrow.",
-      { "Retry-After": String(quota.retryAfterSeconds) }
+      429, "rate_limited",
+      "Too many requests from this network today. Please come back tomorrow.",
+      { "Retry-After": String(quota.retryAfterSeconds || 3600) }
     );
+  }
+  let billing = null;
+  let tier = "free";
+  if (worker && parsed.guestId) {
+    // Background step: already charged at creation; entitlement only
+    // decides premium model routing for Pro owners.
+    try {
+      const owner = await resolveEntitlementOwner(env,
+        { ownerId: `guest:${parsed.guestId}`, guestId: parsed.guestId, accountId: "" });
+      tier = (await loadEntitlement(env, owner.ownerId)).plan;
+    } catch { tier = "free"; }
+  }
+  if (!worker) {
+    const identity = (await billingIdentity(env, request, session)) ||
+      (parsed.guestId
+        ? { ownerId: `guest:${parsed.guestId}`, guestId: parsed.guestId, accountId: "" }
+        : null);
+    const estimate = estimatePoints({
+      text: lastUserMessage(parsed.messages),
+      classification,
+      attachments: parsed.attachments.length,
+    });
+    const chargeId = parsed.clientRequestId ||
+      `chat-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    const reserved = await reservePoints(env, identity, {
+      points: estimate.points, chargeId, category: estimate.category,
+      dedupeSettled: Boolean(classification.background && parsed.guestId &&
+        isStorageConfigured(env)),
+    });
+    if (!reserved.ok) {
+      const exhausted = reserved.code === "points_exhausted" ||
+        reserved.code === "points_daily_cap";
+      return jsonResponse({
+        error: {
+          code: reserved.code,
+          message: exhausted
+            ? "You have used your Fteen points for this period. Upgrade to Pro or come back after the reset."
+            : "Points are temporarily unavailable. Please retry in a moment.",
+        },
+        billing: reserved.view || null,
+      }, exhausted ? 429 : 503,
+      { "Retry-After": String(reserved.retryAfterSeconds || 60) });
+    }
+    tier = reserved.view?.plan || "free";
+    const reservation = reserved.reservation;
+    billing = {
+      estimate,
+      view: reserved.view || null,
+      settle: async (actual) => {
+        if (!reservation) return null;
+        const settled = await settlePoints(env, reservation, actual);
+        return settled?.view
+          ? { ...settled.view, charged: settled.actual, refunded: settled.refund }
+          : null;
+      },
+    };
+    log.set({ plan: tier, points: estimate.points });
   }
 
   if (classification.requiresApproval && !parsed.background &&
       (!parsed.guestId || !parsed.agent || !isStorageConfigured(env) || hasAttachments)) {
+    if (billing) await billing.settle(0);
     return errorResponse(503, "approval_unavailable",
       "This action needs your approval in a background task, which is unavailable for this request. Nothing was executed.");
   }
   const backgroundAck = await maybeCreateBackgroundTask(env, parsed, classification);
   if (backgroundAck) {
     log.set({ mode: "background_task", stream: false });
+    if (billing) await billing.settle(billing.estimate.points);
     return backgroundAck;
   }
+  // Classification wanted background but it fell through to the
+  // foreground (no KV / no guest): do not charge long-task points
+  // for foreground work — settlement below uses actual tools.
 
+  const heavy = Boolean(classification.background ||
+    (classification.score ?? 0) >= 3 ||
+    billing?.estimate?.points >= 5);
   const chain = buildProviderChain(env, {
     primaryModel: parsed.model,
     hasAttachments,
+    tier,
+    heavy,
   });
+  // Agent tool-calling runs on Gemini: Pro + heavy + paid key uses
+  // Gemini Pro; otherwise the economical model, exactly as before.
+  const proGeminiKey = tier === "pro" && heavy ? geminiProApiKey(env) : "";
+  const agentModel = proGeminiKey ? resolveGeminiProModel(env) : parsed.model;
   if (chain.length === 0) {
+    if (billing) await billing.settle(0);
     if (hasAttachments) {
       return errorResponse(
         503,
@@ -1706,6 +1816,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
       projectContext,
       connectorContext,
       scheduleContext,
+      billing,
+      agentModel,
+      geminiApiKey: proGeminiKey || undefined,
       onAgentSuccess: (result) => persistAgentSuccess(env, parsed, result),
     });
   }
@@ -1719,7 +1832,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
         projectContext,
         connectorContext,
         scheduleContext,
-        model: parsed.model,
+        model: agentModel,
+        geminiApiKey: proGeminiKey || undefined,
         systemPrompt: adapterOpts.systemPrompt,
         messages: parsed.messages,
         attachments: parsed.attachments,
@@ -1733,6 +1847,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
       });
       noteAgentResult(log, result);
       const memoryInfo = await persistAgentSuccess(env, parsed, result);
+      const billingInfo = billing
+        ? await billing.settle(actualPoints({ task: result.task, artifacts: result.artifacts }))
+        : null;
       return jsonResponse({
         text: result.text,
         model: result.model,
@@ -1740,10 +1857,16 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
         artifacts: result.artifacts.map(toFrontendArtifact).filter(Boolean),
         task: toPublicTask(toFrontendTask(result.task), env),
         ...(memoryInfo ? { memory: memoryInfo } : {}),
+        ...(billingInfo ? { billing: billingInfo } : {}),
       });
     } catch (err) {
       noteAgentError(log, err);
+      if (billing && !err?.preToolFailure) {
+        await billing.settle(err?.artifacts?.length || err?.task?.toolCalls
+          ? actualPoints({ task: err.task, artifacts: err.artifacts || [] }) : 0);
+      }
       if (request.signal?.aborted) {
+        if (billing && err?.preToolFailure) await billing.settle(0);
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
       if (err?.preToolFailure) {
@@ -1753,6 +1876,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
             const result = await generateWithFallback(fallbackChain, plainOpts);
             log.clearError();
             log.set({ provider: result.providerId, model: result.model, fallback: true });
+            if (billing) await billing.settle(1);
             return jsonResponse({
               text: sanitizeFinalText(result.text),
               model: result.model,
@@ -1762,6 +1886,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
               fallback: true,
             });
           } catch (fallbackErr) {
+            if (billing) await billing.settle(0);
             if (request.signal?.aborted) {
               return errorResponse(499, "client_disconnected", "The client disconnected.");
             }
@@ -1789,12 +1914,15 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     try {
       const result = await generateWithFallback(chain, plainOpts);
       log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
+      const billingInfo = billing ? await billing.settle(hasAttachments ? 3 : 1) : null;
       return jsonResponse({
         text: sanitizeFinalText(result.text),
         model: result.model,
         provider: result.providerId,
+        ...(billingInfo ? { billing: billingInfo } : {}),
       });
     } catch (err) {
+      if (billing) await billing.settle(0);
       if (request.signal?.aborted) {
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
@@ -1809,6 +1937,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
   try {
     const started = await streamWithFallback(chain, adapterOpts);
     log.set({ provider: started.providerId, model: upstreamModel(started.providerId, started.model, env) });
+    if (billing) await billing.settle(hasAttachments ? 3 : 1);
     return sseResponse(started.firstChunk, started.iterator, log);
   } catch (err) {
     if (request.signal?.aborted) {

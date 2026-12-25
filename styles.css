@@ -1101,3 +1101,13 @@ html[lang="en"] .product-head h2{font-family:var(--font);letter-spacing:-.03em}
 .connector-suggest-actions{display:flex;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}
 .owner-warning{padding:10px 12px;border:1px dashed var(--border-strong);border-radius:12px;color:var(--muted);font-size:13px;line-height:1.65;margin:8px 0}
 @media(max-width:700px){.connector-suggest{align-items:flex-start;flex-direction:column}.connector-suggest-actions{justify-content:flex-start}}
+
+/* نقاط فطين / subscription */
+button.usage-mini{background:none;border:0;text-align:start;cursor:pointer;font:inherit}
+.billing-balance{font-size:16px;margin:4px 0 16px;color:var(--text)}
+.billing-balance span{color:var(--muted);font-size:13.5px}
+.plan-points{font-size:22px!important;font-weight:750;color:var(--text)!important}
+.plan-price{font-weight:700;color:var(--text)!important}
+.points-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin-bottom:14px}
+.points-cost{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.points-cost span{color:var(--muted)}

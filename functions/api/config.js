@@ -14,6 +14,9 @@ import { supabaseConfig } from "../_security/supabase.js";
 import { publicGoogleConfig } from "../_connectors/google.js";
 import { publicMessagingConfig } from "../_connectors/messaging.js";
 import { ownerDashboardConfigured } from "../_health.js";
+import {
+  PLANS, POINT_COSTS, premiumModelConfig, publicCheckoutConfig,
+} from "../_billing/subscriptions.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
@@ -21,7 +24,15 @@ export function publicConfig(env) {
   return {
     turnstileSiteKey: siteKey || null,
     sessionRequired: flagOn(env, "REQUIRE_SESSION"),
+    // Legacy field kept for old clients; points below are the real
+    // user-facing allowance (30/day free, Pro 6000/month).
     dailyLimit: (env?.RATE_LIMIT || env?.FATEEN_KV) ? quotaLimits(env).session : null,
+    billing: {
+      plans: PLANS,
+      costs: POINT_COSTS,
+      checkout: publicCheckoutConfig(env),
+      premiumModels: premiumModelConfig(env),
+    },
     // Public by design (anon/publishable key + RLS). Service key never leaves server.
     accounts: sb.configured
       ? { enabled: true, supabaseUrl: sb.url, supabaseAnonKey: sb.anonKey }

@@ -42,17 +42,20 @@ import {
 import { clientIp } from "../_security/flags.js";
 import { checkDailyQuota } from "../_security/quota.js";
 import { guestBindingError, storageGate, toPublicStoredTask, withApiLog } from "../_security/gate.js";
+import {
+  billingIdentity, estimatePoints, reservePoints, settlePoints,
+} from "../_billing/subscriptions.js";
 
 // Creating, resuming or approving a task makes the worker spend model
 // calls, so with the RATE_LIMIT KV binding it counts as one request
 // against the daily quota. No-op (allowed) without the binding.
 async function quotaError(request, env, session) {
-  const quota = await checkDailyQuota(env, { ip: clientIp(request), sid: session?.sid });
+  const quota = await checkDailyQuota(env, { ip: clientIp(request), ipOnly: true });
   if (quota.allowed) return null;
   return errorResponse(
     429,
-    "daily_limit_reached",
-    "You have reached today's limit. Please come back tomorrow.",
+    "rate_limited",
+    "Too many requests from this network today. Please come back tomorrow.",
     { "Retry-After": String(quota.retryAfterSeconds || 3600) }
   );
 }
@@ -103,16 +106,72 @@ async function handleTasks(context, meta = {}) {
       if (limited) return limited;
     }
 
+
+    // Resuming a terminal (failed/cancelled/completed) task re-runs
+    // work: charge it as a new long task. Approve/resume of a live
+    // task was already paid at creation.
+    async function chargeResumeIfTerminal(taskId) {
+      if (body.action !== "resume") return null;
+      const existing = await getTask(env, guestId, taskId).catch(() => null);
+      if (!existing || !["failed", "cancelled", "completed"].includes(existing.status)) return null;
+      const identity = (await billingIdentity(env, request, gate.session)) ||
+        { ownerId: `guest:${guestId}`, guestId, accountId: "" };
+      const reserved = await reservePoints(env, identity, {
+        points: 10, category: "long",
+        chargeId: `resume-${taskId}-${Date.now().toString(36)}`,
+      });
+      if (!reserved.ok) {
+        return jsonResponse({
+          error: { code: reserved.code,
+            message: "Not enough Fteen points to resume this task." },
+          billing: reserved.view || null,
+        }, reserved.code === "billing_unavailable" ? 503 : 429);
+      }
+      if (reserved.reservation) await settlePoints(env, reserved.reservation, 10);
+      return null;
+    }
     if (request.method === "POST" && body.action) {
       const id = body.id ?? body.taskId ?? url.searchParams.get("id");
       if (!id) return errorResponse(400, "invalid_request", '"id" is required.');
+      const resumeCharge = await chargeResumeIfTerminal(id);
+      if (resumeCharge) return resumeCharge;
       const task = await transitionTask(env, guestId, id, body.action,
         body.note ?? body.clarification ?? body.text ?? body.message);
       if (body.action === "resume" || body.action === "approve") { try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {} }
       return jsonResponse({ task: pub(task) });
     }
     if (request.method === "POST") {
-      const task = await createTask(env, guestId, body);
+      // Long-task points, charged once at creation (worker steps are
+      // exempt). clientRequestId makes a retried create idempotent
+      // for both the task and the charge.
+      const identity = (await billingIdentity(env, request, gate.session)) ||
+        { ownerId: `guest:${guestId}`, guestId, accountId: "" };
+      const estimate = estimatePoints({
+        text: String(body.prompt || body.goal || body.title || ""),
+      });
+      const points = Math.max(10, estimate.points);
+      const reserved = await reservePoints(env, identity, {
+        points,
+        chargeId: body.clientRequestId || body.id ||
+          `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        category: "long", dedupeSettled: true,
+      });
+      if (!reserved.ok) {
+        return jsonResponse({
+          error: { code: reserved.code,
+            message: "Not enough Fteen points for a long task in this period." },
+          billing: reserved.view || null,
+        }, reserved.code === "billing_unavailable" ? 503 : 429);
+      }
+      let task;
+      try {
+        task = await createTask(env, guestId, body);
+      } catch (err) {
+        if (reserved.reservation) await settlePoints(env, reserved.reservation, 0);
+        throw err;
+      }
+      const settled = reserved.reservation
+        ? await settlePoints(env, reserved.reservation, points) : null;
       // Deduped retry of an earlier create: do not enqueue twice.
       if (!task.deduped && task.status !== "awaiting_approval") {
         try { await env.TASK_QUEUE?.send({ taskId: task.id, guestId }); } catch {}
@@ -122,6 +181,8 @@ async function handleTasks(context, meta = {}) {
           task: pub(task),
           execution: task.deduped ? task.status : "pending",
           deduped: !!task.deduped,
+          billing: settled?.view
+            ? { ...settled.view, charged: settled.actual } : reserved.view || null,
           note: "Task recorded as pending. The fateen-tasks background worker picks it up on its next cron tick.",
         },
         201
@@ -133,6 +194,8 @@ async function handleTasks(context, meta = {}) {
     if (!id) {
       return errorResponse(400, "invalid_request", '"id" is required.');
     }
+    const resumeCharge = await chargeResumeIfTerminal(id);
+    if (resumeCharge) return resumeCharge;
     const task = await transitionTask(env, guestId, id, body.action,
       body.note ?? body.clarification ?? body.text ?? body.message);
     // Approving/resuming must wake the worker now, not on cron.

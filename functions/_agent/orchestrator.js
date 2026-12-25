@@ -471,6 +471,10 @@ export async function runAgent(opts = {}) {
   const callModelOnce = (contents, toolMode) =>
     callGeminiAgent({
       env,
+      // Pro premium Gemini key, server-set by chat.js only; never
+      // from the body/model, never stored in task/manifest/logs.
+      apiKeyOverride: typeof opts.geminiApiKey === "string" && opts.geminiApiKey
+        ? opts.geminiApiKey : undefined,
       model: effectiveModel,
       payload: buildAgentPayload({
         systemPrompt: agentSystemPrompt,

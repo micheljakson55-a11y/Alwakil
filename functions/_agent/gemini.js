@@ -86,8 +86,9 @@ export async function callGeminiAgent({
   signal,
   fetchImpl,
   timeoutMs = MODEL_CALL_TIMEOUT_MS,
+  apiKeyOverride,
 }) {
-  const apiKey = env?.GEMINI_API_KEY;
+  const apiKey = apiKeyOverride || env?.GEMINI_API_KEY;
   if (!apiKey) {
     throw new ProviderError(
       503,

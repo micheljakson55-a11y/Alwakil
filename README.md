@@ -1000,3 +1000,18 @@ Pure logic in `core-ui.js` (unit-tested, no DOM/network), wired by
 - Covered by `tests/schedules.test.mjs` (timezone/DST/recurrence,
   CRUD, idempotent due runs, explicit-request gate, bound-session
   API, worker due/completion notifications, owner-health auth).
+
+
+## Subscriptions — نقاط فطين
+
+Free: **30 points/day**. Pro: **6,000 points/month** (≈200/day
+average, **400/day** fair-use cap) for **59 SAR / 16 USD per month**.
+Costs: reply 1, search 2, file/code 3, browser 5, long task 10–20
+(hard cap 20, charged once at creation). Points reserve before work,
+settle to actual tool cost, and refund failures with no result; every
+movement is ledgered. Free uses economical models; Pro heavy work
+routes to paid Claude / Gemini Pro once the owner adds paid keys
+(dormant until then). Checkout (Paddle global first; Moyasar/Tap for
+Saudi/Gulf later; Lemon Squeezy dormant adapter) and webhooks are
+built and mock-tested but **no real payment is taken** until the
+owner completes provider/legal setup — see `docs/subscriptions.md`.

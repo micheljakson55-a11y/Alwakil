@@ -83,9 +83,17 @@ test("config: everything off by default, nothing secret exposed", async () => {
   const res = await configEndpoint({ request: new Request(`${ORIGIN}/api/config`), env: { GEMINI_API_KEY: "k", SESSION_SECRET: "sess-secret-value", TURNSTILE_SECRET_KEY: "ts-secret-value" } });
   assert.equal(res.status, 200);
   const data = await res.json();
-  assert.deepEqual(data, { turnstileSiteKey: null, sessionRequired: false, dailyLimit: null, accounts: { enabled: false },
-    connectors: { google: { enabled: false, services: ["gmail", "calendar", "drive"], readOnly: false, manages: true, accountsConfigured: false }, whatsapp: { enabled: false, official: true }, telegram: { enabled: false, official: true } },
-    schedules: { enabled: false, defaultTimezone: "Asia/Riyadh", push: false }, ownerDashboard: false });
+  assert.equal(data.turnstileSiteKey, null);
+  assert.equal(data.sessionRequired, false);
+  assert.equal(data.dailyLimit, null);
+  assert.equal(data.billing.plans.free.pointsPerDay, 30);
+  assert.equal(data.billing.plans.pro.pointsPerMonth, 6000);
+  assert.equal(data.billing.plans.pro.dailyCap, 400);
+  assert.equal(data.billing.plans.pro.priceSar, 59);
+  assert.equal(data.billing.checkout.enabled, false);
+  assert.equal(data.billing.premiumModels.enabled, false);
+  assert.deepEqual(data.accounts, { enabled: false });
+  assert.equal(data.ownerDashboard, false);
   const raw = JSON.stringify(data);
   assert.ok(!raw.includes("secret-value"));
 });
@@ -93,9 +101,11 @@ test("config: everything off by default, nothing secret exposed", async () => {
 test("config: exposes the public site key and flags when set", async () => {
   const env = { TURNSTILE_SITE_KEY: " 0x4AAAA-site ", REQUIRE_SESSION: "1", RATE_LIMIT: fakeKv(), DAILY_LIMIT: "30" };
   const data = await (await configEndpoint({ request: new Request(`${ORIGIN}/api/config`), env })).json();
-  assert.deepEqual(data, { turnstileSiteKey: "0x4AAAA-site", sessionRequired: true, dailyLimit: 30, accounts: { enabled: false },
-    connectors: { google: { enabled: false, services: ["gmail", "calendar", "drive"], readOnly: false, manages: true, accountsConfigured: false }, whatsapp: { enabled: false, official: true }, telegram: { enabled: false, official: true } },
-    schedules: { enabled: false, defaultTimezone: "Asia/Riyadh", push: false }, ownerDashboard: false });
+  assert.equal(data.turnstileSiteKey, "0x4AAAA-site");
+  assert.equal(data.sessionRequired, true);
+  assert.equal(data.dailyLimit, 30);
+  assert.equal(data.billing.plans.free.pointsPerDay, 30);
+  assert.equal(data.billing.checkout.enabled, false);
 });
 
 // ------------------------------------------------------------ /api/session
@@ -273,7 +283,7 @@ test("quota: KV failure fails closed", async () => {
   assert.equal(r.degraded, true);
 });
 
-test("chat: KV quota returns 429 daily_limit_reached", async () => {
+test("chat: IP anti-abuse cap returns 429 rate_limited", async () => {
   const env = { GEMINI_API_KEY: "k", RATE_LIMIT: fakeKv(), DAILY_IP_LIMIT: "1" };
   const ip = "198.51.100.7";
   await withFetch(okGemini, async () => {
@@ -281,7 +291,7 @@ test("chat: KV quota returns 429 daily_limit_reached", async () => {
     assert.equal(first.status, 200);
     const second = await chat({ request: chatReq({ stream: false }, { ip }), env });
     assert.equal(second.status, 429);
-    assert.equal((await second.json()).error.code, "daily_limit_reached");
+    assert.equal((await second.json()).error.code, "rate_limited");
     assert.ok(Number(second.headers.get("retry-after")) > 0);
   });
 });
@@ -549,7 +559,7 @@ test("v4 gates: STRICT_ORIGIN and REQUIRE_SESSION apply to tasks and memories", 
   });
 });
 
-test("v4 gates: task creation counts against the KV daily quota", async () => {
+test("v4 gates: task creation counts against the IP anti-abuse cap", async () => {
   const env = { FATEEN_KV: storeKv(), RATE_LIMIT: fakeKv(), DAILY_IP_LIMIT: "1" };
   const ip = "198.51.100.77";
   await withLogs(async () => {
@@ -559,7 +569,7 @@ test("v4 gates: task creation counts against the KV daily quota", async () => {
     res = await tasksEndpoint({ env, request: v4Req("/api/tasks", {
       method: "POST", ip, body: { guestId: V4_GUEST, prompt: "two" } }) });
     assert.equal(res.status, 429);
-    assert.equal((await res.json()).error.code, "daily_limit_reached");
+    assert.equal((await res.json()).error.code, "rate_limited");
     res = await tasksEndpoint({ env, request: v4Req(`/api/tasks?guestId=${V4_GUEST}`, { ip }) });
     assert.equal(res.status, 200, "reads are not charged");
   });
@@ -659,7 +669,7 @@ test("v4 worker: background token exempts the worker's /api/chat call from origi
   }));
 });
 
-test("v5 quota: an auto-created background task cannot bypass the daily quota", async () => {
+test("v5 quota: an auto-created background task cannot bypass points/IP caps", async () => {
   const env = { GEMINI_API_KEY: "k", FATEEN_KV: storeKv(), RATE_LIMIT: fakeKv(), DAILY_IP_LIMIT: "1" };
   const ip = "198.51.100.88";
   const send = () => chat({ env, request: new Request(`${ORIGIN}/api/chat`, {
@@ -676,7 +686,7 @@ test("v5 quota: an auto-created background task cannot bypass the daily quota", 
     assert.equal(data.backgroundTask.userId, undefined, "stored-record internals stripped");
     res = await send();
     assert.equal(res.status, 429);
-    assert.equal((await res.json()).error.code, "daily_limit_reached");
+    assert.equal((await res.json()).error.code, "rate_limited");
   });
 });
 

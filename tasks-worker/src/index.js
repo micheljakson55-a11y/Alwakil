@@ -539,6 +539,59 @@ export async function emitNotification(kv, user, notification) {
   await indexAdd(kv, `notification-index:${user}`, notification.id, 100);
   return true;
 }
+
+// نقاط فطين: charge one scheduled task occurrence (10 points),
+// mirroring functions/_billing/subscriptions.js KV records so the
+// app-triggered run_due path and this cron path dedupe on the same
+// chargeId. Returns false when points are insufficient.
+export async function chargeScheduledOccurrence(kv, user, occurrenceId, now) {
+  const chargeId = `sched-${occurrenceId}`.slice(0, 128);
+  let ownerId = `guest:${user}`;
+  try {
+    const linked = await kv.get(`account-owner:${user}`);
+    if (typeof linked === "string" && linked) ownerId = `acct:${linked}`;
+  } catch { /* guest pool */ }
+  const reservationKey = `billing:reservation:${ownerId}:${chargeId}`;
+  const existingRaw = await kv.get(reservationKey);
+  if (existingRaw) {
+    try {
+      const existing = JSON.parse(existingRaw);
+      if (existing.status === "reserved" || existing.status === "settled") return true;
+    } catch { /* fall through and charge */ }
+  }
+  let plan = "free", dailyCap = 30, periodLimit = 30;
+  try {
+    const ent = JSON.parse((await kv.get(`billing:entitlement:${ownerId}`)) || "null");
+    if (ent?.plan === "pro" && ent.currentPeriodEnd > now &&
+        ["active", "trialing", "past_due", "canceled"].includes(ent.status)) {
+      plan = "pro"; dailyCap = 400; periodLimit = 6000;
+    }
+  } catch { /* free */ }
+  const balanceKey = `billing:balance:${ownerId}`;
+  let balance = { version: 0, day: "", dayUsed: 0, month: "", monthUsed: 0 };
+  try { balance = { ...balance, ...JSON.parse((await kv.get(balanceKey)) || "{}") }; } catch { /* fresh */ }
+  const local = new Date(now + 3 * 3600e3);
+  const day = local.toISOString().slice(0, 10), month = day.slice(0, 7);
+  if (balance.day !== day) { balance.day = day; balance.dayUsed = 0; }
+  if (balance.month !== month) { balance.month = month; balance.monthUsed = 0; }
+  const periodUsed = plan === "pro" ? balance.monthUsed : balance.dayUsed;
+  if (periodUsed + 10 > periodLimit || balance.dayUsed + 10 > dailyCap) return false;
+  await kv.put(reservationKey, JSON.stringify({
+    id: chargeId, ownerId, category: "long", reserved: 10, settled: 10,
+    status: "settled", plan, createdAt: now, settledAt: now,
+  }), { expirationTtl: 7 * 24 * 3600 });
+  balance.dayUsed += 10;
+  if (plan === "pro") balance.monthUsed += 10;
+  balance.version = (Number(balance.version) || 0) + 1;
+  balance.updatedAt = now;
+  await kv.put(balanceKey, JSON.stringify(balance));
+  await kv.put(`billing:ledger:${ownerId}:${chargeId}:settle`, JSON.stringify({
+    id: `${chargeId}:settle`, type: "settle", points: -10, reserved: 10,
+    refund: 0, category: "long", plan, at: now,
+  }), { expirationTtl: 400 * 24 * 3600 });
+  return true;
+}
+
 export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
   const fired = [];
   let cursor;
@@ -570,7 +623,12 @@ export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
     };
     await kv.put(key, JSON.stringify(advanced));
     let taskId = null;
+    let pointsExhausted = false;
     if (schedule.kind === "task") {
+      const charged = await chargeScheduledOccurrence(kv, user, occurrenceId, now)
+        .catch(() => false);
+      if (!charged) pointsExhausted = true;
+      else {
       taskId = `sched-${occurrenceId}`.slice(0, 128);
       const taskKey = `task:${user}:${taskId}`;
       if (!(await kv.get(taskKey))) {
@@ -587,14 +645,17 @@ export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
       }
       advanced.lastTaskId = taskId;
       await kv.put(key, JSON.stringify(advanced));
+      }
     }
     await emitNotification(kv, user, {
       id: `notif-${occurrenceId}`.slice(0, 128),
       kind: schedule.kind === "task" ? "schedule" : "reminder",
       title: String(schedule.title || "Fteen").slice(0, 160),
-      body: schedule.kind === "task"
-        ? "بدأت المهمة المجدولة في الخلفية."
-        : String(schedule.prompt || schedule.title || "").slice(0, 1000),
+      body: pointsExhausted
+        ? "لم تُنفَّذ المهمة المجدولة: نقاط فطين غير كافية لهذه الفترة."
+        : schedule.kind === "task"
+          ? "بدأت المهمة المجدولة في الخلفية."
+          : String(schedule.prompt || schedule.title || "").slice(0, 1000),
       scheduleId: schedule.id,
       ...(taskId ? { taskId } : {}),
       createdAt: iso(now),

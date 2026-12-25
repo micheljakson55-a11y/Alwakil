@@ -51,10 +51,10 @@
    "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
    "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
-   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox","planLimit",
+   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
    "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
-   "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar",
+   "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar","sidebarPlan","billingBalance","planGrid","pointsCosts","checkoutNote",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","ideasContent","goalsContent","schedulesContent","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
@@ -284,40 +284,174 @@
   saveJSON(CHATS_KEY, chats); /* persist one-main-chat migration */
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
 
-  /* ---------------- usage (local daily counter) ---------------- */
-  function todayKey() {
-    var d = new Date();
-    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  /* ---------------- نقاط فطين (server balance) ----------------
+     Free 30/day; Pro 6,000/month (≈200/day, 400/day fair cap),
+     59 SAR / $16. The server is authoritative: reserve before work,
+     settle to actual tool cost, refund failures. This UI only
+     renders /api/billing and billing events from chat replies. */
+  var billingState = null;
+  function billingView() {
+    if (billingState && billingState.points) return billingState;
+    return { plan: "free",
+      points: { remaining: 30, periodLimit: 30, periodUsed: 0, period: "day" },
+      checkout: { enabled: false, providers: [] }, premiumModels: {} };
   }
-  function getUsage() {
-    var u = loadJSON(USAGE_KEY, null);
-    if (!u || u.date !== todayKey() || typeof u.count !== "number") {
-      u = { date: todayKey(), count: 0 };
-      saveJSON(USAGE_KEY, u);
-    }
-    return u;
+  function fmtNum(n) {
+    try { return new Intl.NumberFormat(prefs.lang === "ar" ? "ar" : "en").format(n); }
+    catch (e) { return String(n); }
   }
-  function incrementUsage() {
-    var u = getUsage(); u.count += 1; saveJSON(USAGE_KEY, u); renderUsage(); return u;
+  function pointsLabel() {
+    var v = billingView(), pts = v.points || {};
+    return t("pointsName") + ": " + fmtNum(pts.remaining != null ? pts.remaining : 0) +
+      " " + t("usageOf") + " " + fmtNum(pts.periodLimit || 30) + " " +
+      (pts.period === "month" ? t("pointsMonth") : t("pointsToday"));
   }
   function renderUsage() {
-    var u = getUsage();
-    var pct = Math.min(100, Math.round((u.count / DAILY_LIMIT) * 100));
-    var label = t("usage") + ": " + u.count + " " + t("usageOf") + " " + DAILY_LIMIT + " " + t("usageMessages");
-    els.usageMini.textContent = "";
-    var span = document.createElement("span"); span.textContent = label;
-    var bar = document.createElement("div"); bar.className = "usage-bar"; bar.setAttribute("aria-hidden", "true");
-    var fill = document.createElement("i"); fill.style.width = pct + "%"; bar.appendChild(fill);
-    els.usageMini.append(span, bar);
-    els.usageBox.textContent = "";
-    var strong = document.createElement("strong"); strong.textContent = label;
-    var bar2 = bar.cloneNode(true);
-    var limit = document.createElement("div");
-    limit.style.marginTop = "8px"; limit.style.color = "var(--muted)"; limit.style.fontSize = "13.5px";
-    limit.textContent = t("dailyLimit") + ": " + DAILY_LIMIT + " " + t("usageMessages");
-    els.usageBox.append(strong, bar2, limit);
-    els.planLimit.textContent = t("dailyLimit") + ": " + DAILY_LIMIT + " " + t("usageMessages");
+    var v = billingView(), pts = v.points || {};
+    var pct = pts.periodLimit ? Math.min(100, Math.round(((pts.periodUsed || 0) / pts.periodLimit) * 100)) : 0;
+    var label = pointsLabel();
+    if (els.usageMini) {
+      els.usageMini.textContent = "";
+      var span = document.createElement("span"); span.textContent = label;
+      var bar = document.createElement("div"); bar.className = "usage-bar"; bar.setAttribute("aria-hidden", "true");
+      var fill = document.createElement("i"); fill.style.width = pct + "%"; bar.appendChild(fill);
+      els.usageMini.append(span, bar);
+    }
+    if (els.usageBox) {
+      els.usageBox.textContent = "";
+      var strong = document.createElement("strong"); strong.textContent = label;
+      var bar2 = document.createElement("div"); bar2.className = "usage-bar";
+      var fill2 = document.createElement("i"); fill2.style.width = pct + "%"; bar2.appendChild(fill2);
+      els.usageBox.append(strong, bar2);
+    }
+    if (els.sidebarPlan) {
+      els.sidebarPlan.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
+    }
+    renderBillingPanel();
   }
+  function planCard(planId) {
+    var v = billingView();
+    var card = document.createElement("article");
+    card.className = "plan-card" + (v.plan === planId ? " is-current" : "");
+    if (v.plan === planId) {
+      var badge = document.createElement("span");
+      badge.className = "badge badge-available"; badge.textContent = t("currentPlan");
+      card.appendChild(badge);
+    }
+    var h = document.createElement("h3");
+    h.textContent = planId === "pro" ? t("planProName") : t("planFreeName");
+    var points = document.createElement("p"); points.className = "plan-points";
+    points.textContent = planId === "pro" ? t("planProPoints") : t("planFreePoints");
+    var desc = document.createElement("p");
+    desc.textContent = planId === "pro" ? t("planProDesc2") : t("planFreeDesc2");
+    card.append(h, points, desc);
+    if (planId === "pro") {
+      var daily = document.createElement("p"); daily.className = "plan-limit";
+      daily.textContent = t("planProDaily");
+      var price = document.createElement("p"); price.className = "plan-price";
+      price.textContent = t("planProPrice");
+      card.append(daily, price);
+      if (v.plan !== "pro") {
+        var providers = ((v.checkout && v.checkout.providers) || [])
+          .filter(function (p) { return p.enabled; })
+          .map(function (p) { return p.id; });
+        if (providers.length) {
+          providers.forEach(function (id) {
+            var btn = document.createElement("button");
+            btn.type = "button"; btn.className = "btn btn-primary";
+            btn.textContent = t("upgradePro") + " · " + id;
+            btn.addEventListener("click", function () { startCheckout(id, btn); });
+            card.appendChild(btn);
+          });
+        } else {
+          var btn2 = document.createElement("button");
+          btn2.type = "button"; btn2.className = "btn btn-ghost"; btn2.disabled = true;
+          btn2.textContent = t("upgradePro");
+          card.appendChild(btn2);
+          var note = document.createElement("p"); note.className = "plan-limit";
+          note.textContent = t("checkoutSoon2");
+          card.appendChild(note);
+        }
+      }
+    }
+    return card;
+  }
+  function renderBillingPanel() {
+    if (!els.planGrid) return;
+    var v = billingView();
+    if (els.billingBalance) {
+      els.billingBalance.textContent = "";
+      var strong = document.createElement("strong"); strong.textContent = pointsLabel();
+      els.billingBalance.appendChild(strong);
+      if (v.points && v.points.resetsAt) {
+        var reset = document.createElement("span");
+        try {
+          reset.textContent = " · " + t("pointsReset") + " " +
+            new Intl.DateTimeFormat(prefs.lang === "ar" ? "ar" : "en",
+              { dateStyle: "medium", timeStyle: "short" }).format(new Date(v.points.resetsAt));
+        } catch (e) { reset.textContent = ""; }
+        els.billingBalance.appendChild(reset);
+      }
+    }
+    els.planGrid.textContent = "";
+    els.planGrid.append(planCard("free"), planCard("pro"));
+    if (els.pointsCosts) {
+      els.pointsCosts.textContent = "";
+      [["costReply", "1"], ["costSearch", "2"], ["costFile", "3"],
+       ["costBrowser", "5"], ["costLong", "10–20"]].forEach(function (row) {
+        var item = document.createElement("div"); item.className = "points-cost";
+        var name = document.createElement("span"); name.textContent = t(row[0]);
+        var val = document.createElement("strong"); val.textContent = row[1]; val.dir = "ltr";
+        item.append(name, val); els.pointsCosts.appendChild(item);
+      });
+    }
+    if (els.checkoutNote) {
+      var anyCheckout = !!(v.checkout && v.checkout.enabled);
+      els.checkoutNote.textContent = anyCheckout ? "" : t("checkoutSoon2");
+    }
+  }
+  function applyBilling(view) {
+    if (!view || typeof view !== "object") return;
+    if (view.points || view.plan) {
+      billingState = Object.assign({}, billingState || {}, view);
+      renderUsage();
+    }
+  }
+  function fetchBilling() {
+    var done = function (r) { return r && r.ok ? r.json() : null; };
+    var p;
+    if (window.FATEEN_ACCOUNT && window.FATEEN_ACCOUNT.signedIn()) {
+      p = window.FATEEN_ACCOUNT.api("/api/billing").then(done);
+    } else {
+      p = fetch("/api/billing", { credentials: "same-origin" }).then(done);
+    }
+    return p.then(function (d) { if (d) applyBilling(d); return d; })
+      .catch(function () { return null; });
+  }
+  function startCheckout(provider, btn) {
+    if (!window.FATEEN_ACCOUNT || !window.FATEEN_ACCOUNT.signedIn()) {
+      if (els.checkoutNote) els.checkoutNote.textContent = t("signInToUpgrade");
+      return;
+    }
+    btn.disabled = true;
+    window.FATEEN_ACCOUNT.api("/api/billing", {
+      method: "POST",
+      body: JSON.stringify({ action: "checkout", provider: provider }),
+    }).then(function (r) { return r.json().catch(function () { return {}; }); })
+      .then(function (d) {
+        if (d && d.url) { window.location.href = d.url; return; }
+        btn.disabled = false;
+        if (els.checkoutNote) els.checkoutNote.textContent = t("checkoutSoon2");
+      }).catch(function () {
+        btn.disabled = false;
+        if (els.checkoutNote) els.checkoutNote.textContent = t("billingUnavailable");
+      });
+  }
+  function pointsExhausted() {
+    return !!(billingState && billingState.points &&
+      billingState.points.remaining <= 0);
+  }
+  function incrementUsage() { renderUsage(); }
 
   /* ---------------- i18n / theme ---------------- */
   function applyI18n() {
@@ -2942,7 +3076,7 @@
       text = t(attachments.some(function (a) { return a.mimeType.indexOf("image/") === 0; }) ? "promptImage" : "promptFile");
     }
     if (!text) return;
-    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (pointsExhausted()) { showNotice(t("pointsExhausted")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
     showNotice("");
     extractMemories(text);
@@ -2965,7 +3099,7 @@
     if (!last || last.role !== "assistant" || last.backgroundTaskId) return;
     var userMsg = chat.messages[chat.messages.length - 2];
     if (!userMsg || userMsg.role !== "user") return;
-    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (pointsExhausted()) { showNotice(t("pointsExhausted")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
     showNotice("");
     chat.messages.pop();
@@ -3615,6 +3749,8 @@
       var accumulated = accumulateRawTaskEvent(data, handlers);
       if (accumulated) handlers.onTask(accumulated);
     }
+    if (data.billing) applyBilling(data.billing);
+    if (data.type === "billing") applyBilling(data);
     if (data.artifact && handlers.onArtifact) handlers.onArtifact(data.artifact);
     if (Array.isArray(data.artifacts) && handlers.onArtifact)
       data.artifacts.forEach(function (a) { handlers.onArtifact(a); });
@@ -3653,7 +3789,8 @@
       var parsed;
       try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
       if (parsed && (parsed.task || parsed.backgroundTask || parsed.backgroundTaskId ||
-          parsed.artifact || parsed.artifacts || parsed.type === "task"))
+          parsed.artifact || parsed.artifacts || parsed.type === "task" ||
+          parsed.billing || parsed.type === "billing"))
         dispatchAgentEvents(parsed, handlers);
       /* A task-event error is progress, not the reply failing: the
          pre-tool fallback error is followed by plain-provider text,
@@ -4059,7 +4196,8 @@
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
     if (id === "tasksPanel") startServerTaskPolling(); /* fresh history + poll */
     else stopServerTaskPolling();
-    if (id === "settingsPanel") { renderBrowserUsage(); loadServerMemories(); } /* fresh on open */
+    if (id === "settingsPanel") { renderBrowserUsage(); loadServerMemories(); fetchBilling(); } /* fresh on open */
+    if (id === "subscriptionPanel") { renderBillingPanel(); fetchBilling(); }
     var wasOpen = !!openPanelId;
     if (!wasOpen) lastFocused = document.activeElement;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });
@@ -4207,7 +4345,7 @@
       if (!bgTask || !parseBackgroundTaskCommand(text.trim(), bgTask)) return;
     }
     if (!text.trim() && !attachments.length) return;
-    if (getUsage().count >= DAILY_LIMIT) { showNotice(t("limitReached")); return; }
+    if (pointsExhausted()) { showNotice(t("pointsExhausted")); return; }
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
     stopDictation();
     els.composerInput.value = ""; pendingAttachments = [];
@@ -4763,4 +4901,5 @@
   renderInstall();
   registerServiceWorker();
   loadAppConfig(false); /* bot-protection flags; harmless no-op when off */
+  setTimeout(fetchBilling, 600); /* after account-sync restores session */
 })();

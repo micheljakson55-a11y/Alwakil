@@ -230,7 +230,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -412,7 +412,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو فطين؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -459,7 +459,7 @@ test("icon cache-bust v23 icons, SW v37: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v46/);
+  assert.match(sw, /alwakil-shell-v47/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -535,7 +535,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -592,7 +592,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -622,7 +622,7 @@ test("browser usage dashboard: local history only, no worker secret", async () =
   ]) assert.ok(app.includes(needle), `missing ${needle}`);
   assert.match(app, /\/\^browser_\[a-z_\]\+\$\//);
   // Refresh on Settings open + whenever task history re-renders.
-  assert.match(app, /id === "settingsPanel"\) \{ renderBrowserUsage\(\); loadServerMemories\(\); \} \/\* fresh on open \*\//);
+  assert.match(app, /id === "settingsPanel"\) \{ renderBrowserUsage\(\); loadServerMemories\(\); fetchBilling\(\); \} \/\* fresh on open \*\//);
   assert.match(app, /function renderTaskHistory\(\) \{\s*renderBrowserUsage\(\);/);
   // No secret / no worker fetch from the browser; session tokens and
   // tool args/summaries are never persisted by the sanitisers.
@@ -648,7 +648,7 @@ test("browser usage dashboard: local history only, no worker secret", async () =
     assert.ok(html.includes(`data-i18n="${k}"`) || app.includes(`"${k}"`), `${k} used`);
   }
   assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
 });
 
 test("V4 task center + memory sync + guestId in chat", async () => {
@@ -720,7 +720,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "memorySyncing", "memorySynced", "memoryLocalOnly"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.match(tr.en.memoryLocalOnly, /this device only/i);
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
 });
 
 test("V5 main conversation central: background tasks inline", async () => {
@@ -777,5 +777,5 @@ test("V5 main conversation central: background tasks inline", async () => {
   // compact progress label on the existing card + inline alignment
   assert.ok(!app.includes("task-status-pill"), "no status pill or visible percentage");
   assert.ok(css.includes(".msg .server-task.is-inline{"), "inline card css");
-  assert.match(read("sw.js"), /alwakil-shell-v46/);
+  assert.match(read("sw.js"), /alwakil-shell-v47/);
 });
