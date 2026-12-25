@@ -17,6 +17,28 @@
 // an actively used session lives on while an idle one dies quickly and
 // stops burning the daily browser-minute quota. Expired sessions listed
 // by Browser Run are terminated opportunistically on authed requests.
+// V6 lifecycle/isolation/recovery:
+// - Owner binding: when the adapter passes ownerId (verified account
+//   or guest owner, server-side only), the signed token carries only
+//   an HMAC of it and every later action must present the same
+//   owner; a mismatch is 403 session_owner_mismatch and the session
+//   is NOT terminated (the real owner may still be using it).
+// - Monotonic actions: this isolate remembers the highest action
+//   count seen per session, so replaying an older token cannot reset
+//   the action limit. Close/limit/expiry revoke the session in this
+//   isolate; token reuse then fails 410 session_closed (cross-isolate
+//   revocation still relies on termination + token expiry, honestly).
+// - Structured recovery: session errors carry
+//   recovery:{action, sessionState, retryable} (reopen / reinspect /
+//   wait / close_and_reopen / none) and successes carry a session
+//   lifecycle object {state, actions, maxActions, expiresAt,
+//   isolated, ownerBound}.
+// - DOM + visual fallback: inspect returns structured DOM (headings,
+//   element role/name/autocomplete/form/visibility/rect, truncation)
+//   and, when the DOM is empty (canvas/JS shell), an explicit
+//   fallback:{visualRecommended:true, nextTool:"browser_screenshot"}
+//   instead of pretending the page was read. Screenshots carry
+//   visual metadata (viewport, size). Password values never leave.
 // Quota/rate-limit failures from acquire() are surfaced immediately
 // with a clear code — never retried or backed off inside the Worker,
 // because retrying only burns more quota.
@@ -86,13 +108,18 @@ export async function verifySession(secret, token) {
   try { payload = JSON.parse(new TextDecoder().decode(unb64url(body))); }
   catch { throw invalid(); }
   if (!payload.sid || !/^[\w-]+$/.test(payload.sid)) throw invalid();
+  if (payload.own !== undefined &&
+      (typeof payload.own !== "string" || !/^[\w-]{8,64}$/.test(payload.own)))
+    throw invalid();
   if (!Number.isFinite(payload.exp) ||
       !Number.isInteger(payload.actions) || payload.actions < 0) throw invalid();
   if (Date.now() > payload.exp) {
     // Signature is valid, so the caller may safely terminate this
     // exact session; carry the payload on the error for that cleanup.
     throw err(404, "session_expired",
-      "Browser session expired. Open a new session with browser_open.", { payload });
+      "Browser session expired. Open a new session with browser_open.",
+      { payload, recovery: { action: "reopen", sessionState: "expired",
+        retryable: false } });
   }
   return payload;
 }
@@ -152,20 +179,69 @@ export function mapAcquireError(e) {
 // --- page helpers (mirror browser-service) -----------------------------
 async function inspect(page) {
   const data = await page.evaluate(() => {
-    const els = [...document.querySelectorAll("a,button,input,textarea,select,[role=button]")]
-      .slice(0, 60).map((el, i) => {
-        if (!el.id) el.id = `fateen-el-${i}`;
-        return {
-          selector: `#${CSS.escape(el.id)}`,
-          tag: el.tagName.toLowerCase(),
-          type: el.getAttribute("type") || "",
-          text: (el.innerText || el.value || el.placeholder || el.getAttribute("aria-label") || "").trim().slice(0, 120),
-          href: el.href || undefined,
-        };
-      });
-    return { title: document.title, text: document.body?.innerText?.slice(0, 8000) || "", elements: els };
+    const all = [...document.querySelectorAll(
+      "a,button,input,textarea,select,[role=button],[role=tab],[role=link]")];
+    const els = all.slice(0, 60).map((el, i) => {
+      if (!el.id) el.id = `fateen-el-${i}`;
+      const type = el.getAttribute("type") || "";
+      const rect = el.getBoundingClientRect?.();
+      const style = globalThis.getComputedStyle?.(el);
+      const visible = Boolean(rect && rect.width > 0 && rect.height > 0 &&
+        style?.visibility !== "hidden" && style?.display !== "none");
+      // Never surface a field's current value for credential-shaped
+      // inputs; placeholders/labels are enough to identify them.
+      const sensitive = type === "password" ||
+        /password|card|cvv|otp|secret/i.test(
+          `${el.getAttribute("name") || ""} ${el.id} ${el.getAttribute("autocomplete") || ""}`);
+      return {
+        selector: `#${CSS.escape(el.id)}`,
+        tag: el.tagName.toLowerCase(),
+        type,
+        role: el.getAttribute("role") || "",
+        name: el.getAttribute("name") || "",
+        id: el.id,
+        autocomplete: el.getAttribute("autocomplete") || "",
+        ariaLabel: (el.getAttribute("aria-label") || "").slice(0, 120),
+        inForm: Boolean(el.closest?.("form")),
+        disabled: Boolean(el.disabled),
+        visible,
+        rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y),
+          width: Math.round(rect.width), height: Math.round(rect.height) } : null,
+        text: (el.innerText ||
+          (sensitive ? "" : el.value) ||
+          el.placeholder || el.getAttribute("aria-label") || "")
+          .trim().slice(0, 120),
+        href: el.href || undefined,
+      };
+    });
+    const headings = [...document.querySelectorAll("h1,h2,h3")]
+      .slice(0, 20).map((h) => ({
+        level: Number(h.tagName.slice(1)),
+        text: (h.innerText || "").trim().slice(0, 200),
+      })).filter((h) => h.text);
+    const text = document.body?.innerText?.slice(0, 8000) || "";
+    return {
+      title: document.title, text, elements: els,
+      dom: {
+        headings,
+        interactiveTotal: all.length,
+        interactiveReturned: els.length,
+        truncated: all.length > els.length,
+        textLength: text.length,
+        hasCanvas: Boolean(document.querySelector("canvas")),
+      },
+    };
   });
-  return { url: page.url(), ...data, untrusted: true };
+  const domEmpty = !String(data.text || "").trim() &&
+    !(data.elements || []).length;
+  return { url: page.url(), ...data, untrusted: true,
+    ...(domEmpty ? { fallback: {
+      dom: "empty", visualRecommended: true,
+      nextTool: "browser_screenshot",
+      reason: data.dom?.hasCanvas
+        ? "Page renders via canvas; DOM text/elements are empty."
+        : "DOM text and interactive elements are empty (JS shell or blocked render).",
+    } } : { fallback: { dom: "structured", visualRecommended: false } }) };
 }
 
 async function guardRequests(context) {
@@ -181,8 +257,13 @@ async function elementInfo(page, selector) {
   return page.evaluate((sel) => {
     const el = document.querySelector(sel);
     if (!el) return null;
-    return { text: (el.innerText || el.value || "").trim().slice(0, 200),
-      type: el.getAttribute("type") || "", name: el.getAttribute("name") || "", id: el.id || "" };
+    const type = el.getAttribute("type") || "";
+    return { text: (el.innerText ||
+        (type === "password" ? "" : el.value) || "").trim().slice(0, 200),
+      type, name: el.getAttribute("name") || "", id: el.id || "",
+      role: el.getAttribute("role") || "",
+      autocomplete: el.getAttribute("autocomplete") || "",
+      inForm: Boolean(el.closest?.("form")) };
   }, selector);
 }
 
@@ -203,7 +284,37 @@ export function createHandler(deps) {
     startedAt: new Date().toISOString(),
     totalExecutionMs: 0, successfulOps: 0, failedOps: 0, rateLimitEvents: 0,
   };
-  const lastSeen = new Map(); // sid -> last activity epoch ms (this isolate)
+  // sid -> { seen, actions, ownerHash, revokedUntil, closed }
+  const sessionState = new Map();
+  const stateFor = (sid) => {
+    let st = sessionState.get(sid);
+    if (!st) {
+      st = { seen: 0, actions: 0, ownerHash: null, revokedUntil: 0,
+        closed: false };
+      sessionState.set(sid, st);
+    }
+    return st;
+  };
+  const touch = (sid, patch = {}) => {
+    const st = stateFor(sid);
+    st.seen = Date.now();
+    Object.assign(st, patch);
+    return st;
+  };
+  const revoke = (sid, inactivityMs) => touch(sid, {
+    closed: true, revokedUntil: Date.now() + Math.max(inactivityMs, 60_000) });
+  async function ownerHash(env, ownerId) {
+    if (typeof ownerId !== "string" || !ownerId || ownerId.length > 200)
+      return null;
+    return b64url(await hmac(env.BROWSER_RUNTIME_TOKEN,
+      `fateen-browser-owner:${ownerId}`)).slice(0, 32);
+  }
+  const lifecycle = (payload, lim, state = "active") => ({
+    state, actions: payload.actions, maxActions: lim.maxActions,
+    expiresAt: new Date(payload.exp).toISOString(),
+    inactivityMs: lim.inactivityMs, isolated: true,
+    ownerBound: Boolean(payload.own),
+  });
   const openingUrls = new Set(); // URLs with an acquire in flight
   const activeSids = new Set(); // sids with an action in flight
 
@@ -218,20 +329,31 @@ export function createHandler(deps) {
   });
 
   function pruneLastSeen(now, inactivityMs) {
-    for (const [sid, seen] of lastSeen)
-      if (now - seen > inactivityMs) lastSeen.delete(sid);
+    for (const [sid, st] of sessionState) {
+      const keepUntil = Math.max(st.seen + inactivityMs, st.revokedUntil);
+      if (now > keepUntil) sessionState.delete(sid);
+    }
     // Hard cap so the map cannot grow without bound in a long-lived isolate.
-    while (lastSeen.size > 100) lastSeen.delete(lastSeen.keys().next().value);
+    while (sessionState.size > 200)
+      sessionState.delete(sessionState.keys().next().value);
   }
   function knownActiveCount(now, inactivityMs) {
     pruneLastSeen(now, inactivityMs);
-    return lastSeen.size;
+    return [...sessionState.values()].filter((st) => !st.closed).length;
   }
 
   async function withPage(env, sid, fn) {
     let browser;
     try { browser = await deps.connect(env.BROWSER, sid); }
-    catch { throw err(400, "invalid_session_id", "Invalid browser session ID. Use the exact sessionId returned by browser_open."); }
+    catch {
+      // Token was authentic (verified by caller / just acquired) but
+      // the Browser Run session is gone: structured reopen recovery,
+      // not a validation error.
+      throw err(404, "session_not_found",
+        "Browser session no longer exists. Open a new session with browser_open.",
+        { recovery: { action: "reopen", sessionState: "gone",
+          retryable: false } });
+    }
     try {
       const context = browser.contexts()[0] || await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await guardRequests(context);
@@ -275,8 +397,10 @@ export function createHandler(deps) {
     const lastActivity = firstTimestamp(entry,
       ["lastActivityAt", "lastActivity", "lastUsedAt", "lastSeenAt", "last_activity_at"]);
     if (lastActivity !== null) return now - lastActivity >= inactivityMs;
-    const seen = lastSeen.get(sid);
-    if (seen !== undefined) return now - seen >= inactivityMs;
+    const known = sessionState.get(sid);
+    // A closed session was already terminated when it closed; only
+    // re-terminate via cleanup once it is also idle-expired.
+    if (known) return now - known.seen >= inactivityMs;
     const start = firstTimestamp(entry,
       ["startTime", "startedAt", "createdAt", "start_time", "created_at"]);
     if (start === null || start > now) return false;
@@ -298,7 +422,9 @@ export function createHandler(deps) {
     const terminated = new Set();
     await Promise.allSettled(expired.map(async (entry) => {
       const sid = entry.sessionId || entry.id;
-      if (await terminate(env, sid)) { terminated.add(sid); lastSeen.delete(sid); }
+      if (await terminate(env, sid)) {
+        terminated.add(sid); revoke(sid, lim.inactivityMs);
+      }
     }));
     pruneLastSeen(now, lim.inactivityMs);
     return { remaining: list.filter((entry) => !terminated.has(entry?.sessionId || entry?.id)) };
@@ -329,7 +455,10 @@ export function createHandler(deps) {
     inspect: (page) => inspect(page),
     click: async (page, body) => {
       const info = await elementInfo(page, body.selector);
-      if (!info) throw err(404, "element_not_found", "Element not found.");
+      if (!info) throw err(404, "element_not_found",
+        "Element not found; the page may have changed. Re-inspect before acting.",
+        { recovery: { action: "reinspect", sessionState: "active",
+          retryable: false } });
       if (isConsequential(info))
         throw err(403, "approval_required", "Consequential action blocked: needs explicit user approval (not available yet). Do not claim it was done.");
       await page.click(body.selector, { timeout: NAV_TIMEOUT_MS });
@@ -339,7 +468,10 @@ export function createHandler(deps) {
     },
     type: async (page, body) => {
       const info = await elementInfo(page, body.selector);
-      if (!info) throw err(404, "element_not_found", "Element not found.");
+      if (!info) throw err(404, "element_not_found",
+        "Element not found; the page may have changed. Re-inspect before acting.",
+        { recovery: { action: "reinspect", sessionState: "active",
+          retryable: false } });
       if (isConsequential(info) || /password|card|cvv|otp/i.test(`${info.name} ${info.id}`))
         throw err(403, "approval_required", "Credential/payment fields are blocked. Never enter credentials.");
       await page.fill(body.selector, String(body.text || ""));
@@ -352,7 +484,12 @@ export function createHandler(deps) {
     },
     screenshot: async (page) => {
       const buf = new Uint8Array(await page.screenshot({ type: "png" }));
-      return { url: page.url(), mimeType: "image/png", sizeBytes: buf.length, base64: toBase64(buf) };
+      let viewport = null;
+      try { viewport = page.viewportSize?.() || null; } catch { /* optional */ }
+      return { url: page.url(), mimeType: "image/png", sizeBytes: buf.length,
+        base64: toBase64(buf),
+        visual: { kind: "screenshot", mimeType: "image/png",
+          sizeBytes: buf.length, viewport, untrusted: true } };
     },
   };
 
@@ -379,6 +516,9 @@ export function createHandler(deps) {
           failedOps: usage.failedOps,
           rateLimitEvents: usage.rateLimitEvents,
           startedAt: usage.startedAt,
+          trackedSessions: sessionState.size,
+          revokedSessions: [...sessionState.values()]
+            .filter((st) => st.closed).length,
           note: "isolate-scoped: counters live in this Worker isolate's memory, reset when it restarts, and do not aggregate across isolates",
         });
       }
@@ -408,7 +548,8 @@ export function createHandler(deps) {
           if (openingUrls.has(target))
             throw err(409, "duplicate_open",
               "A browser session for this URL is already opening; wait for that sessionId instead of launching another browser.",
-              { retryable: false });
+              { retryable: false, recovery: { action: "wait",
+                sessionState: "opening", retryable: false } });
           openingUrls.add(target);
           try {
             const { remaining } = await cleanupExpired(env, lim);
@@ -417,7 +558,8 @@ export function createHandler(deps) {
             if (active >= lim.maxSessions)
               throw err(429, "too_many_sessions",
                 `Browser session limit reached (${lim.maxSessions} concurrent). Close a session or wait for one to idle out.`,
-                { retryable: false });
+                { retryable: false, recovery: { action: "close_or_wait",
+                  sessionState: "limit", retryable: false } });
             // Exactly one acquire attempt — quota/rate errors surface
             // immediately, with no retry or backoff in the Worker.
             let sid;
@@ -428,8 +570,11 @@ export function createHandler(deps) {
               if (sid) await terminate(env, sid);
               throw err(502, "browser_acquire_failed", "Could not acquire a browser session.", { retryable: false });
             }
-            lastSeen.set(sid, Date.now());
-            const payload = { sid, exp: Date.now() + lim.inactivityMs, actions: 0 };
+            const own = await ownerHash(env, body.ownerId);
+            touch(sid, { actions: 0, ownerHash: own, closed: false,
+              revokedUntil: 0 });
+            const payload = { sid, exp: Date.now() + lim.inactivityMs,
+              actions: 0, ...(own ? { own } : {}) };
             try {
               const result = await withPage(env, sid, async (page) => {
                 await page.goto(target, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
@@ -437,11 +582,13 @@ export function createHandler(deps) {
               });
               // Inactivity window starts when the caller can act.
               payload.exp = Date.now() + lim.inactivityMs;
-              lastSeen.set(sid, Date.now());
-              return json(200, { sessionId: await signSession(env.BROWSER_RUNTIME_TOKEN, payload), ...result });
+              touch(sid, { expiresAt: payload.exp });
+              return json(200, {
+                sessionId: await signSession(env.BROWSER_RUNTIME_TOKEN, payload),
+                session: lifecycle(payload, lim), ...result });
             } catch (e) {
               await terminate(env, sid);
-              lastSeen.delete(sid);
+              revoke(sid, lim.inactivityMs);
               if (e.code) throw e;
               throw err(502, "navigation_failed", `Navigation failed: ${String(e.message || e).slice(0, 300)}`);
             }
@@ -457,10 +604,16 @@ export function createHandler(deps) {
         } catch (e) {
           if (e.code === "session_expired" && e.payload?.sid) {
             // Token is authentic but idle-expired: free the browser
-            // session now instead of leaving it to burn quota.
-            await cleanupExpired(env, lim);
-            await terminate(env, e.payload.sid);
-            lastSeen.delete(e.payload.sid);
+            // session now instead of leaving it to burn quota —
+            // unless a newer token slid this session past this
+            // token's expiry, in which case only this stale token
+            // is dead and the live session must not be killed.
+            const known = sessionState.get(e.payload.sid);
+            if (!known?.expiresAt || known.expiresAt <= e.payload.exp) {
+              await cleanupExpired(env, lim);
+              await terminate(env, e.payload.sid);
+              sessionState.delete(e.payload.sid);
+            }
           }
           throw e;
         }
@@ -468,48 +621,84 @@ export function createHandler(deps) {
         if (activeSids.has(payload.sid))
           throw err(409, "session_busy",
             "Another action is already running on this browser session; wait for it to finish.",
-            { retryable: false });
+            { retryable: false, recovery: { action: "wait",
+              sessionState: "busy", retryable: false } });
         activeSids.add(payload.sid);
         try {
+          const known = sessionState.get(payload.sid);
+          if (known?.closed && known.revokedUntil > Date.now()) {
+            throw err(410, "session_closed",
+              "Browser session is closed. Open a new session with browser_open.",
+              { recovery: { action: "reopen", sessionState: "closed",
+                retryable: false } });
+          }
+          // Owner isolation: a bound session only answers its owner.
+          // Mismatch never terminates the session.
+          const presentedOwn = await ownerHash(env, body.ownerId);
+          const boundOwn = payload.own || known?.ownerHash || null;
+          if (boundOwn && presentedOwn !== boundOwn) {
+            throw err(403, "session_owner_mismatch",
+              "Browser session belongs to a different owner context.",
+              { recovery: { action: "none", sessionState: "isolated",
+                retryable: false } });
+          }
           await cleanupExpired(env, lim, payload.sid);
           if (action === "close") {
             const closed = await terminate(env, payload.sid);
-            lastSeen.delete(payload.sid);
+            revoke(payload.sid, lim.inactivityMs);
             let remaining = null;
             if (deps.sessions)
               remaining = await deps.sessions(env.BROWSER)
                 .then((list) => Array.isArray(list) &&
                   list.some((x) => (x.sessionId || x.id) === payload.sid)).catch(() => null);
-            return json(200, { closed, terminated: closed && remaining !== true, sessionStillListed: remaining });
+            return json(200, { closed,
+              terminated: closed && remaining !== true,
+              sessionStillListed: remaining,
+              session: lifecycle(payload, lim, "closed") });
           }
           if (!actions[action]) return json(404, { code: "not_found", error: "Not found." });
+          // Monotonic count: replaying an older token cannot reset
+          // the limit within this isolate.
+          payload.actions = Math.max(payload.actions,
+            sessionState.get(payload.sid)?.actions || 0);
           if (++payload.actions > lim.maxActions) {
             await terminate(env, payload.sid);
-            lastSeen.delete(payload.sid);
-            throw err(429, "action_limit", "Browser action limit reached; close and reopen.", { retryable: false });
+            revoke(payload.sid, lim.inactivityMs);
+            throw err(429, "action_limit",
+              "Browser action limit reached; close and reopen.",
+              { retryable: false, recovery: {
+                action: "close_and_reopen", sessionState: "limit",
+                retryable: false } });
           }
-          lastSeen.set(payload.sid, Date.now());
+          touch(payload.sid, { actions: payload.actions,
+            ownerHash: payload.own || null });
           let result;
           try {
             result = await withPage(env, payload.sid, (page) => actions[action](page, body));
           } catch (e) {
-            if (e.code === "invalid_session_id") {
-              lastSeen.delete(payload.sid);
+            if (e.code === "session_not_found" ||
+                e.code === "invalid_session_id") {
+              revoke(payload.sid, lim.inactivityMs);
             } else if (e.code) {
               // The session is still alive and this attempt is
               // activity: slide the expiry and hand back a refreshed
               // token (with the incremented action count) so a failed
               // action cannot strand the caller with a dying token.
               payload.exp = Date.now() + lim.inactivityMs;
-              lastSeen.set(payload.sid, Date.now());
+              touch(payload.sid, { actions: payload.actions,
+                expiresAt: payload.exp });
               e.sessionId = await signSession(env.BROWSER_RUNTIME_TOKEN, payload);
+              e.session = lifecycle(payload, lim);
             }
             throw e;
           }
           // Slide the inactivity expiry on activity.
           payload.exp = Date.now() + lim.inactivityMs;
-          lastSeen.set(payload.sid, Date.now());
-          return json(200, { sessionId: await signSession(env.BROWSER_RUNTIME_TOKEN, payload), ...result });
+          touch(payload.sid, { actions: payload.actions,
+                expiresAt: payload.exp });
+          return json(200, {
+            sessionId: await signSession(env.BROWSER_RUNTIME_TOKEN, payload),
+            session: lifecycle(payload, lim), ...result });
         } finally {
           activeSids.delete(payload.sid);
         }
@@ -517,6 +706,8 @@ export function createHandler(deps) {
     } catch (e) {
       const body = { code: e.code || "browser_error", error: e.message };
       if (e.sessionId) body.sessionId = e.sessionId;
+      if (e.session) body.session = e.session;
+      if (e.recovery) body.recovery = e.recovery;
       if (e.retryable !== undefined) body.retryable = e.retryable;
       return json(e.status || 500, body);
     }

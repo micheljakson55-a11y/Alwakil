@@ -12,6 +12,12 @@
 // another background task.
 
 import { detectSpecialist, normalizeSpecialist } from "./specialists.js";
+import {
+  DEFAULT_PLAN_LIMITS,
+  estimatePlanBudget,
+  normalizeObjective,
+  validatePlanDag,
+} from "./plan.js";
 import { approvedScheduleActions } from "../_schedules.js";
 
 export function detectLanguage(text) {
@@ -183,18 +189,36 @@ const PREPARE_STEP = {
   ar: "تجهيز كل شيء للموافقة",
 };
 
+// V6 DAG shape: same labels/order/count as V5 (one chat, stored
+// plans, and the one-step-per-tick worker are unchanged), plus
+// explicit id/dependsOn/kind/specialist so plan.js can validate,
+// schedule, checkpoint, and recover the plan as a DAG. The phases
+// are inherently sequential (scope -> work -> verify), so
+// parallelSafe stays false here; parallelism lives in independent
+// tool calls inside a step (orchestrator batches), not in faking
+// independent plan phases.
+const PLAN_KINDS = ["scope", "work", "synthesize", "verify"];
+const APPROVAL_KINDS = ["scope", "work", "prepare", "execute", "verify"];
+
 export function planSteps(specialist, language, { requiresApproval = false } = {}) {
   const lang = language === "ar" ? "ar" : "en";
-  let labels = [...(PLANS[normalizeSpecialist(specialist)]?.[lang] || PLANS.general[lang])];
+  const owner = normalizeSpecialist(specialist);
+  let labels = [...(PLANS[owner]?.[lang] || PLANS.general[lang])];
   if (requiresApproval) {
     // Prepare -> (approval gate) -> execute -> verify. The gated step
     // carries requiresApproval so the worker holds it until the user
     // approves the task; nothing consequential runs before that.
     labels = [labels[0], labels[1], PREPARE_STEP[lang], APPROVAL_STEP[lang], labels[3]];
   }
-  return labels.map((label) => ({
+  const kinds = requiresApproval ? APPROVAL_KINDS : PLAN_KINDS;
+  return labels.map((label, i) => ({
+    id: `step-${i + 1}`,
     label,
     status: "pending",
+    dependsOn: i === 0 ? [] : [`step-${i}`],
+    kind: kinds[i] || "work",
+    specialist: owner,
+    parallelSafe: false,
     ...(requiresApproval && label === APPROVAL_STEP[lang]
       ? { requiresApproval: true }
       : {}),
@@ -250,6 +274,9 @@ export function classifyRequest(input = {}) {
   // attachments live only here, and a background step must not spawn
   // another background task.
   const background = complex && !hasAttachments && opts.background !== true;
+  const plan = planSteps(specialist, language, { requiresApproval });
+  const dag = validatePlanDag(plan);
+  const objective = normalizeObjective(text);
 
   return {
     complexity: complex ? "complex" : "simple",
@@ -262,7 +289,27 @@ export function classifyRequest(input = {}) {
     consequentialActions,
     score,
     reasons: scheduleActions.length ? [...reasons, "schedule_request"] : requiresApproval ? [...reasons, "consequential_action"] : reasons,
-    plan: planSteps(specialist, language, { requiresApproval }),
+    plan,
+    // V6 core metadata (additive; chat/worker may persist it when
+    // their slices adopt it — nothing here changes routing).
+    // Objective text itself is not duplicated into classification:
+    // fingerprint + size bind checkpoints without bloating logs.
+    objective: {
+      fingerprint: objective.fingerprint,
+      chars: objective.chars,
+      truncated: objective.truncated,
+      language,
+      specialist,
+    },
+    planDag: {
+      valid: dag.ok,
+      errors: dag.errors,
+      layers: dag.layers,
+      criticalPath: dag.criticalPath,
+      parallelWidth: dag.parallelWidth,
+    },
+    budget: estimatePlanBudget(plan),
+    limits: { ...DEFAULT_PLAN_LIMITS },
     ackText: acknowledgement(language, { requiresApproval }),
   };
 }

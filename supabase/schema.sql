@@ -15,12 +15,15 @@ create policy fateen_sync_own on public.fateen_sync
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
 
--- Google connectors: one read-only grant per service. Refresh tokens
+-- Google connectors: one grant per service (Gmail/Calendar/Drive +
+-- Workspace Docs/Sheets/Slides, dormant until the owner flag +
+-- Google Cloud scopes/APIs are enabled). Refresh tokens
 -- are AES-256-GCM ciphertext (server key); RLS on with NO policies
 -- for anon/authenticated, so only service_role (server) can touch it.
 create table if not exists public.fateen_google_connections (
   user_id uuid not null references auth.users(id) on delete cascade,
-  service text not null check (service in ('gmail','calendar','drive')),
+  service text not null check (service in
+    ('gmail','calendar','drive','docs','sheets','slides')),
   google_sub text not null,
   google_email text not null default '',
   scopes text[] not null default '{}',
@@ -30,6 +33,15 @@ create table if not exists public.fateen_google_connections (
   last_error text,
   primary key (user_id, service)
 );
+-- Existing installs: widen the service check idempotently (the
+-- create-table above is a no-op there). Constraint name is the
+-- Postgres default for the inline check; drop/re-add is safe to
+-- re-run and never touches stored grants.
+alter table public.fateen_google_connections
+  drop constraint if exists fateen_google_connections_service_check;
+alter table public.fateen_google_connections
+  add constraint fateen_google_connections_service_check
+  check (service in ('gmail','calendar','drive','docs','sheets','slides'));
 alter table public.fateen_google_connections enable row level security;
 revoke all on public.fateen_google_connections from anon, authenticated;
 

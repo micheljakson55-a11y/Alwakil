@@ -10,7 +10,8 @@
 // - Tokens never reach the frontend, logs, model args, or tool output.
 // - Dormant until Supabase accounts + Google client + encryption key
 //   + KV (state store) are all configured; UI must say so honestly.
-import { envString } from "../_security/flags.js";
+import { envString, flagOn } from "../_security/flags.js";
+import { defineIntegration } from "./framework.js";
 import { supabaseConfig, supabaseRest } from "../_security/supabase.js";
 
 // Least-privilege manage scopes (2026-12-24 owner decision: Fteen is
@@ -45,13 +46,101 @@ export const GOOGLE_SERVICES = Object.freeze({
   }),
 });
 export const GOOGLE_SERVICE_IDS = Object.freeze(Object.keys(GOOGLE_SERVICES));
+
+// Workspace editors (Docs/Sheets/Slides): REAL OAuth scopes and API
+// surfaces, but DORMANT until the owner (a) runs the updated
+// supabase/schema.sql (service check now includes docs/sheets/
+// slides, idempotent for existing installs), (b) enables the
+// Docs/Sheets/Slides APIs + scopes in Google Cloud, and (c) sets
+// GOOGLE_WORKSPACE_CONNECTORS_ENABLED=1. Until then
+// beginGoogleConnect refuses before any consent screen, the tools
+// are not declared to the model, and status lists them as dormant —
+// never as connected or connectable. Each is still its own grant.
+export const GOOGLE_WORKSPACE_SERVICES = Object.freeze({
+  docs: Object.freeze({
+    scope: "https://www.googleapis.com/auth/documents",
+    readScope: "https://www.googleapis.com/auth/documents.readonly",
+    label: "Google Docs",
+    mimeType: "application/vnd.google-apps.document",
+  }),
+  sheets: Object.freeze({
+    scope: "https://www.googleapis.com/auth/spreadsheets",
+    readScope: "https://www.googleapis.com/auth/spreadsheets.readonly",
+    label: "Google Sheets",
+    mimeType: "application/vnd.google-apps.spreadsheet",
+  }),
+  slides: Object.freeze({
+    scope: "https://www.googleapis.com/auth/presentations",
+    readScope: "https://www.googleapis.com/auth/presentations.readonly",
+    label: "Google Slides",
+    mimeType: "application/vnd.google-apps.presentation",
+  }),
+});
+export const GOOGLE_WORKSPACE_SERVICE_IDS =
+  Object.freeze(Object.keys(GOOGLE_WORKSPACE_SERVICES));
+export const GOOGLE_ALL_SERVICES = Object.freeze({
+  ...GOOGLE_SERVICES, ...GOOGLE_WORKSPACE_SERVICES,
+});
+export const GOOGLE_ALL_SERVICE_IDS =
+  Object.freeze(Object.keys(GOOGLE_ALL_SERVICES));
+export const isWorkspaceService = (value) =>
+  GOOGLE_WORKSPACE_SERVICE_IDS.includes(value);
+export function workspaceConnectorsEnabled(env) {
+  return flagOn(env, "GOOGLE_WORKSPACE_CONNECTORS_ENABLED");
+}
+
+// Google Maps Platform has NO user OAuth scope: Places/Geocoding/
+// Routes are server API-key + billing products. Modelled as such —
+// dormant until the owner sets GOOGLE_MAPS_API_KEY (Secret) on a
+// billing-enabled project; the key never reaches the frontend/model.
+export function googleMapsConfig(env) {
+  const apiKey = envString(env, "GOOGLE_MAPS_API_KEY");
+  return { configured: Boolean(apiKey), apiKey,
+    missing: apiKey ? [] : ["GOOGLE_MAPS_API_KEY"], auth: "api_key" };
+}
+
+export const GOOGLE_INTEGRATIONS = Object.freeze([
+  ...GOOGLE_ALL_SERVICE_IDS.map((service) => defineIntegration({
+    id: `google-${service}`,
+    label: GOOGLE_ALL_SERVICES[service].label,
+    kind: "google",
+    auth: { type: "oauth2", scopes: [GOOGLE_ALL_SERVICES[service].scope] },
+    capabilities: [
+      { name: `${service}_read`, risk: "connector_read", readOnly: true },
+      { name: `${service}_manage`, risk: "connector_sensitive",
+        readOnly: false, requiresApproval: true },
+    ],
+    status: (env) => {
+      const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+      if (isWorkspaceService(service) && !workspaceConnectorsEnabled(env)) {
+        return { enabled: false, reason: "workspace_connectors_disabled",
+          missing: ["google_workspace_connectors_enabled"] };
+      }
+      return { enabled: cfg.configured, missing: cfg.missing };
+    },
+  })),
+  defineIntegration({
+    id: "google-maps", label: "Google Maps", kind: "google",
+    auth: { type: "api_key", envRefs: ["GOOGLE_MAPS_API_KEY"] },
+    capabilities: [
+      { name: "maps_search_places", risk: "read", readOnly: true },
+      { name: "maps_geocode", risk: "read", readOnly: true },
+      { name: "maps_directions", risk: "read", readOnly: true },
+    ],
+    status: (env) => {
+      const cfg = googleMapsConfig(env);
+      return { enabled: cfg.configured,
+        missing: cfg.missing.map((m) => m.toLowerCase()) };
+    },
+  }),
+]);
 const IDENTITY_SCOPES = ["openid", "email"];
 const STATE_TTL_SECONDS = 600;
 const TABLE = "fateen_google_connections";
 
 export function isGoogleService(value) {
   return typeof value === "string" &&
-    Object.prototype.hasOwnProperty.call(GOOGLE_SERVICES, value);
+    Object.prototype.hasOwnProperty.call(GOOGLE_ALL_SERVICES, value);
 }
 
 function decodeKey(raw) {
@@ -102,10 +191,20 @@ export function googleConfig(env, requestUrl = "") {
 
 export function publicGoogleConfig(env) {
   const cfg = googleConfig(env, "https://alwakil.pages.dev/");
-  return cfg.configured
-    ? { enabled: true, services: [...GOOGLE_SERVICE_IDS], readOnly: false, manages: true }
-    : { enabled: false, services: [...GOOGLE_SERVICE_IDS], readOnly: false, manages: true,
-        accountsConfigured: cfg.accountsConfigured };
+  const workspaceEnabled = workspaceConnectorsEnabled(env);
+  return {
+    enabled: cfg.configured,
+    services: [...GOOGLE_SERVICE_IDS], readOnly: false, manages: true,
+    ...(cfg.configured ? {} : { accountsConfigured: cfg.accountsConfigured }),
+    // Dormant-honest: listed, never implied connectable, until the
+    // owner flag + schema/scopes prerequisites are done.
+    workspace: { enabled: cfg.configured && workspaceEnabled,
+      dormant: !workspaceEnabled,
+      services: [...GOOGLE_WORKSPACE_SERVICE_IDS],
+      ...(workspaceEnabled ? {}
+        : { reason: "workspace_connectors_disabled" }) },
+    maps: { enabled: googleMapsConfig(env).configured, auth: "api_key" },
+  };
 }
 
 // ------------------------------------------------------------ crypto
@@ -160,6 +259,11 @@ export async function beginGoogleConnect(env, { userId, service, requestUrl }) {
     new Error("connectors_not_configured"), { code: "connectors_not_configured" });
   if (!isGoogleService(service) || !userId) throw Object.assign(
     new Error("invalid_service"), { code: "invalid_service" });
+  if (isWorkspaceService(service) && !workspaceConnectorsEnabled(env)) {
+    throw Object.assign(new Error("service_dormant"),
+      { code: "service_dormant", service,
+        reason: "workspace_connectors_disabled" });
+  }
   const state = randomToken(32);
   const verifier = randomToken(48);
   const challenge = b64url(new Uint8Array(
@@ -178,7 +282,7 @@ export async function beginGoogleConnect(env, { userId, service, requestUrl }) {
   url.searchParams.set("redirect_uri", cfg.redirectUri);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope",
-    [...IDENTITY_SCOPES, GOOGLE_SERVICES[service].scope].join(" "));
+    [...IDENTITY_SCOPES, GOOGLE_ALL_SERVICES[service].scope].join(" "));
   url.searchParams.set("access_type", "offline");
   url.searchParams.set("prompt", "consent");
   url.searchParams.set("include_granted_scopes", "false");
@@ -248,11 +352,16 @@ export async function completeGoogleConnect(env, { code, state, requestUrl },
   const pending = await consumeState(env, cfg, state);
   if (!pending || !code) throw Object.assign(
     new Error("invalid_oauth_state"), { code: "invalid_oauth_state" });
+  if (isWorkspaceService(pending.service) &&
+      !workspaceConnectorsEnabled(env)) {
+    throw Object.assign(new Error("service_dormant"),
+      { code: "service_dormant", service: pending.service });
+  }
   const tokens = await exchangeCode(cfg,
     { code, verifier: pending.verifier }, fetchImpl);
   const granted = new Set(String(tokens.scope || "").split(/\s+/).filter(Boolean));
   if (!tokens.access_token || !tokens.refresh_token ||
-      !granted.has(GOOGLE_SERVICES[pending.service].scope)) {
+      !granted.has(GOOGLE_ALL_SERVICES[pending.service].scope)) {
     // Partial consent / no offline grant: store nothing.
     if (tokens.refresh_token || tokens.access_token) {
       await revokeGoogleToken(tokens.refresh_token || tokens.access_token,
@@ -301,22 +410,31 @@ async function readRows(env, userId, fetchImpl, service = "") {
 
 export async function googleConnectionStatus(env, userId, fetchImpl = fetch) {
   const cfg = googleConfig(env, "https://alwakil.pages.dev/");
+  const workspaceEnabled = workspaceConnectorsEnabled(env);
+  const dormantServices = workspaceEnabled ? []
+    : GOOGLE_WORKSPACE_SERVICE_IDS.map((service) =>
+        ({ service, enabled: false, dormant: true,
+          reason: "workspace_connectors_disabled" }));
   if (!cfg.configured) {
     return { enabled: false, accountsConfigured: cfg.accountsConfigured,
       connections: GOOGLE_SERVICE_IDS.map((service) =>
-        ({ service, connected: false })) };
+        ({ service, connected: false })), dormantServices,
+      maps: { enabled: googleMapsConfig(env).configured, auth: "api_key" } };
   }
   const rows = await readRows(env, userId, fetchImpl);
   const byService = new Map(rows.map((r) => [r.service, r]));
+  const visibleIds = workspaceEnabled
+    ? GOOGLE_ALL_SERVICE_IDS : GOOGLE_SERVICE_IDS;
   return {
-    enabled: true, readOnly: false, manages: true,
-    connections: GOOGLE_SERVICE_IDS.map((service) => {
+    enabled: true, readOnly: false, manages: true, dormantServices,
+    maps: { enabled: googleMapsConfig(env).configured, auth: "api_key" },
+    connections: visibleIds.map((service) => {
       const row = byService.get(service);
       if (!row) return { service, connected: false };
       const scopes = row.scopes || [];
-      const canManage = scopes.includes(GOOGLE_SERVICES[service].scope);
+      const canManage = scopes.includes(GOOGLE_ALL_SERVICES[service].scope);
       const canRead = canManage ||
-        scopes.includes(GOOGLE_SERVICES[service].readScope);
+        scopes.includes(GOOGLE_ALL_SERVICES[service].readScope);
       // A pre-upgrade read-only grant is connected but must reconnect
       // to grant manage scopes; never silently pretend writes work.
       const upgradeNeeded = !canManage;
@@ -391,13 +509,17 @@ export async function googleAccessToken(env, { userId, service, signal, mode = "
   const cfg = googleConfig(env, "https://alwakil.pages.dev/");
   if (!cfg.configured) throw Object.assign(
     new Error("connectors_not_configured"), { code: "connectors_not_configured" });
+  if (isWorkspaceService(service) && !workspaceConnectorsEnabled(env)) {
+    throw Object.assign(new Error("service_dormant"),
+      { code: "service_dormant", service });
+  }
   const [row] = await readRows(env, userId, fetchImpl, service);
   if (!row) throw Object.assign(new Error("not_connected"),
     { code: "not_connected", service });
   const grantedScopes = row.scopes || [];
-  const canManage = grantedScopes.includes(GOOGLE_SERVICES[service].scope);
+  const canManage = grantedScopes.includes(GOOGLE_ALL_SERVICES[service].scope);
   const canRead = canManage ||
-    grantedScopes.includes(GOOGLE_SERVICES[service].readScope);
+    grantedScopes.includes(GOOGLE_ALL_SERVICES[service].readScope);
   if (mode === "read" ? !canRead : !canManage) {
     throw Object.assign(new Error("scope_not_granted"),
       { code: "scope_not_granted", service, upgradeNeeded: canRead && !canManage });
@@ -458,6 +580,12 @@ const SERVICE_SIGNALS = {
   gmail: /\b(gmail|my\s+(?:inbox|e-?mail))\b|جيميل|بريدي|رسائلي\s*(?:في\s*)?(?:البريد|الجيميل)/i,
   calendar: /\b(google\s+calendar|my\s+calendar)\b|تقويم\s*(?:جوجل|قوقل|Google)|تقويمي/i,
   drive: /\b(google\s+drive|drive)\b|درايف/i,
+  // Workspace editors: explicit product naming only — generic
+  // "document/spreadsheet/presentation" is ordinary chat, not a
+  // request to touch a connected account.
+  docs: /\bgoogle\s+docs?\b|(?:مستندات|دوكس)\s*(?:جوجل|قوقل)|جوجل\s*دوكس/i,
+  sheets: /\bgoogle\s+sheets?\b|(?:جداول|شيتس)\s*(?:جوجل|قوقل)|جوجل\s*شيتس/i,
+  slides: /\bgoogle\s+slides?\b|(?:عروض|سلايدز)\s*(?:جوجل|قوقل)|جوجل\s*سلايدز/i,
 };
 // "my files/documents" alone is ambiguous (could mean Fteen files);
 // it approves Drive only with an explicit Drive/manage cue below.
@@ -474,12 +602,15 @@ const WRITE_SIGNALS = {
   gmail: /\b(?:send|draft|create|delete|trash|remove|clean\s*up|organize|organise|label|archive|star|mark|reply|forward)\b[^.\n]{0,60}\b(?:e-?mail|mail|gmail|inbox|drafts?|messages?)\b|\b(?:e-?mail|gmail)\b[^.\n]{0,40}\b(?:send|delete|trash|label|archive)\b|(?:أرسل|ارسل|ابعث|احذف|امسح|نظّف|نظف|صنّف|صنف|أرشف|ارشيف|أنشئ|انشئ|جهّز|جهز)[^.\n]{0,50}(?:إيميل|ايميل|بريد|جيميل|مسودات|مسودة|رسائل)/i,
   calendar: /\b(?:create|add|schedule|book|update|edit|change|move|reschedule|delete|remove|cancel)\b[^.\n]{0,60}\b(?:google\s+calendar|my\s+calendar|calendar)\b|(?:أنشئ|انشئ|أضف|اضف|احجز|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|ألغِ|الغِ|الغي)[^.\n]{0,50}(?:تقويمي|تقويم)/i,
   drive: /\b(?:create|upload|update|edit|rename|move|trash|delete|remove|organize|organise)\b[^.\n]{0,60}\b(?:google\s+)?drive\b|(?:أنشئ|انشئ|ارفع|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|نظّم|نظم)[^.\n]{0,50}(?:درايف|Drive)/i,
+  docs: /\b(?:create|write|edit|update|append|add)\b[^.\n]{0,60}\bgoogle\s+docs?\b|(?:أنشئ|انشئ|اكتب|عدّل|عدل|أضف|اضف)[^.\n]{0,50}(?:مستندات\s*(?:جوجل|قوقل)|جوجل\s*دوكس)/i,
+  sheets: /\b(?:create|edit|update|append|add|fill)\b[^.\n]{0,60}\bgoogle\s+sheets?\b|(?:أنشئ|انشئ|عدّل|عدل|أضف|اضف)[^.\n]{0,50}(?:جداول\s*(?:جوجل|قوقل)|جوجل\s*شيتس)/i,
+  slides: /\b(?:create|edit|update|add)\b[^.\n]{0,60}\bgoogle\s+slides?\b|(?:أنشئ|انشئ|عدّل|عدل|أضف|اضف)[^.\n]{0,50}(?:عروض\s*(?:جوجل|قوقل)|جوجل\s*سلايدز)/i,
 };
 
 export function approvedGoogleServices(text) {
   const value = String(text || "").slice(0, 20_000);
   if (!value.trim() || READ_NEGATION.test(value)) return [];
-  return GOOGLE_SERVICE_IDS.filter((s) =>
+  return GOOGLE_ALL_SERVICE_IDS.filter((s) =>
     SERVICE_SIGNALS[s].test(value) ||
     (s === "drive" && DRIVE_OBJECT.test(value) &&
       /\b(?:drive|google)\b|درايف/i.test(value)));
@@ -491,7 +622,7 @@ export function approvedGoogleServices(text) {
 export function approvedGoogleWrites(text) {
   const value = String(text || "").slice(0, 20_000);
   if (!value.trim() || WRITE_NEGATION.test(value)) return [];
-  return GOOGLE_SERVICE_IDS.filter((s) => WRITE_SIGNALS[s].test(value));
+  return GOOGLE_ALL_SERVICE_IDS.filter((s) => WRITE_SIGNALS[s].test(value));
 }
 
 export function normalizeConnectorContext(value) {

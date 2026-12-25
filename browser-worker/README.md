@@ -39,10 +39,31 @@ npm run bundle   # wrangler deploy --dry-run, prints bundle size
 (`npm run dev` already passes it) and a logged-in account.
 
 ## API (Bearer auth)
-- `POST /sessions {url}` → `{sessionId,url,title,text,elements}`
+- `POST /sessions {url, ownerId?}` → `{sessionId, session, url,title,text,elements,dom,fallback}`
+- `ownerId` (server-side trusted owner only) binds the session: the
+  token carries only its HMAC, later actions must present the same
+  owner (`403 session_owner_mismatch` otherwise, session untouched)
 - `POST /sessions/:id/inspect|click|type|scroll|screenshot|close`
 - `GET /health`
-- `GET /usage` → isolate-scoped `{activeSessions,totalExecutionMs,successfulOps,failedOps,rateLimitEvents,startedAt}`
+- `GET /usage` → isolate-scoped `{activeSessions,trackedSessions,revokedSessions,totalExecutionMs,successfulOps,failedOps,rateLimitEvents,startedAt}`
+
+## Lifecycle / recovery (V6)
+Successes carry `session:{state,actions,maxActions,expiresAt,isolated,ownerBound}`.
+Session errors carry `recovery:{action,sessionState,retryable}` —
+`reopen` (expired/gone/closed), `reinspect` (element_not_found),
+`wait` (busy/duplicate open), `close_and_reopen` (action limit),
+`close_or_wait` (session limit), `none` (owner mismatch).
+Close/action-limit revoke the session in this isolate (reuse →
+`410 session_closed`); cross-isolate revocation still relies on
+termination + token expiry. Action counts are monotonic per isolate:
+replaying an older token cannot reset the limit, and a stale expired
+token never kills a session a newer token already slid forward.
+Inspect returns structured DOM (headings; element
+role/name/autocomplete/form/visibility/rect; truncation counts) and
+`fallback:{visualRecommended:true,nextTool:"browser_screenshot"}`
+when the DOM is empty (canvas/JS shell) instead of pretending the
+page was read. Screenshots carry `visual:{kind,mimeType,sizeBytes,viewport}`.
+Password field values are never returned.
 
 ## Safety
 Isolated contexts (never user logins), SSRF URL validation on open

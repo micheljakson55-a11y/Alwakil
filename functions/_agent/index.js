@@ -34,3 +34,37 @@ export {
   createTaskStore,
   detectStorageBindings,
 } from "./storage.js";
+export {
+  PlanError,
+  STEP_STATUSES,
+  DEFAULT_PLAN_LIMITS,
+  objectiveFingerprint,
+  normalizeObjective,
+  normalizePlanSteps,
+  validatePlanDag,
+  readySteps,
+  transitionStep,
+  recoverPlan,
+  checkpointFromPlan,
+  verifyPlan,
+  estimatePlanBudget,
+  parallelToolBatches,
+  createUsageLedger,
+} from "./plan.js";
+export {
+  SPECIALIST_IDS,
+  SPECIALISTS,
+  normalizeSpecialist,
+  getSpecialist,
+  specialistPrompt,
+  detectSpecialist,
+  structuredSpecialistResult,
+  SPECIALIST_RESULT_VERSION,
+} from "./specialists.js";
+export {
+  classifyRequest,
+  planSteps,
+  detectConsequentialActions,
+  detectLanguage,
+  acknowledgement,
+} from "./unified.js";

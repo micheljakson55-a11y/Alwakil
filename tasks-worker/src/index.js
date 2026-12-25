@@ -25,6 +25,16 @@
 // The idempotency key is the real guard against double execution effects;
 // the chat backend should dedupe on it for background calls.
 //
+// V6 DAG scheduling (mirrors functions/_agent/plan.js, duplicated
+// because the Worker is standalone): readySteps picks the first
+// pending step whose dependencies are terminal and whose approval
+// gate (if any) is satisfied; recoverPlan requeues stale running
+// steps and retryable failures before selection, preserving each
+// step's idempotency key so a recovered step reuses the exact key
+// the backend dedupes on; checkpoint() stamps version-2 DAG state
+// (counts/ready/blocked) alongside the legacy summary fields.
+// Per-task limits from metadata.limits may only narrow maxAttempts.
+//
 // Pure logic is exported (runTick, isClaimable, buildStepMessages, ...)
 // so tests/tasks-worker.test.mjs can drive it with mock KV + mock fetch.
 
@@ -128,27 +138,143 @@ export function normalizePlan(task) {
     : Array.isArray(task?.steps)
       ? task.steps
       : [];
-  const plan = raw.map((step, i) =>
-    typeof step === "string"
-      ? { id: `step-${i + 1}`, label: step, status: "pending" }
-      : {
-          id: step?.id || `step-${i + 1}`,
-          label:
-            step?.label || step?.title || step?.text || step?.description || `Step ${i + 1}`,
-          status: step?.status || "pending",
-          ...step,
-        }
-  );
+  const plan = raw.map((step, i) => {
+    const obj = step && typeof step === "object" ? step : {};
+    return {
+      id: obj.id || `step-${i + 1}`,
+      label:
+        obj.label || obj.title || obj.text || obj.description ||
+        (typeof step === "string" ? step : `Step ${i + 1}`),
+      status: String(obj.status || "pending").toLowerCase(),
+      ...obj,
+      // Explicit dependsOn (even []) is authoritative; absent means
+      // the legacy linear chain the V5 worker always executed.
+      dependsOn: Array.isArray(obj.dependsOn)
+        ? [...new Set(obj.dependsOn.filter((d) => typeof d === "string" && d))]
+        : i === 0 ? [] : [null], // placeholder, resolved below
+    };
+  });
+  plan.forEach((step, i) => {
+    if (step.dependsOn.includes(null)) {
+      step.dependsOn = i === 0 ? [] : [plan[i - 1].id];
+    }
+  });
   // No plan yet: the objective itself is the single step, so a task the
   // backend created without a plan still runs and completes honestly.
   if (plan.length === 0 && taskObjective(task)) {
-    plan.push({ id: "step-1", label: taskObjective(task), status: "pending" });
+    plan.push({ id: "step-1", label: taskObjective(task),
+      status: "pending", dependsOn: [] });
   }
   return plan;
 }
 export function nextStepIndex(plan) {
   const i = plan.findIndex((s) => !DONE_STEP.has(String(s.status || "").toLowerCase()));
   return i === -1 ? plan.length : i;
+}
+
+// DAG soundness for checkpointing: duplicate ids, unknown/self
+// dependencies, cycles. Errors are codes only.
+export function planDagErrors(plan) {
+  const errors = [];
+  const byId = new Map();
+  for (const step of plan) {
+    if (byId.has(step.id)) errors.push({ code: "duplicate_step_id", stepId: step.id });
+    else byId.set(step.id, step);
+  }
+  for (const step of plan) {
+    for (const dep of step.dependsOn || []) {
+      if (dep === step.id) errors.push({ code: "self_dependency", stepId: step.id });
+      else if (!byId.has(dep)) {
+        errors.push({ code: "unknown_dependency", stepId: step.id, dependency: dep });
+      }
+    }
+  }
+  const state = new Map();
+  const visit = (id) => {
+    if (state.get(id) === 2) return;
+    if (state.get(id) === 1) {
+      errors.push({ code: "dependency_cycle", stepId: id });
+      state.set(id, 2);
+      return;
+    }
+    state.set(id, 1);
+    for (const dep of byId.get(id)?.dependsOn || []) {
+      if (byId.has(dep) && dep !== id) visit(dep);
+    }
+    state.set(id, 2);
+  };
+  for (const step of plan) visit(step.id);
+  return errors;
+}
+
+// Which pending steps may start now, and why the rest may not
+// (mirrors plan.js readySteps). A gated step is ready only when
+// the caller verified the backend approval record for that exact
+// step (approvedStepId) — approval is never read from step data.
+// A failed dependency blocks; it never silently skips.
+export function readySteps(plan, { approvedStepId = null } = {}) {
+  const byId = new Map(plan.map((s) => [s.id, s]));
+  const ready = [];
+  const blocked = [];
+  for (const step of plan) {
+    if (String(step.status || "").toLowerCase() !== "pending") continue;
+    const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
+    const failedDeps = deps.filter(
+      (dep) => String(byId.get(dep)?.status || "").toLowerCase() === "failed");
+    const waitingOn = deps.filter(
+      (dep) => !DONE_STEP.has(String(byId.get(dep)?.status || "").toLowerCase()));
+    if (failedDeps.length) {
+      blocked.push({ id: step.id, reason: "dependency_failed", waitingOn: failedDeps });
+    } else if (waitingOn.length) {
+      blocked.push({ id: step.id, reason: "waiting_dependency", waitingOn });
+    } else if ((step.requiresApproval || step.approvalRequired) &&
+        approvedStepId !== step.id) {
+      blocked.push({ id: step.id, reason: "awaiting_approval", waitingOn: [] });
+    } else {
+      ready.push(step.id);
+    }
+  }
+  return { ready, blocked };
+}
+
+// Recovery before selection (mirrors plan.js recoverPlan): stale
+// running steps (lease expired/absent — claimability already
+// proved no live lease) go back to pending with their idempotency
+// key intact, failed steps with attempts left become retryable,
+// exhausted failures stay failed and keep blocking dependents.
+// Pure: returns a new plan, never mutates the stored one.
+export function recoverPlan(plan, { maxAttempts = DEFAULT_CONFIG.maxAttempts } = {}) {
+  const cap = Math.min(3, Math.max(1, Math.floor(Number(maxAttempts) || 3)));
+  const actions = [];
+  const steps = plan.map((step) => {
+    const status = String(step.status || "").toLowerCase();
+    if (status === "running") {
+      actions.push({ id: step.id, action: "requeued", reason: "was_running" });
+      return { ...step, status: "pending" };
+    }
+    if (status === "failed" && (Number(step.attempts) || 0) < cap) {
+      actions.push({ id: step.id, action: "retry_pending", reason: "attempts_remaining" });
+      const { lastError, ...rest } = step;
+      return { ...rest, status: "pending" };
+    }
+    if (status === "failed") {
+      actions.push({ id: step.id, action: "left_failed", reason: "attempts_exhausted" });
+    }
+    return { ...step };
+  });
+  const { ready, blocked } = readySteps(steps);
+  return { plan: steps, actions, ready, blocked };
+}
+
+// Effective per-task config: metadata.limits may only narrow.
+export function taskConfig(task, config = DEFAULT_CONFIG) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  const limit = Number(task?.metadata?.limits?.maxAttemptsPerStep);
+  if (Number.isFinite(limit) && limit > 0) {
+    cfg.maxAttempts = Math.min(cfg.maxAttempts, Math.floor(limit));
+  }
+  cfg.maxAttempts = Math.min(3, Math.max(1, cfg.maxAttempts));
+  return cfg;
 }
 export function stepNeedsApproval(task, step, now = Date.now()) {
   if (!step?.requiresApproval && !step?.approvalRequired) return false;
@@ -163,7 +289,11 @@ export function stepNeedsApproval(task, step, now = Date.now()) {
 export async function approvalHash(task) {
   const canonical = JSON.stringify({
     id: task.id, userId: task.userId || task.guestId, prompt: task.prompt || "", title: task.title || "",
-    steps: (task.steps || task.plan || []).map((s) => [s.id, s.label, !!s.requiresApproval]),
+    steps: (task.steps || task.plan || []).map((s) => [
+      s.id, s.label, !!s.requiresApproval,
+      Array.isArray(s.dependsOn) ? [...s.dependsOn] : null,
+      s.kind || null, s.specialist || null, s.parallelSafe === true,
+    ]),
     clarifications: (task.clarifications || []).map((c) => c.text || c),
   });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
@@ -243,8 +373,9 @@ const SPECIALIST_GUIDANCE = {
   analysis: "Specialist: analysis. Check data quality and assumptions, show key calculations, and state uncertainty; never present invented numbers as measured data.",
   general: "Specialist: general. Work directly and clearly, and surface missing details that would materially change the result.",
 };
-export function taskSpecialist(task) {
-  const raw = task?.specialist || task?.metadata?.specialist || "general";
+export function taskSpecialist(task, step = null) {
+  const raw = step?.specialist || task?.specialist ||
+    task?.metadata?.specialist || "general";
   return SPECIALIST_GUIDANCE[raw] ? raw : "general";
 }
 export function taskClarifications(task) {
@@ -260,7 +391,7 @@ export function taskClarifications(task) {
 export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG) {
   const cfg = { ...DEFAULT_CONFIG, ...config };
   const step = plan[stepIndex];
-  const specialist = taskSpecialist(task);
+  const specialist = taskSpecialist(task, step);
   const clarifications = taskClarifications(task);
   const head = [
     "You are executing one step of a background task for the user. " +
@@ -405,8 +536,30 @@ function checkpoint(task, plan, stepIndex, now, config) {
     .filter(Boolean);
   task.plan = plan;
   task.steps = plan;
+  const counts = { pending: 0, running: 0, completed: 0, failed: 0, skipped: 0 };
+  for (const step of plan) {
+    const status = String(step.status || "pending").toLowerCase();
+    if (status in counts) counts[status] += 1;
+    else if (status === "done") counts.completed += 1;
+  }
+  const { ready, blocked } = readySteps(plan);
+  const dagErrors = planDagErrors(plan);
   task.checkpoint = {
+    version: 2,
     stepIndex, // next step to run (== plan.length when finished)
+    counts,
+    total: plan.length,
+    dagValid: dagErrors.length === 0,
+    ...(dagErrors.length ? { dagErrors } : {}),
+    ready,
+    blocked,
+    resumable: ready.length > 0,
+    complete: plan.length > 0 &&
+      counts.completed + counts.skipped === plan.length,
+    ...(task.metadata?.objective?.fingerprint
+      ? { objectiveFingerprint: task.metadata.objective.fingerprint } : {}),
+    ...(task.specialist || task.metadata?.specialist
+      ? { specialist: task.specialist || task.metadata.specialist } : {}),
     summary: truncate(results.map((r) => r.result).filter(Boolean).join("\n\n"), config.maxCheckpointChars),
     results,
     artifacts: results.flatMap((r) => r.artifacts),
@@ -704,6 +857,9 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     updatedAt: iso(now),
   });
   delete task.nextAttemptAt;
+  // Checkpoint the claim itself (lease + running step + DAG state)
+  // so a crash mid-call leaves a resumable, inspectable record.
+  checkpoint(task, plan, stepIndex, now, config);
   if ((step.requiresApproval || step.approvalRequired) && task.approval && !task.approval.consumedAt) {
     task.approval = { ...task.approval, consumedAt: iso(now), consumedStepId: step.id };
   }
@@ -733,6 +889,12 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
         stream: false,
         guestId,
         background: true,
+        // Specialist/limits ride along for observability; chat
+        // derives the trusted specialist from the step message and
+        // drops unknown body fields, so these can never grant
+        // anything by themselves.
+        specialist: taskSpecialist(task, step),
+        ...(task.metadata?.limits ? { limits: task.metadata.limits } : {}),
         messages: buildStepMessages(task, plan, stepIndex, config),
       }),
       signal: AbortSignal.timeout(config.fetchTimeoutMs),
@@ -853,14 +1015,20 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     attempts: (Number(step.attempts) || 0) + 1,
   });
   delete freshPlan[stepIndex].lastError;
-  const next = nextStepIndex(freshPlan);
+  const allDone = freshPlan.every(
+    (st) => DONE_STEP.has(String(st.status || "").toLowerCase()));
+  const readyNext = readySteps(freshPlan).ready[0];
+  const next = allDone ? freshPlan.length
+    : readyNext
+      ? freshPlan.findIndex((st) => st.id === readyNext)
+      : nextStepIndex(freshPlan);
   merged.currentStep = next;
   merged.error = null;
   delete merged.nextAttemptAt;
   if (heldByUser) {
     // Step result is checkpointed, but the user's hold wins over progress.
     merged.status = heldByUser;
-  } else if (next >= freshPlan.length) {
+  } else if (allDone) {
     merged.status = "completed";
     merged.partial = false;
     merged.result = truncate(
@@ -938,7 +1106,18 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       summary.skipped[reason] = (summary.skipped[reason] || 0) + 1;
       continue;
     }
-    const plan = normalizePlan(task);
+    const taskCfg = taskConfig(task, cfg);
+    // Recovery first: claimability proved no live lease, so running
+    // steps are stale and failed steps with attempts left retry.
+    // Idempotency keys survive recovery untouched.
+    const recovered = recoverPlan(normalizePlan(task),
+      { maxAttempts: taskCfg.maxAttempts });
+    const plan = recovered.plan;
+    if (recovered.actions.length) {
+      task.plan = plan;
+      task.steps = plan;
+      task.recovery = { actions: recovered.actions, at: iso(now) };
+    }
     const stepIndex = nextStepIndex(plan);
     if (stepIndex >= plan.length) {
       // All steps done but status never flipped (crash between writes).
@@ -952,33 +1131,83 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       summary.outcomes.push({ outcome: "completed" });
       continue;
     }
-    if (!(await approvalValid(task, plan[stepIndex], now))) {
-      task.status = "awaiting_approval";
+    // DAG selection: first ready step in declared order. Independent
+    // branches progress even while a gated branch waits; a gated
+    // step runs only with a verified approval record for it.
+    let { ready, blocked } = readySteps(plan);
+    let chosenIndex = ready.length
+      ? plan.findIndex((st) => st.id === ready[0]) : -1;
+    if (chosenIndex === -1) {
+      const gated = blocked.find((b) => b.reason === "awaiting_approval");
+      if (gated) {
+        const gatedIndex = plan.findIndex((st) => st.id === gated.id);
+        if (await approvalValid(task, plan[gatedIndex], now)) {
+          chosenIndex = gatedIndex;
+        } else {
+          task.status = "awaiting_approval";
+          task.plan = plan;
+          task.currentStep = gatedIndex;
+          task.lease = null;
+          task.updatedAt = iso(now);
+          checkpoint(task, plan, gatedIndex, now, taskCfg);
+          await writeTask(kv, key, task);
+          await emitTaskNotification(kv, key, task, "approval_needed", now);
+          summary.skipped.awaiting_approval =
+            (summary.skipped.awaiting_approval || 0) + 1;
+          continue;
+        }
+      }
+    }
+    if (chosenIndex === -1) {
+      // No step can ever start (failed dependency, cycle, unknown
+      // dependency): fail honestly instead of rescanning forever.
+      // Partial results stay checkpointed for the user.
+      const reason = blocked[0]?.reason || "plan_blocked";
+      task.status = "failed";
       task.plan = plan;
       task.currentStep = stepIndex;
       task.lease = null;
+      task.error = `plan_blocked:${reason}`;
+      task.failedAt = iso(now);
       task.updatedAt = iso(now);
-      checkpoint(task, plan, stepIndex, now, cfg);
+      const partial = buildPartialResult(
+        plan, stepIndex, task.error, taskCfg, taskObjective(task), null);
+      if (partial) { task.result = partial; task.partial = true; }
+      checkpoint(task, plan, stepIndex, now, taskCfg);
+      await writeTask(kv, key, task);
+      await emitTaskNotification(kv, key, task, "task_failed", now);
+      summary.skipped.plan_blocked = (summary.skipped.plan_blocked || 0) + 1;
+      summary.outcomes.push({ key, outcome: "failed", error: task.error });
+      continue;
+    }
+    if (!(await approvalValid(task, plan[chosenIndex], now))) {
+      task.status = "awaiting_approval";
+      task.plan = plan;
+      task.currentStep = chosenIndex;
+      task.lease = null;
+      task.updatedAt = iso(now);
+      checkpoint(task, plan, chosenIndex, now, taskCfg);
       await writeTask(kv, key, task);
       await emitTaskNotification(kv, key, task, "approval_needed", now);
       summary.skipped.awaiting_approval = (summary.skipped.awaiting_approval || 0) + 1;
       continue;
     }
     const due = toMs(task.nextAttemptAt ?? task.retryAfter) ?? toMs(task.createdAt) ?? 0;
-    candidates.push({ key, task, plan, stepIndex, due });
+    candidates.push({ key, task, plan, stepIndex: chosenIndex, due, taskCfg });
   }
 
   // Oldest-due first (fairness); one step per claimed task this tick.
   candidates.sort((a, b) => a.due - b.due || a.key.localeCompare(b.key));
   for (const candidate of candidates.slice(0, Math.max(0, cfg.maxTasksPerTick))) {
+    const { taskCfg, ...rest } = candidate;
     const result = await executeClaimed({
       kv,
       fetchImpl,
-      ...candidate,
+      ...rest,
       ownerId: owner,
       now,
       nowFn,
-      config: cfg,
+      config: taskCfg || cfg,
     });
     summary.outcomes.push(result);
     if (result.outcome !== "lease_lost") summary.executed += 1;

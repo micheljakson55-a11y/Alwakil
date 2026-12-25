@@ -512,5 +512,7 @@ test("export with signing secret: download link, zip sha stays exact", async () 
   assert.ok(exp.artifact.downloadUrl?.includes("/api/files/"));
   const zip = Buffer.from(exp.artifact.content, "base64");
   assert.equal(exp.artifact.sha256, await sha256Hex(zip));
-  assert.ok(exp.artifact.payloadSha256 && exp.artifact.payloadSha256 !== exp.artifact.sha256);
+  // Binary-aware store signs exact zip bytes: no wrapper payload hash.
+  assert.equal(exp.artifact.payloadSha256, undefined);
+  assert.equal(exp.artifact.storage, "signed");
 });

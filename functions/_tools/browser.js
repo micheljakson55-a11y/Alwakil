@@ -36,6 +36,40 @@
 import { ToolError } from "./errors.js";
 import { assertPublicHttpUrl } from "./ssrf.js";
 import { classifyBrowserAction } from "./approval.js";
+import { defineIntegration } from "../_connectors/framework.js";
+
+export const BROWSER_INTEGRATION = defineIntegration({
+  id: "browser", label: "Browser runtime", kind: "browser",
+  auth: { type: "bearer_token",
+    envRefs: ["BROWSER_RUNTIME_URL", "BROWSER_RUNTIME_TOKEN"] },
+  capabilities: [
+    { name: "browser_open", risk: "browser", readOnly: true },
+    { name: "browser_inspect", risk: "browser", readOnly: true },
+    { name: "browser_click", risk: "browser", readOnly: false,
+      requiresApproval: true },
+    { name: "browser_type", risk: "browser", readOnly: false,
+      requiresApproval: true },
+    { name: "browser_scroll", risk: "browser", readOnly: true },
+    { name: "browser_screenshot", risk: "browser", readOnly: true },
+    { name: "browser_close", risk: "browser", readOnly: true },
+  ],
+  status: (env) => ({ enabled: browserConfigured(env),
+    missing: [
+      ...(!env?.BROWSER_RUNTIME_URL ? ["browser_runtime_url"] : []),
+      ...(!env?.BROWSER_RUNTIME_TOKEN ? ["browser_runtime_token"] : []),
+    ] }),
+});
+
+// Owner binding (V6 isolation): derived only from trusted server
+// context (verified project owner / connected account), never from
+// model args (schemas are additionalProperties:false). The runtime
+// stores only an HMAC of it in the signed session token.
+function browserOwnerId(ctx) {
+  const owner = ctx?.projectContext?.ownerId ||
+    ctx?.connectorContext?.userId || "";
+  return typeof owner === "string" && owner && owner.length <= 200
+    ? owner : null;
+}
 
 export function browserConfigured(env) {
   return Boolean(env?.BROWSER_RUNTIME_URL && env?.BROWSER_RUNTIME_TOKEN);
@@ -67,6 +101,11 @@ const NON_TRANSIENT_CODES = new Set([
   "validation_failed",
   "session_expired",
   "session_not_found",
+  "session_closed",
+  "session_owner_mismatch",
+  "session_busy",
+  "duplicate_open",
+  "element_not_found",
   "not_found",
   "screenshot_invalid",
   ...RATE_LIMIT_CODES,
@@ -155,12 +194,29 @@ async function callRuntimeOnce(ctx, path, body) {
     // session, 400 validation, 502/503 transient) instead of
     // collapsing everything to 502, which made validation failures
     // look retryable and hid the real cause from the model.
-    throw new ToolError(
+    const recovery = data?.recovery && typeof data.recovery === "object"
+      ? data.recovery : null;
+    const hint = recovery?.action === "reopen"
+      ? " Recovery: open a new session with browser_open; do not reuse this sessionId."
+      : recovery?.action === "reinspect"
+        ? " Recovery: browser_inspect the current page, then use a fresh selector."
+        : recovery?.action === "wait"
+          ? " Recovery: wait for the running action/session, then retry deliberately."
+          : recovery?.action === "close_and_reopen"
+            ? " Recovery: close this session and open a new one."
+            : "";
+    const error = new ToolError(
       res.status,
       code || "browser_runtime_error",
-      data?.error || `Browser runtime error ${res.status}. Do not claim the action succeeded.`,
+      (data?.error || `Browser runtime error ${res.status}. Do not claim the action succeeded.`) + hint,
       { retryable: false } // internal backoff already applied where safe
     );
+    // Structured recovery + refreshed token ride on the error so the
+    // orchestrator/model can act without parsing the message.
+    if (recovery) error.recovery = recovery;
+    if (typeof data?.sessionId === "string") error.sessionId = data.sessionId;
+    if (data?.session) error.session = data.session;
+    throw error;
   }
   return data;
 }
@@ -194,9 +250,11 @@ async function assertBrowserActionAllowed(ctx, name, args) {
   // No auto-retry here: click/type keep their never-retried contract
   // (a transient preflight failure refuses the action, fail-closed;
   // the caller may retry the whole tool call deliberately).
+  const ownerId = browserOwnerId(ctx);
   const page = await callRuntimeOnce(
     ctx,
-    `/sessions/${encodeURIComponent(args.sessionId)}/inspect`, { sessionId: args.sessionId }
+    `/sessions/${encodeURIComponent(args.sessionId)}/inspect`,
+    { sessionId: args.sessionId, ...(ownerId ? { ownerId } : {}) }
   );
   const elements = Array.isArray(page?.elements) ? page.elements : [];
   const element = elements.find((el) => el && el.selector === args.selector) || null;
@@ -214,6 +272,35 @@ async function assertBrowserActionAllowed(ctx, name, args) {
       { retryable: false }
     );
   }
+  // Use the refreshed token (slid expiry, monotonic action count)
+  // for the gated action instead of replaying the older one.
+  return typeof page?.sessionId === "string" && page.sessionId
+    ? page.sessionId : args.sessionId;
+}
+
+// Structured DOM/visual fallback for inspect-like results, including
+// older runtimes that do not send dom/fallback themselves.
+function structuredPageResult(data) {
+  if (!data || typeof data !== "object") return data;
+  const hasPage = "text" in data || "elements" in data || "title" in data;
+  if (!hasPage) return data;
+  const domEmpty = !String(data.text || "").trim() &&
+    !(Array.isArray(data.elements) && data.elements.length);
+  return {
+    ...data,
+    dom: data.dom || {
+      interactiveTotal: Array.isArray(data.elements) ? data.elements.length : 0,
+      interactiveReturned: Array.isArray(data.elements) ? data.elements.length : 0,
+      truncated: false, textLength: String(data.text || "").length,
+    },
+    fallback: data.fallback || (domEmpty
+      ? { dom: "empty", visualRecommended: true,
+          nextTool: "browser_screenshot",
+          reason: "DOM text and interactive elements are empty." }
+      : { dom: "structured", visualRecommended: false }),
+    session: data.session || { state: "active", isolated: null,
+      note: "runtime did not report lifecycle detail" },
+  };
 }
 
 function tool(name, description, properties, required, path, prepare, postprocess) {
@@ -225,9 +312,32 @@ function tool(name, description, properties, required, path, prepare, postproces
     isConfigured: browserConfigured,
     validate: prepare || ((a) => a),
     handler: async (args, ctx) => {
-      if (GATED_BROWSER_TOOLS.has(name)) await assertBrowserActionAllowed(ctx, name, args);
-      const data = await callRuntime(ctx, name, path(args), args);
-      return postprocess ? postprocess(data) : data;
+      let effective = args;
+      if (GATED_BROWSER_TOOLS.has(name)) {
+        const refreshed = await assertBrowserActionAllowed(ctx, name, args);
+        effective = { ...args, sessionId: refreshed };
+      }
+      const ownerId = browserOwnerId(ctx);
+      const body = ownerId ? { ...effective, ownerId } : effective;
+      let data;
+      try {
+        data = await callRuntime(ctx, name, path(effective), body);
+      } catch (err) {
+        // Close is idempotent: a session the runtime already closed/
+        // expired is the desired end state, not a failure to report
+        // (also covers a lost first close response + safe retry).
+        if (name === "browser_close" &&
+            ["session_closed", "session_expired", "session_not_found"]
+              .includes(err?.code)) {
+          return { closed: true, alreadyClosed: true,
+            session: { state: "closed" },
+            recovery: err.recovery || { action: "none",
+              sessionState: "closed", retryable: false } };
+        }
+        throw err;
+      }
+      const structured = structuredPageResult(data);
+      return postprocess ? postprocess(structured) : structured;
     },
   };
 }
@@ -271,7 +381,13 @@ export const browserTools = [
       if (!b64 || head.charCodeAt(0) !== 0x89 || head.slice(1, 4) !== "PNG")
         throw new ToolError(502, "screenshot_invalid", "Screenshot failed verification; no image was captured.");
       const sizeBytes = data.sizeBytes || Math.floor(b64.length * 3 / 4);
-      return { ...data, base64: undefined, verified: true, artifact: {
+      return { ...data, base64: undefined, verified: true,
+        visual: data.visual || { kind: "screenshot",
+          mimeType: "image/png", sizeBytes, viewport: null,
+          untrusted: true },
+        fallback: { dom: "visual", visualRecommended: false,
+          used: "browser_screenshot" },
+        artifact: {
         id: globalThis.crypto?.randomUUID?.() || `shot-${Date.now()}`,
         kind: "file", filename: "screenshot.png", format: "png",
         mimeType: "image/png", encoding: "base64", content: b64,

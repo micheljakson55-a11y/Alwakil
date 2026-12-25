@@ -447,7 +447,55 @@ export const DEFAULT_PLAN_STEPS = [
   "Verify the result",
 ];
 
-function cleanSteps(steps, { forcePending = false } = {}) {
+const STEP_KIND_RE = /^[a-z][a-z0-9_-]{0,39}$/;
+// Artifact metadata whitelist for step records: bodies/base64 and any
+// secret-shaped field never ride along in a stored step. A signed
+// downloadUrl is kept (it is how the owner re-opens the file) but
+// only in the exact same-origin /api/files/ shape file-store mints,
+// or an https URL without credentials.
+function cleanStepArtifacts(value) {
+  if (!Array.isArray(value) || !value.length) return null;
+  const out = [];
+  for (const a of value.slice(0, 10)) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) continue;
+    const text = (v, max) => typeof v === "string" && v
+      ? redactSecrets(v).slice(0, max) : null;
+    const downloadUrl = text(a.downloadUrl || a.url, 2000);
+    const safeUrl = downloadUrl &&
+      (/^\/api\/files\/[A-Za-z0-9._~%/-]+(?:\?t=[A-Za-z0-9._~-]+)?$/.test(downloadUrl) ||
+       /^https:\/\/[^/@\s]+(?:\/[^\s]*)?$/.test(downloadUrl))
+      ? downloadUrl : null;
+    out.push({
+      ...(text(a.id, 128) && ID_RE.test(a.id) ? { id: a.id } : {}),
+      name: text(a.name || a.filename, 200) || "artifact",
+      ...(text(a.mime || a.mimeType, 100)
+        ? { mime: text(a.mime || a.mimeType, 100) } : {}),
+      ...(safeUrl ? { downloadUrl: safeUrl, url: safeUrl } : {}),
+      ...(Number.isFinite(Number(a.sizeBytes ?? a.size))
+        ? { sizeBytes: Math.max(0, Math.floor(Number(a.sizeBytes ?? a.size))) } : {}),
+      ...(typeof a.sha256 === "string" && /^[0-9a-f]{64}$/i.test(a.sha256)
+        ? { sha256: a.sha256.toLowerCase() } : {}),
+      ...(text(a.expiresAt, 64) ? { expiresAt: text(a.expiresAt, 64) } : {}),
+      ...(a.verified === true ? { verified: true } : {}),
+      ...(typeof a.kind === "string" && STEP_KIND_RE.test(a.kind)
+        ? { kind: a.kind } : {}),
+      ...(a.encoding === "base64" ? { encoding: "base64" } : {}),
+    });
+  }
+  return out.length ? out : null;
+}
+
+// V6 DAG-preserving step cleaner. Structural fields (dependsOn,
+// kind, specialist, parallelSafe, requiresApproval) survive storage
+// so the worker can schedule ready branches; progress fields
+// (attempts, result, error, completedAt, idempotencyKey, artifacts)
+// survive ONLY on the internal mirror / update paths
+// (preserveProgress) — a client creating a task cannot forge a
+// completed step, an attempt count, or an idempotency key. Approval
+// itself is never read from step data. The DAG is validated here
+// (duplicate ids, unknown/self dependencies, cycles, gated root in
+// a multi-step plan) so a stored plan is always schedulable.
+export function cleanSteps(steps, { forcePending = false, preserveProgress = false } = {}) {
   const raw = steps === undefined || steps === null || (Array.isArray(steps) && steps.length === 0)
     ? DEFAULT_PLAN_STEPS
     : steps;
@@ -455,8 +503,9 @@ function cleanSteps(steps, { forcePending = false } = {}) {
   if (raw.length > LIMITS.maxPlanSteps) {
     throw validation(`Too many plan steps (max ${LIMITS.maxPlanSteps}).`);
   }
-  return raw.map((step, i) => {
-    const label = typeof step === "string" ? step : step?.label;
+  const cleaned = raw.map((step, i) => {
+    const obj = step && typeof step === "object" && !Array.isArray(step) ? step : null;
+    const label = typeof step === "string" ? step : obj?.label;
     if (typeof label !== "string" || !label.trim()) {
       throw validation(`steps[${i}] must be a non-empty string or {label}.`);
     }
@@ -464,28 +513,211 @@ function cleanSteps(steps, { forcePending = false } = {}) {
       throw validation(`steps[${i}] is too long (max ${LIMITS.maxStepLabelChars} characters).`);
     }
     const status = forcePending ? "pending"
-      : typeof step === "object" && step !== null && step.status !== undefined
-      ? step.status
-      : "pending";
+      : obj && obj.status !== undefined ? obj.status : "pending";
     if (!["pending", "running", "completed", "failed", "skipped"].includes(status)) {
       throw validation(`steps[${i}].status is not a valid step status.`);
     }
-    const stepId = typeof step === "object" && step !== null &&
-      typeof step.id === "string" && ID_RE.test(step.id) ? step.id : `step-${i + 1}`;
+    if (obj && obj.id !== undefined &&
+        (typeof obj.id !== "string" || !ID_RE.test(obj.id))) {
+      throw validation(`steps[${i}].id is not a valid step id.`);
+    }
+    const stepId = obj?.id || `step-${i + 1}`;
+    let dependsOn;
+    if (obj && obj.dependsOn !== undefined) {
+      if (!Array.isArray(obj.dependsOn) ||
+          obj.dependsOn.length > LIMITS.maxPlanSteps ||
+          obj.dependsOn.some((d) => typeof d !== "string" || !ID_RE.test(d))) {
+        throw validation(`steps[${i}].dependsOn must be an array of step ids.`);
+      }
+      dependsOn = [...new Set(obj.dependsOn)];
+    }
+    const kind = obj && typeof obj.kind === "string" && STEP_KIND_RE.test(obj.kind)
+      ? obj.kind : null;
+    const specialist = obj && typeof obj.specialist === "string" &&
+      STEP_KIND_RE.test(obj.specialist) ? obj.specialist : null;
+    const attempts = preserveProgress && obj
+      ? Math.min(99, Math.max(0, Math.floor(Number(obj.attempts) || 0))) : 0;
+    const artifacts = preserveProgress && obj
+      ? cleanStepArtifacts(obj.artifacts) : null;
     return {
       id: stepId,
       label: redactSecrets(label.trim()),
       status,
+      ...(dependsOn !== undefined ? { dependsOn } : {}),
+      ...(kind ? { kind } : {}),
+      ...(specialist ? { specialist } : {}),
+      ...(obj?.parallelSafe === true ? { parallelSafe: true } : {}),
       // V5 approval gate must survive storage: the worker holds a
       // requiresApproval step until the task itself is approved.
-      ...(typeof step === "object" && step !== null &&
-        (step.requiresApproval === true || step.approvalRequired === true)
+      ...(obj && (obj.requiresApproval === true || obj.approvalRequired === true)
         ? { requiresApproval: true }
         : {}),
+      ...(attempts ? { attempts } : {}),
+      ...(preserveProgress && obj && typeof obj.idempotencyKey === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(obj.idempotencyKey)
+        ? { idempotencyKey: obj.idempotencyKey } : {}),
+      ...(preserveProgress && obj && typeof obj.completedAt === "string" &&
+          obj.completedAt.length <= 64 && !Number.isNaN(Date.parse(obj.completedAt))
+        ? { completedAt: obj.completedAt } : {}),
+      ...(preserveProgress && obj && typeof obj.result === "string" && obj.result
+        ? { result: redactSecrets(obj.result).slice(0, 20_000) } : {}),
+      ...(preserveProgress && obj && obj.error && typeof obj.error === "object"
+        ? { error: {
+            code: cleanShortText(String(obj.error.code || "step_failed"), "error.code", 80),
+            message: cleanShortText(String(obj.error.message || ""), "error.message", 500),
+          } }
+        : {}),
+      ...(artifacts ? { artifacts } : {}),
       // Never accept a client-supplied approval flag: approval is a
       // separate backend transition (see transitionTask "approve").
     };
   });
+  const ids = new Set();
+  for (const step of cleaned) {
+    if (ids.has(step.id)) {
+      throw validation(`Duplicate plan step id "${step.id}".`);
+    }
+    ids.add(step.id);
+  }
+  for (const step of cleaned) {
+    for (const dep of step.dependsOn || []) {
+      if (dep === step.id) {
+        throw validation(`Plan step "${step.id}" cannot depend on itself.`);
+      }
+      if (!ids.has(dep)) {
+        throw validation(`Plan step "${step.id}" depends on unknown step "${dep}".`);
+      }
+    }
+    if (step.requiresApproval && Array.isArray(step.dependsOn) &&
+        step.dependsOn.length === 0 && cleaned.length > 1) {
+      throw validation(
+        `Approval-gated step "${step.id}" needs a dependency so work is prepared before approval.`);
+    }
+  }
+  // Cycle check over explicit edges (absent dependsOn = legacy chain,
+  // acyclic by construction).
+  const state = new Map(); // id -> 1 visiting | 2 done
+  const byId = new Map(cleaned.map((s) => [s.id, s]));
+  const visit = (id) => {
+    if (state.get(id) === 2) return;
+    if (state.get(id) === 1) {
+      throw validation("Plan steps contain a dependency cycle.");
+    }
+    state.set(id, 1);
+    for (const dep of byId.get(id)?.dependsOn || []) visit(dep);
+    state.set(id, 2);
+  };
+  for (const step of cleaned) visit(step.id);
+  return cleaned;
+}
+
+// Bounded, whitelist-cleaned V6 task metadata (objective / planDag /
+// budget / limits / specialist). Unknown keys are dropped and every
+// number is clamped, so metadata can never smuggle secrets, huge
+// blobs, or limits above the hard caps the worker enforces anyway.
+export function cleanTaskMetadata(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const out = {};
+  const str = (v, max) => typeof v === "string" && v
+    ? redactSecrets(v).slice(0, max) : null;
+  const int = (v, min, max) => Number.isFinite(Number(v))
+    ? Math.min(max, Math.max(min, Math.floor(Number(v)))) : null;
+  if (str(value.source, 40)) out.source = str(value.source, 40);
+  if (typeof value.specialist === "string" && STEP_KIND_RE.test(value.specialist)) {
+    out.specialist = value.specialist;
+  }
+  if (str(value.conversationId, 128) && ID_RE.test(value.conversationId)) {
+    out.conversationId = value.conversationId;
+  }
+  if (str(value.complexity, 40)) out.complexity = str(value.complexity, 40);
+  if (str(value.language, 16)) out.language = str(value.language, 16);
+  if (typeof value.requiresApproval === "boolean") {
+    out.requiresApproval = value.requiresApproval;
+  }
+  if (Array.isArray(value.consequentialActions)) {
+    out.consequentialActions = value.consequentialActions
+      .filter((a) => typeof a === "string" && STEP_KIND_RE.test(a)).slice(0, 10);
+  }
+  if (str(value.scheduleId, 128) && ID_RE.test(value.scheduleId)) {
+    out.scheduleId = value.scheduleId;
+  }
+  if (str(value.occurrenceAt, 64) &&
+      !Number.isNaN(Date.parse(value.occurrenceAt))) {
+    out.occurrenceAt = value.occurrenceAt;
+  }
+  if (str(value.model, 120)) out.model = str(value.model, 120);
+  if (str(value.provider, 60)) out.provider = str(value.provider, 60);
+  const objective = value.objective;
+  if (objective && typeof objective === "object" && !Array.isArray(objective)) {
+    out.objective = {
+      ...(str(objective.fingerprint, 64)
+        ? { fingerprint: str(objective.fingerprint, 64) } : {}),
+      ...(int(objective.chars, 0, 1_000_000) !== null
+        ? { chars: int(objective.chars, 0, 1_000_000) } : {}),
+      ...(typeof objective.truncated === "boolean"
+        ? { truncated: objective.truncated } : {}),
+      ...(str(objective.language, 16)
+        ? { language: str(objective.language, 16) } : {}),
+      ...(typeof objective.specialist === "string" &&
+          STEP_KIND_RE.test(objective.specialist)
+        ? { specialist: objective.specialist } : {}),
+    };
+  }
+  const dag = value.planDag;
+  if (dag && typeof dag === "object" && !Array.isArray(dag)) {
+    const layers = Array.isArray(dag.layers)
+      ? dag.layers.slice(0, LIMITS.maxPlanSteps).map((layer) =>
+          Array.isArray(layer)
+            ? layer.filter((id) => typeof id === "string" && ID_RE.test(id))
+                .slice(0, LIMITS.maxPlanSteps)
+            : [])
+      : [];
+    out.planDag = {
+      valid: dag.valid === true,
+      errors: Array.isArray(dag.errors)
+        ? dag.errors.slice(0, 10).map((e) => ({
+            code: str(e?.code, 60) || "invalid_plan",
+            ...(str(e?.stepId, 128) ? { stepId: str(e.stepId, 128) } : {}),
+          }))
+        : [],
+      layers,
+      ...(int(dag.criticalPath, 0, LIMITS.maxPlanSteps) !== null
+        ? { criticalPath: int(dag.criticalPath, 0, LIMITS.maxPlanSteps) } : {}),
+      ...(int(dag.parallelWidth, 0, LIMITS.maxPlanSteps) !== null
+        ? { parallelWidth: int(dag.parallelWidth, 0, LIMITS.maxPlanSteps) } : {}),
+    };
+  }
+  const budget = value.budget;
+  if (budget && typeof budget === "object" && !Array.isArray(budget)) {
+    out.budget = {};
+    for (const key of ["planSteps", "layers", "criticalPath", "parallelWidth",
+      "maxAttemptsPerStep", "worstCaseStepExecutions", "worstCaseModelCalls"]) {
+      const n = int(budget[key], 0, 100_000);
+      if (n !== null) out.budget[key] = n;
+    }
+    if (str(budget.basis, 60)) out.budget.basis = str(budget.basis, 60);
+  }
+  const limits = value.limits;
+  if (limits && typeof limits === "object" && !Array.isArray(limits)) {
+    // Hard caps mirror plan.js DEFAULT_PLAN_LIMITS / worker caps:
+    // stored limits may only narrow execution, never widen it.
+    const caps = {
+      maxPlanSteps: LIMITS.maxPlanSteps,
+      maxAttemptsPerStep: 3,
+      maxParallelTools: 8,
+      maxModelStepsPerRun: 8,
+      maxToolCallsPerRun: 16,
+    };
+    out.limits = {};
+    for (const [key, cap] of Object.entries(caps)) {
+      const n = int(limits[key], 1, cap);
+      if (n !== null) out.limits[key] = n;
+    }
+  }
+  if (Array.isArray(value.clarifications)) {
+    out.clarifications = cleanClarifications(value.clarifications);
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 function cleanShortText(value, field, max, { required = false } = {}) {
@@ -560,12 +792,13 @@ export async function createTask(env, user, input = {}, { internalMirror = false
     ...(prompt ? { prompt } : {}),
     status,
     background: input.background !== false,
-    steps: cleanSteps(input.steps ?? input.plan, { forcePending: !internalMirror }),
+    steps: cleanSteps(input.steps ?? input.plan,
+      { forcePending: !internalMirror, preserveProgress: internalMirror }),
     ...(input.result !== undefined
       ? { result: cleanShortText(String(input.result), "result", LIMITS.maxTaskPromptChars) }
       : {}),
-    ...(input.metadata && typeof input.metadata === "object"
-      ? { metadata: redactSecretsDeep(input.metadata) }
+    ...(cleanTaskMetadata(input.metadata)
+      ? { metadata: cleanTaskMetadata(input.metadata) }
       : {}),
     ...(clientRequestId ? { clientRequestId } : {}),
     ...(input.conversationId !== undefined && input.conversationId !== null
@@ -618,7 +851,7 @@ export async function updateTask(env, user, id, patch = {}) {
     next.status = patch.status;
   }
   if (patch.steps !== undefined || patch.plan !== undefined) {
-    next.steps = cleanSteps(patch.steps ?? patch.plan);
+    next.steps = cleanSteps(patch.steps ?? patch.plan, { preserveProgress: true });
   }
   if (patch.title !== undefined) {
     next.title = cleanShortText(patch.title, "title", LIMITS.maxTaskTitleChars, { required: true });
@@ -634,9 +867,18 @@ export async function updateTask(env, user, id, patch = {}) {
           message: cleanShortText(patch.error?.message || "", "error.message", 500),
         };
   }
-  if (patch.metadata !== undefined) next.metadata = redactSecretsDeep(patch.metadata);
+  if (patch.metadata !== undefined) {
+    const cleaned = cleanTaskMetadata(patch.metadata);
+    if (cleaned) next.metadata = cleaned; else delete next.metadata;
+  }
   if (patch.clarifications !== undefined) {
     next.clarifications = cleanClarifications(patch.clarifications);
+  }
+  if (patch.specialist !== undefined) {
+    if (patch.specialist === null) delete next.specialist;
+    else if (typeof patch.specialist === "string" &&
+        STEP_KIND_RE.test(patch.specialist)) next.specialist = patch.specialist;
+    else throw validation('"specialist" is not a valid specialist id.');
   }
   await kvPutJson(kv, taskKey(user, id), next);
   return next;
@@ -658,7 +900,11 @@ export async function deleteTask(env, user, id) {
 export async function approvalHash(task) {
   const canonical = JSON.stringify({
     id: task.id, userId: task.userId, prompt: task.prompt || "", title: task.title || "",
-    steps: (task.steps || []).map((s) => [s.id, s.label, !!s.requiresApproval]),
+    steps: (task.steps || task.plan || []).map((s) => [
+      s.id, s.label, !!s.requiresApproval,
+      Array.isArray(s.dependsOn) ? [...s.dependsOn] : null,
+      s.kind || null, s.specialist || null, s.parallelSafe === true,
+    ]),
     clarifications: (task.clarifications || []).map((c) => c.text || c),
   });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));

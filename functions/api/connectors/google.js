@@ -8,7 +8,8 @@ import { errorResponse, jsonResponse, originCheck }
 import { bearerToken, verifySupabaseUser } from "../../_security/supabase.js";
 import {
   beginGoogleConnect, disconnectGoogle, googleConfig,
-  googleConnectionStatus, isGoogleService,
+  googleConnectionStatus, isGoogleService, isWorkspaceService,
+  workspaceConnectorsEnabled,
 } from "../../_connectors/google.js";
 
 export async function handleGoogleConnectors(context, fetchImpl = fetch) {
@@ -42,7 +43,15 @@ export async function handleGoogleConnectors(context, fetchImpl = fetch) {
     catch { return errorResponse(400, "invalid_request", "JSON required."); }
     if (!isGoogleService(body.service)) {
       return errorResponse(400, "invalid_service",
-        "service must be gmail, calendar, or drive.");
+        "service must be gmail, calendar, drive, docs, sheets, or slides.");
+    }
+    // Workspace editors stay dormant (503, never a fake connect)
+    // until the owner enables them; disconnecting an existing grant
+    // is always allowed so revocation is never blocked by the flag.
+    if (body.action === "start" && isWorkspaceService(body.service) &&
+        !workspaceConnectorsEnabled(env)) {
+      return errorResponse(503, "service_dormant",
+        "This Google service is not enabled yet. Nothing is connected.");
     }
     if (body.action === "start") {
       return jsonResponse(await beginGoogleConnect(env,
@@ -57,6 +66,14 @@ export async function handleGoogleConnectors(context, fetchImpl = fetch) {
     if (err?.code === "connectors_not_configured") {
       return errorResponse(503, err.code,
         "Google connectors are not configured on the server yet.");
+    }
+    if (err?.code === "service_dormant") {
+      return errorResponse(503, "service_dormant",
+        "This Google service is not enabled yet. Nothing is connected.");
+    }
+    if (err?.code === "invalid_service") {
+      return errorResponse(400, "invalid_service",
+        "service must be gmail, calendar, drive, docs, sheets, or slides.");
     }
     return errorResponse(502, "connector_unavailable",
       "The connector service is unavailable right now. Please retry.");

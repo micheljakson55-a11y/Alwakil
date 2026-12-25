@@ -1,13 +1,20 @@
 // /api/connectors/whatsapp — official Meta Cloud API webhook.
 // Dormant (503) until the owner configures it. GET = Meta verify
-// handshake; POST = signature-verified event intake. Events are
-// acknowledged only; no auto-reply or sending happens here.
+// handshake; POST = signature-verified event intake. Verified
+// events are parsed + deduped and acknowledged with counts only;
+// no auto-reply or sending happens here, and message text/sender
+// ids are never echoed in the ack.
 import { errorResponse, jsonResponse } from "../../_security/flags.js";
 import {
+  acknowledgeParsedWebhook, createWebhookDedupe, parseWhatsAppWebhook,
   verifyWhatsAppHandshake, verifyWhatsAppSignature, whatsappConfig,
 } from "../../_connectors/messaging.js";
 
-export async function handleWhatsAppWebhook({ request, env }) {
+// Isolate-scoped redelivery guard (honestly not durable across
+// isolates; safe because ack has no side effects to duplicate).
+const dedupe = createWebhookDedupe();
+
+export async function handleWhatsAppWebhook({ request, env }, dedupeImpl = dedupe) {
   if (!whatsappConfig(env).configured) {
     return errorResponse(503, "whatsapp_not_configured",
       "WhatsApp is not configured yet. Nothing is connected.");
@@ -31,9 +38,16 @@ export async function handleWhatsAppWebhook({ request, env }) {
     env, raw, request.headers.get("x-hub-signature-256"));
   if (!ok) return errorResponse(403, "webhook_signature_failed",
     "Signature verification failed.");
-  // Verified event: acknowledge. Routing into chat/tasks is a later,
-  // separately approved step; never auto-send from a webhook.
-  return jsonResponse({ ok: true, received: true });
+  let payload = null;
+  try { payload = JSON.parse(raw); } catch { payload = null; }
+  if (!payload || typeof payload !== "object") {
+    // Verified sender, unparseable body: ack so Meta stops
+    // redelivering something that can never become an event.
+    return jsonResponse({ ok: true, received: false,
+      service: "whatsapp", events: 0, duplicates: 0, autoReply: false });
+  }
+  return jsonResponse(
+    acknowledgeParsedWebhook(parseWhatsAppWebhook(payload), dedupeImpl));
 }
 
 export function onRequest(context) { return handleWhatsAppWebhook(context); }

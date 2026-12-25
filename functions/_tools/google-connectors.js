@@ -5,7 +5,8 @@
 // encrypted connection row. Output is untrusted third-party content.
 import { ToolError } from "./errors.js";
 import {
-  googleAccessToken, googleConfig, normalizeConnectorContext,
+  googleAccessToken, googleConfig, googleMapsConfig,
+  normalizeConnectorContext, workspaceConnectorsEnabled,
 } from "../_connectors/google.js";
 
 const clip = (v, n) => String(v ?? "").slice(0, n);
@@ -42,6 +43,11 @@ async function api(ctx, service, url, { text = false, mode = "read",
       { userId: context.userId, service, signal: ctx.signal,
         mode: mode === "read" ? "read" : "manage" }, fetchImpl);
   } catch (err) {
+    if (err?.code === "service_dormant") {
+      throw new ToolError(503, "service_dormant",
+        `${service} is not enabled on this server yet (owner setup pending). ` +
+        "Say so honestly; do not claim anything was read or changed.");
+    }
     if (err?.code === "not_connected" || err?.code === "scope_not_granted" ||
         err?.code === "needs_reconnect") {
       throw new ToolError(403, err.code,
@@ -419,15 +425,281 @@ async function driveDelete(args, ctx) {
   return verified("drive", "file_deleted", { fileId: args.fileId });
 }
 
+
+// ------------------------------------------------- workspace editors
+// Docs/Sheets/Slides: real APIs + scopes, dormant until
+// GOOGLE_WORKSPACE_CONNECTORS_ENABLED (see _connectors/google.js).
+// Same gate tiers: reads + creates on explicit request, editing
+// existing content sensitive (approved background task).
+function docText(content, depth = 0) {
+  if (!Array.isArray(content) || depth > 4) return "";
+  let out = "";
+  for (const block of content) {
+    for (const el of block?.paragraph?.elements || []) {
+      out += el?.textRun?.content || "";
+    }
+    for (const row of block?.table?.tableRows || []) {
+      for (const cell of row?.tableCells || []) {
+        out += docText(cell?.content, depth + 1);
+      }
+    }
+    if (out.length > 12_000) break;
+  }
+  return out;
+}
+const DOCS = "https://docs.googleapis.com/v1/documents";
+async function docsRead(args, ctx) {
+  const doc = await api(ctx, "docs",
+    `${DOCS}/${encodeURIComponent(args.documentId)}`);
+  const text = docText(doc.body?.content);
+  return { service: "docs", documentId: doc.documentId || args.documentId,
+    title: clip(doc.title, 300), contentText: clip(text, 8_000),
+    truncated: text.length > 8_000 };
+}
+async function docsCreate(args, ctx) {
+  const created = await api(ctx, "docs", DOCS,
+    { mode: "write", method: "POST",
+      ...jsonBody({ title: clip(args.title, 300) }) });
+  const id = created.documentId;
+  if (args.content) {
+    await api(ctx, "docs", `${DOCS}/${encodeURIComponent(id)}:batchUpdate`,
+      { mode: "write", method: "POST", ...jsonBody({ requests: [
+        { insertText: { location: { index: 1 },
+          text: clip(args.content, 20_000) } }] }) });
+  }
+  const check = await api(ctx, "docs", `${DOCS}/${encodeURIComponent(id)}`);
+  return verified("docs", "document_created",
+    { documentId: id, title: clip(check.title, 300),
+      contentVerified: !args.content ||
+        docText(check.body?.content).includes(clip(args.content, 200).slice(0, 60)) });
+}
+async function docsAppend(args, ctx) {
+  const doc = await api(ctx, "docs",
+    `${DOCS}/${encodeURIComponent(args.documentId)}`, { mode: "sensitive" });
+  const blocks = doc.body?.content || [];
+  const endIndex = Math.max(1,
+    (blocks[blocks.length - 1]?.endIndex || 2) - 1);
+  await api(ctx, "docs",
+    `${DOCS}/${encodeURIComponent(args.documentId)}:batchUpdate`,
+    { mode: "sensitive", method: "POST", ...jsonBody({ requests: [
+      { insertText: { location: { index: endIndex },
+        text: clip(args.text, 20_000) } }] }) });
+  const check = await api(ctx, "docs",
+    `${DOCS}/${encodeURIComponent(args.documentId)}`, { mode: "sensitive" });
+  if (!docText(check.body?.content).includes(clip(args.text, 200).slice(0, 60))) {
+    throw new ToolError(502, "verification_failed",
+      "Docs did not confirm the appended text; do not claim it was added.");
+  }
+  return verified("docs", "document_appended",
+    { documentId: args.documentId, title: clip(check.title, 300) });
+}
+
+const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
+const sheetValues = (rows) => (Array.isArray(rows) ? rows : [])
+  .slice(0, 100).map((row) => (Array.isArray(row) ? row : [])
+    .slice(0, 26).map((cell) => clip(cell, 500)));
+async function sheetsRead(args, ctx) {
+  const range = clip(args.range || "A1:Z100", 100);
+  const data = await api(ctx, "sheets",
+    `${SHEETS}/${encodeURIComponent(args.spreadsheetId)}/values/` +
+    `${encodeURIComponent(range)}`);
+  return { service: "sheets", spreadsheetId: args.spreadsheetId,
+    range: data.range || range, values: sheetValues(data.values) };
+}
+async function sheetsCreate(args, ctx) {
+  const created = await api(ctx, "sheets", SHEETS,
+    { mode: "write", method: "POST", ...jsonBody({
+      properties: { title: clip(args.title, 300) } }) });
+  const id = created.spreadsheetId;
+  if (Array.isArray(args.values) && args.values.length) {
+    await api(ctx, "sheets",
+      `${SHEETS}/${encodeURIComponent(id)}/values/A1?valueInputOption=RAW`,
+      { mode: "write", method: "PUT",
+        ...jsonBody({ range: "A1", values: sheetValues(args.values) }) });
+  }
+  const check = await api(ctx, "sheets",
+    `${SHEETS}/${encodeURIComponent(id)}?fields=spreadsheetId,properties.title`);
+  return verified("sheets", "spreadsheet_created",
+    { spreadsheetId: id, title: clip(check.properties?.title, 300) });
+}
+async function sheetsUpdate(args, ctx) {
+  const range = clip(args.range || "A1", 100);
+  await api(ctx, "sheets",
+    `${SHEETS}/${encodeURIComponent(args.spreadsheetId)}/values/` +
+    `${encodeURIComponent(range)}?valueInputOption=RAW`,
+    { mode: "sensitive", method: "PUT",
+      ...jsonBody({ range, values: sheetValues(args.values) }) });
+  const check = await api(ctx, "sheets",
+    `${SHEETS}/${encodeURIComponent(args.spreadsheetId)}/values/` +
+    `${encodeURIComponent(range)}`, { mode: "sensitive" });
+  return verified("sheets", "values_updated",
+    { spreadsheetId: args.spreadsheetId, range: check.range || range,
+      rows: sheetValues(check.values).length });
+}
+
+const SLIDES = "https://slides.googleapis.com/v1/presentations";
+function slideTexts(presentation) {
+  return (presentation.slides || []).slice(0, 50).map((slide) => {
+    let text = "";
+    for (const el of slide?.pageElements || []) {
+      for (const te of el?.shape?.text?.textElements || []) {
+        text += te?.textRun?.content || "";
+      }
+    }
+    return { slideId: slide.objectId || "", text: clip(text, 2_000) };
+  });
+}
+async function slidesRead(args, ctx) {
+  const pres = await api(ctx, "slides",
+    `${SLIDES}/${encodeURIComponent(args.presentationId)}`);
+  return { service: "slides",
+    presentationId: pres.presentationId || args.presentationId,
+    title: clip(pres.title, 300), slides: slideTexts(pres) };
+}
+async function slidesCreate(args, ctx) {
+  const created = await api(ctx, "slides", SLIDES,
+    { mode: "write", method: "POST",
+      ...jsonBody({ title: clip(args.title, 300) }) });
+  const check = await api(ctx, "slides",
+    `${SLIDES}/${encodeURIComponent(created.presentationId)}`);
+  return verified("slides", "presentation_created",
+    { presentationId: created.presentationId,
+      title: clip(check.title, 300),
+      slideCount: (check.slides || []).length });
+}
+async function slidesAddText(args, ctx) {
+  const pres = await api(ctx, "slides",
+    `${SLIDES}/${encodeURIComponent(args.presentationId)}`,
+    { mode: "sensitive" });
+  const slide = (pres.slides || [])[args.slideIndex || 0];
+  if (!slide?.objectId) throw new ToolError(404, "slide_not_found",
+    "That slide index does not exist; read the presentation first.");
+  const shapeId = `fteen_${crypto.randomUUID().replaceAll("-", "").slice(0, 24)}`;
+  await api(ctx, "slides",
+    `${SLIDES}/${encodeURIComponent(args.presentationId)}:batchUpdate`,
+    { mode: "sensitive", method: "POST", ...jsonBody({ requests: [
+      { createShape: { objectId: shapeId, shapeType: "TEXT_BOX",
+        elementProperties: { pageObjectId: slide.objectId,
+          size: { width: { magnitude: 600, unit: "PT" },
+            height: { magnitude: 120, unit: "PT" } },
+          transform: { scaleX: 1, scaleY: 1, translateX: 40,
+            translateY: 40, unit: "PT" } } } },
+      { insertText: { objectId: shapeId, text: clip(args.text, 5_000) } },
+    ] }) });
+  const check = await api(ctx, "slides",
+    `${SLIDES}/${encodeURIComponent(args.presentationId)}`,
+    { mode: "sensitive" });
+  const found = slideTexts(check).some((s) =>
+    s.text.includes(clip(args.text, 200).slice(0, 60)));
+  if (!found) throw new ToolError(502, "verification_failed",
+    "Slides did not confirm the added text; do not claim it was added.");
+  return verified("slides", "text_added",
+    { presentationId: args.presentationId, slideId: slide.objectId });
+}
+
+// ------------------------------------------------- Google Maps
+// API-key + billing product (no user OAuth scope). Dormant until
+// GOOGLE_MAPS_API_KEY is set server-side; capped result counts bound
+// per-call cost. The key is sent only to Google, never in output.
+async function mapsApi(ctx, url, { method = "GET", body, fieldMask } = {}) {
+  const cfg = googleMapsConfig(ctx.env);
+  if (!cfg.configured) {
+    throw new ToolError(503, "maps_not_configured",
+      "Google Maps is not configured on this server (owner API key + " +
+      "billing setup pending). Say so honestly and use web_search/" +
+      "fetch_page instead; do not claim a Maps lookup happened.");
+  }
+  const fetchImpl = ctx.fetchImpl || fetch;
+  const timeout = AbortSignal.timeout(15_000);
+  const res = await fetchImpl(url, {
+    method,
+    headers: { "X-Goog-Api-Key": cfg.apiKey,
+      ...(fieldMask ? { "X-Goog-FieldMask": fieldMask } : {}),
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ToolError(res.status === 429 || res.status >= 500 ? 502 : 403,
+      res.status === 429 ? "maps_rate_limited" : "maps_action_failed",
+      `Google Maps refused the request (${res.status}). Say so honestly; ` +
+      "the owner may need to check the API key/billing. Do not claim success.",
+      { retryable: res.status === 429 || res.status >= 500 });
+  }
+  return data;
+}
+async function mapsSearchPlaces(args, ctx) {
+  const max = Math.min(10, Math.max(1, args.maxResults || 5));
+  const data = await mapsApi(ctx,
+    "https://places.googleapis.com/v1/places:searchText", {
+      method: "POST",
+      fieldMask: "places.id,places.displayName,places.formattedAddress," +
+        "places.location,places.rating,places.googleMapsUri",
+      body: { textQuery: clip(args.query, 300), pageSize: max,
+        ...(args.languageCode ? { languageCode: clip(args.languageCode, 10) } : {}) },
+    });
+  return { service: "maps", query: clip(args.query, 300),
+    places: (data.places || []).slice(0, max).map((pl) => ({
+      id: pl.id, name: clip(pl.displayName?.text, 300),
+      address: clip(pl.formattedAddress, 400),
+      location: pl.location || null, rating: pl.rating ?? null,
+      googleMapsUri: pl.googleMapsUri || "" })) };
+}
+async function mapsGeocode(args, ctx) {
+  const cfg = googleMapsConfig(ctx.env);
+  if (!cfg.configured) return mapsApi(ctx, "https://maps.googleapis.com/");
+  const params = new URLSearchParams({ address: clip(args.address, 400),
+    key: cfg.apiKey });
+  if (args.languageCode) params.set("language", clip(args.languageCode, 10));
+  const data = await mapsApi(ctx,
+    `https://maps.googleapis.com/maps/api/geocode/json?${params}`);
+  if (data.status && data.status !== "OK" && data.status !== "ZERO_RESULTS") {
+    throw new ToolError(502, "maps_action_failed",
+      `Google Maps geocoding returned ${clip(data.status, 40)}. Say so honestly.`);
+  }
+  return { service: "maps", address: clip(args.address, 400),
+    results: (data.results || []).slice(0, 5).map((r) => ({
+      formattedAddress: clip(r.formatted_address, 400),
+      location: r.geometry?.location || null,
+      placeId: r.place_id || "" })) };
+}
+async function mapsDirections(args, ctx) {
+  const modes = { driving: "DRIVE", walking: "WALK",
+    bicycling: "BICYCLE", transit: "TRANSIT" };
+  const data = await mapsApi(ctx,
+    "https://routes.googleapis.com/directions/v2:computeRoutes", {
+      method: "POST",
+      fieldMask: "routes.duration,routes.distanceMeters," +
+        "routes.legs.steps.navigationInstruction",
+      body: {
+        origin: { address: clip(args.origin, 400) },
+        destination: { address: clip(args.destination, 400) },
+        travelMode: modes[args.mode || "driving"] || "DRIVE",
+      },
+    });
+  const route = (data.routes || [])[0];
+  if (!route) return { service: "maps", found: false,
+    note: "No route returned; do not invent directions." };
+  return { service: "maps", found: true,
+    duration: route.duration || "", distanceMeters: route.distanceMeters ?? null,
+    steps: (route.legs?.[0]?.steps || []).slice(0, 30)
+      .map((st) => clip(st.navigationInstruction?.instructions, 400))
+      .filter(Boolean) };
+}
+
 const configured = (env) =>
   googleConfig(env, "https://alwakil.pages.dev/").configured;
+const workspaceConfigured = (env) =>
+  configured(env) && workspaceConnectorsEnabled(env);
+const mapsConfigured = (env) => googleMapsConfig(env).configured;
 const base = (name, description, handler, properties, required = [],
-  level = "connector_read") => ({
+  level = "connector_read", isConfigured = configured) => ({
   name, description, handler,
   risk: level,
   permission: { level, requiresApproval: false },
   untrustedOutput: true,
-  isConfigured: configured,
+  isConfigured,
   inputSchema: { type: "object", additionalProperties: false,
     properties, ...(required.length ? { required } : {}) },
 });
@@ -523,4 +795,73 @@ export const googleConnectorTools = [
   base("drive_delete_file",
     "Permanently delete a Drive file (irreversible). SENSITIVE: runs only after the user's background-task approval; prefer trash unless permanent deletion was explicitly approved.",
     driveDelete, { fileId: str(300) }, ["fileId"], "connector_sensitive"),
+  // Workspace editors — declared only when the owner flag is on.
+  base("docs_read",
+    "Read a Google Doc by documentId (text capped). Use ONLY when the user explicitly asked about Google Docs.",
+    docsRead, { documentId: str(300) }, ["documentId"],
+    "connector_read", workspaceConfigured),
+  base("docs_create",
+    "Create a Google Doc with optional initial text. Use when explicitly asked to create a Google Doc.",
+    docsCreate,
+    { title: str(300), content: { type: "string", maxLength: 20_000 } },
+    ["title"], "connector_write", workspaceConfigured),
+  base("docs_append_text",
+    "Append text to an existing Google Doc. SENSITIVE: runs only after the user's background-task approval.",
+    docsAppend,
+    { documentId: str(300), text: { type: "string", minLength: 1, maxLength: 20_000 } },
+    ["documentId", "text"], "connector_sensitive", workspaceConfigured),
+  base("sheets_read",
+    "Read values from a Google Sheet range (default A1:Z100). Use ONLY when the user explicitly asked about Google Sheets.",
+    sheetsRead,
+    { spreadsheetId: str(300), range: { type: "string", maxLength: 100 } },
+    ["spreadsheetId"], "connector_read", workspaceConfigured),
+  base("sheets_create",
+    "Create a Google Sheet with optional initial rows. Use when explicitly asked to create a Google Sheet.",
+    sheetsCreate,
+    { title: str(300),
+      values: { type: "array", maxItems: 100,
+        items: { type: "array", maxItems: 26,
+          items: { type: "string", maxLength: 500 } } } },
+    ["title"], "connector_write", workspaceConfigured),
+  base("sheets_update_values",
+    "Write values into an existing Google Sheet range. SENSITIVE: runs only after the user's background-task approval.",
+    sheetsUpdate,
+    { spreadsheetId: str(300), range: { type: "string", maxLength: 100 },
+      values: { type: "array", maxItems: 100,
+        items: { type: "array", maxItems: 26,
+          items: { type: "string", maxLength: 500 } } } },
+    ["spreadsheetId", "values"], "connector_sensitive", workspaceConfigured),
+  base("slides_read",
+    "Read a Google Slides presentation (per-slide text capped). Use ONLY when the user explicitly asked about Google Slides.",
+    slidesRead, { presentationId: str(300) }, ["presentationId"],
+    "connector_read", workspaceConfigured),
+  base("slides_create",
+    "Create a Google Slides presentation. Use when explicitly asked to create Google Slides.",
+    slidesCreate, { title: str(300) }, ["title"],
+    "connector_write", workspaceConfigured),
+  base("slides_add_text",
+    "Add a text box to one slide of an existing presentation. SENSITIVE: runs only after the user's background-task approval.",
+    slidesAddText,
+    { presentationId: str(300),
+      slideIndex: { type: "integer", minimum: 0, maximum: 49 },
+      text: { type: "string", minLength: 1, maxLength: 5_000 } },
+    ["presentationId", "text"], "connector_sensitive", workspaceConfigured),
+  // Maps — declared only when the owner's API key is configured.
+  base("maps_search_places",
+    "Search Google Maps places by text query (name/address/rating/link). Use when the user asks for places, addresses or nearby options.",
+    mapsSearchPlaces,
+    { query: str(300), maxResults: { type: "integer", minimum: 1, maximum: 10 },
+      languageCode: { type: "string", maxLength: 10 } },
+    ["query"], "read", mapsConfigured),
+  base("maps_geocode",
+    "Geocode an address/place name to coordinates via Google Maps.",
+    mapsGeocode,
+    { address: str(400), languageCode: { type: "string", maxLength: 10 } },
+    ["address"], "read", mapsConfigured),
+  base("maps_directions",
+    "Get a Google Maps route summary (duration, distance, steps) between two addresses/places.",
+    mapsDirections,
+    { origin: str(400), destination: str(400),
+      mode: { type: "string", enum: ["driving", "walking", "bicycling", "transit"] } },
+    ["origin", "destination"], "read", mapsConfigured),
 ];

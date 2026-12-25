@@ -1,4 +1,10 @@
 // Verified file storage + signed download tokens for create_file.
+// Text (utf-8) and binary (base64) artifacts are both supported:
+// the signed payload carries an explicit encoding, binary bytes
+// ride as contentBase64 in signed mode and as raw bytes in R2/KV,
+// and the download endpoint always serves the exact verified
+// bytes (never base64 text). Legacy text tokens (no encoding
+// field, content string) keep verifying.
 //
 // Storage modes, in order:
 //   1. R2 binding env.FATEEN_FILES (put + read-back verify)
@@ -23,6 +29,9 @@ import { ToolError } from "./errors.js";
 
 export const FILE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_TOKEN_CHARS = 32_768;
+// Hard cap for any stored artifact; signed-link mode is far
+// tighter in practice (MAX_TOKEN_CHARS) and refuses honestly.
+export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const DOMAIN = "fateen-file-download-v1";
 
 const enc = new TextEncoder();
@@ -49,6 +58,55 @@ function unb64url(text) {
 export async function sha256Hex(bytes) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+export function base64ToBytes(text) {
+  const clean = String(text ?? "").replace(/\s/g, "");
+  if (!clean || clean.length % 4 !== 0 || !BASE64_RE.test(clean)) {
+    throw new ToolError(400, "invalid_file_content",
+      "The file content is not valid base64. The file was not created.");
+  }
+  let bin;
+  try { bin = atob(clean); } catch {
+    throw new ToolError(400, "invalid_file_content",
+      "The file content is not valid base64. The file was not created.");
+  }
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+export function bytesToBase64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+// Exact artifact bytes + encoding. Binary artifacts arrive as
+// encoding:"base64" with base64 content; everything else is utf-8
+// text. A declared sizeBytes that disagrees with the real bytes
+// is refused — the signed sha256/size must describe reality.
+export function artifactBytes(artifact) {
+  const encoding = artifact?.encoding === "base64" ? "base64" : "utf-8";
+  if (typeof artifact?.content !== "string" || !artifact.content) {
+    throw new ToolError(400, "invalid_file_content",
+      "The file has no content. The file was not created.");
+  }
+  const bytes = encoding === "base64"
+    ? base64ToBytes(artifact.content)
+    : enc.encode(artifact.content);
+  if (!bytes.length || bytes.length > MAX_FILE_BYTES) {
+    throw new ToolError(413, "file_too_large",
+      `This file is too large to store (max ${MAX_FILE_BYTES} bytes). The file was not created.`);
+  }
+  if (Number.isFinite(Number(artifact.sizeBytes)) &&
+      Number(artifact.sizeBytes) !== bytes.length) {
+    throw new ToolError(400, "invalid_file_content",
+      "The file size does not match its content. The file was not created.");
+  }
+  return { bytes, encoding };
 }
 
 function secretVariants(env) {
@@ -96,8 +154,8 @@ async function gunzip(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-// payload: {v,id,filename,format,mimeType,storage,sha256,sizeBytes,
-//           iat,exp, content? (signed mode only)}
+// payload: {v,id,filename,format,mimeType,storage,encoding,sha256,
+//           sizeBytes,iat,exp, content?|contentBase64? (signed only)}
 export async function encodeFileToken(env, payload) {
   const json = enc.encode(JSON.stringify(payload));
   const packed = await gzip(json);
@@ -166,7 +224,7 @@ function storageMode(env) {
 // Persist (or sign) the file and verify before returning. Throws a
 // ToolError on any failure — callers must never claim success then.
 export async function storeFile(env, artifact, origin) {
-  const bytes = enc.encode(artifact.content);
+  const { bytes, encoding } = artifactBytes(artifact);
   const sha256 = await sha256Hex(bytes);
   const now = Date.now();
   const mode = storageMode(env);
@@ -177,6 +235,7 @@ export async function storeFile(env, artifact, origin) {
     format: artifact.format,
     mimeType: artifact.mimeType,
     storage: mode,
+    encoding,
     sha256,
     sizeBytes: bytes.length,
     iat: now,
@@ -195,14 +254,26 @@ export async function storeFile(env, artifact, origin) {
       throw new ToolError(502, "file_storage_failed", "The stored file failed verification. It was not created.");
     }
   } else if (mode === "kv") {
-    await kvBinding(env).put(artifact.id, artifact.content, {
-      expirationTtl: Math.floor(FILE_LINK_TTL_MS / 1000),
-      metadata: { filename: artifact.filename, sha256 },
-    });
-    const back = await kvBinding(env).get(artifact.id);
-    if (back !== artifact.content) {
+    const kv = kvBinding(env);
+    // Text stays a KV string (existing stored files keep working);
+    // binary is stored as raw bytes, never base64 text.
+    await kv.put(artifact.id,
+      encoding === "base64" ? bytes.buffer : artifact.content, {
+        expirationTtl: Math.floor(FILE_LINK_TTL_MS / 1000),
+        metadata: { filename: artifact.filename, sha256, encoding },
+      });
+    const back = encoding === "base64"
+      ? await kv.get(artifact.id, { type: "arrayBuffer" })
+      : await kv.get(artifact.id);
+    const backBytes = back instanceof ArrayBuffer
+      ? new Uint8Array(back)
+      : back instanceof Uint8Array ? back
+      : typeof back === "string" ? enc.encode(back) : null;
+    if (!backBytes || (await sha256Hex(backBytes)) !== sha256) {
       throw new ToolError(502, "file_storage_failed", "The file could not be verified in storage. It was not created.");
     }
+  } else if (encoding === "base64") {
+    payload.contentBase64 = bytesToBase64(bytes);
   } else {
     payload.content = artifact.content;
   }
@@ -220,7 +291,12 @@ export async function storeFile(env, artifact, origin) {
   if (verified.id !== artifact.id || verified.sha256 !== sha256) {
     throw new ToolError(502, "file_storage_failed", "The download link failed verification. The file was not created.");
   }
-  if (mode === "signed" && verified.content !== artifact.content) {
+  if (mode === "signed" && encoding === "base64" &&
+      verified.contentBase64 !== payload.contentBase64) {
+    throw new ToolError(502, "file_storage_failed", "The download link failed verification. The file was not created.");
+  }
+  if (mode === "signed" && encoding !== "base64" &&
+      verified.content !== artifact.content) {
     throw new ToolError(502, "file_storage_failed", "The download link failed verification. The file was not created.");
   }
 
@@ -229,6 +305,7 @@ export async function storeFile(env, artifact, origin) {
     downloadUrl: origin ? `${String(origin).replace(/\/$/, "")}${path}` : path,
     downloadPath: path,
     storage: mode,
+    encoding,
     sha256,
     expiresAt: new Date(payload.exp).toISOString(),
     verified: true,
@@ -248,9 +325,25 @@ export async function resolveFileDownload(env, id, token) {
     if (!obj) throw new ToolError(404, "file_not_found", "This file is no longer available.");
     bytes = new Uint8Array(await obj.arrayBuffer());
   } else if (payload.storage === "kv") {
-    const text = await kvBinding(env)?.get(id);
-    if (typeof text !== "string") throw new ToolError(404, "file_not_found", "This file is no longer available.");
-    bytes = enc.encode(text);
+    const kv = kvBinding(env);
+    const raw = payload.encoding === "base64"
+      ? await kv?.get(id, { type: "arrayBuffer" })
+      : await kv?.get(id);
+    if (raw instanceof ArrayBuffer) bytes = new Uint8Array(raw);
+    else if (raw instanceof Uint8Array) bytes = raw;
+    else if (typeof raw === "string") {
+      bytes = payload.encoding === "base64"
+        ? base64ToBytes(raw) : enc.encode(raw);
+    } else {
+      throw new ToolError(404, "file_not_found", "This file is no longer available.");
+    }
+  } else if (payload.encoding === "base64" ||
+      typeof payload.contentBase64 === "string") {
+    if (typeof payload.contentBase64 !== "string") {
+      throw new ToolError(403, "invalid_file_link", "This download link is invalid.");
+    }
+    try { bytes = base64ToBytes(payload.contentBase64); }
+    catch { throw new ToolError(403, "invalid_file_link", "This download link is invalid."); }
   } else {
     if (typeof payload.content !== "string") {
       throw new ToolError(403, "invalid_file_link", "This download link is invalid.");

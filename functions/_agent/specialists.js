@@ -96,3 +96,89 @@ export function detectSpecialist(text) {
   }
   return best;
 }
+
+// ------------------------------------------------- structured result
+// V6: one normalized envelope for a specialist run's outcome, so
+// chat, background tasks, and verification read the same shape
+// instead of scraping prose. Server-side only: artifact bodies and
+// bearer download URLs are stripped, sources are capped to real
+// http(s) URLs, and evidenceLevel is derived from recorded
+// sources/checks — never from the model's own confidence claims.
+export const SPECIALIST_RESULT_VERSION = 1;
+
+const clipText = (value, max) =>
+  String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+
+export function structuredSpecialistResult({
+  specialist,
+  status = "completed",
+  text = "",
+  sources = [],
+  artifacts = [],
+  verification = null,
+  checks = [],
+  usage = null,
+  stopReason = null,
+  error = null,
+} = {}) {
+  const cleanSources = (Array.isArray(sources) ? sources : [])
+    .filter((s) => {
+      try { return /^https?:$/.test(new URL(s?.url).protocol); }
+      catch { return false; }
+    })
+    .slice(0, 20)
+    .map((s) => ({
+      url: String(s.url).slice(0, 2_000),
+      title: clipText(s.title, 300),
+      verified: s.verified === true,
+      ...(s.kind ? { kind: clipText(s.kind, 40) } : {}),
+    }));
+  const verifiedSources = cleanSources.filter((s) => s.verified).length;
+  const cleanChecks = (Array.isArray(checks) ? checks : [])
+    .slice(0, 20)
+    .map((c) => ({ name: clipText(c?.name, 80), ok: c?.ok === true }));
+  const failedChecks = cleanChecks.filter((c) => !c.ok).map((c) => c.name);
+  const verificationStatus = verification?.status || null;
+  const evidenceLevel =
+    verificationStatus === "verified" || (verifiedSources > 0 && !failedChecks.length)
+      ? "verified"
+      : verifiedSources > 0 || cleanSources.length > 0
+        ? "partial"
+        : cleanChecks.length && !failedChecks.length
+          ? "checked_no_sources"
+          : "unverified";
+  const body = String(text ?? "");
+  return {
+    version: SPECIALIST_RESULT_VERSION,
+    specialist: normalizeSpecialist(specialist),
+    status: ["completed", "failed", "cancelled", "partial"].includes(status)
+      ? status : "completed",
+    summary: clipText(body.split(/\n\s*\n/)[0], 500),
+    textChars: body.length,
+    evidenceLevel,
+    sources: {
+      total: cleanSources.length,
+      verified: verifiedSources,
+      items: cleanSources,
+    },
+    artifacts: (Array.isArray(artifacts) ? artifacts : []).slice(0, 10).map((a) => ({
+      ...(a?.id ? { id: clipText(a.id, 128) } : {}),
+      filename: clipText(a?.filename || a?.name || "artifact", 200),
+      ...(typeof a?.sizeBytes === "number" ? { sizeBytes: Math.max(0, a.sizeBytes) } : {}),
+      verified: a?.verified === true,
+      ...(a?.verification?.status
+        ? { verificationStatus: clipText(a.verification.status, 40) } : {}),
+    })),
+    verification: verificationStatus
+      ? { status: verificationStatus }
+      : null,
+    checks: cleanChecks,
+    failedChecks,
+    ...(usage && typeof usage === "object" ? { usage } : {}),
+    ...(stopReason ? { stopReason: clipText(stopReason, 40) } : {}),
+    ...(error
+      ? { error: { code: clipText(error.code || "failed", 80),
+                   message: clipText(error.message || "", 500) } }
+      : {}),
+  };
+}

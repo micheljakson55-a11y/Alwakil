@@ -980,10 +980,12 @@ export const codeTools = [
         verified: true, storage: "inline-base64" };
       try {
         const stored = await storeFile(ctx.env, { ...artifact }, ctx.origin);
-        // stored.sha256 covers the base64 payload the file store
-        // signed; keep the zip's own exact hash as artifact.sha256.
-        const { sha256: payloadSha256, ...rest } = stored;
-        Object.assign(artifact, rest, { payloadSha256 });
+        // Binary-aware file-store signs the exact zip bytes, so
+        // stored.sha256 IS the zip hash; payloadSha256 is only
+        // recorded if a future store ever hashes a wrapper payload.
+        const { sha256: storedSha256, ...rest } = stored;
+        Object.assign(artifact, rest, { sha256: zipSha },
+          storedSha256 !== zipSha ? { payloadSha256: storedSha256 } : {});
       } catch { /* base64 artifact still downloadable in-session */ }
       return { project: await summary(p, pers), activeProjectId: p.id,
         persisted: pers.persisted, artifact,

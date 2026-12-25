@@ -70,9 +70,22 @@ export function parseGeminiAgentResponse(json) {
           : {},
       ...(p.functionCall.id ? { id: p.functionCall.id } : {}),
     }));
+  // V6 usage accounting: provider-reported tokens when present,
+  // null otherwise (the ledger then estimates and labels it).
+  const meta = json?.usageMetadata;
+  const count = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const usage = meta && typeof meta === "object"
+    ? {
+        inputTokens: count(meta.promptTokenCount),
+        outputTokens: count(meta.candidatesTokenCount) + count(meta.thoughtsTokenCount),
+        totalTokens: count(meta.totalTokenCount),
+        cachedInputTokens: count(meta.cachedContentTokenCount),
+      }
+    : null;
   return {
     text,
     functionCalls,
+    usage: usage && (usage.inputTokens || usage.outputTokens) ? usage : null,
     finishReason: candidate?.finishReason || null,
     // Verbatim model turn to append to contents before tool results.
     modelContent: parts.length > 0 ? { role: "model", parts } : null,

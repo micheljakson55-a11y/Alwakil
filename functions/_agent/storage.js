@@ -54,7 +54,16 @@
 // task state is also returned to the client in every response, so
 // nothing depends on the isolate remembering it.
 
+import {
+  buildMemoryContextBlock,
+  classifyMemoryConfidence,
+  dedupeMemories,
+  selectRelevantMemories,
+  summarizeMemories,
+} from "./context.js";
+
 const MAX_LOCAL_TASKS = 100;
+const MAX_LOCAL_MEMORIES_PER_OWNER = 200;
 
 function clone(value) {
   return value === undefined ? value : JSON.parse(JSON.stringify(value));
@@ -102,5 +111,106 @@ export function createTaskStore(env) {
   // Surfaced on the task state so the client/operator can see that
   // persistence is local even if a binding was added prematurely.
   store.detectedBindings = detectStorageBindings(env);
+  return store;
+}
+
+// ------------------------------------------------------------------
+// V6 memory store interface. Durable guest memories already live in
+// KV via _db.js (mem:{user}:{id}); this adapter is the owner-scoped
+// in-isolate implementation of the same contract, used for tests,
+// evals and any runtime without KV. It is honest about persistence:
+// "local" means it resets on isolate recycle and must never be
+// presented to the user as saved-forever storage.
+//
+// Contract (a durable adapter must implement the same):
+//   saveMemory(ownerId, memory) -> { memory, deduped, conflicts }
+//   listMemories(ownerId, { limit }) -> memory[] (newest first)
+//   deleteMemory(ownerId, id) -> boolean
+//   relevantMemories(ownerId, query, options) -> selection result
+//   summarize(ownerId, options) / contextBlock(ownerId, query, opts)
+// Owner isolation is structural: records are keyed by ownerId first,
+// so one owner's id can never address another owner's record.
+export class LocalMemoryStore {
+  constructor() {
+    this.kind = "local";
+    this.persistence = "local";
+    this.owners = new Map(); // ownerId -> Map(id -> record)
+  }
+
+  #bucket(ownerId, create = false) {
+    const owner = String(ownerId || "");
+    if (!owner) return null;
+    if (!this.owners.has(owner) && create) this.owners.set(owner, new Map());
+    return this.owners.get(owner) || null;
+  }
+
+  async saveMemory(ownerId, memory) {
+    const bucket = this.#bucket(ownerId, true);
+    if (!bucket || !memory?.id || typeof memory.text !== "string" ||
+        !memory.text.trim()) {
+      return { memory: null, deduped: false, conflicts: [] };
+    }
+    const record = {
+      ...clone(memory),
+      confidenceLevel: classifyMemoryConfidence(memory).level,
+    };
+    const existing = [...bucket.values()].filter((m) => m.id !== record.id);
+    const { duplicates, conflicts } = dedupeMemories([...existing, record]);
+    const dropped = duplicates.find((d) => d.droppedId === record.id);
+    if (dropped) {
+      return {
+        memory: clone(bucket.get(dropped.keptId) || record),
+        deduped: true, conflicts,
+      };
+    }
+    for (const dup of duplicates) {
+      if (dup.keptId === record.id && dup.droppedId) bucket.delete(dup.droppedId);
+    }
+    bucket.delete(record.id);
+    bucket.set(record.id, record);
+    while (bucket.size > MAX_LOCAL_MEMORIES_PER_OWNER) {
+      bucket.delete(bucket.keys().next().value);
+    }
+    return { memory: clone(record), deduped: false, conflicts };
+  }
+
+  async listMemories(ownerId, { limit = 50 } = {}) {
+    const bucket = this.#bucket(ownerId);
+    if (!bucket) return [];
+    return [...bucket.values()].slice(-Math.max(0, limit)).reverse().map(clone);
+  }
+
+  async deleteMemory(ownerId, id) {
+    const bucket = this.#bucket(ownerId);
+    return bucket ? bucket.delete(id) : false;
+  }
+
+  async relevantMemories(ownerId, query, options = {}) {
+    return selectRelevantMemories(
+      await this.listMemories(ownerId, { limit: MAX_LOCAL_MEMORIES_PER_OWNER }),
+      query, options);
+  }
+
+  async summarize(ownerId, options = {}) {
+    return summarizeMemories(
+      await this.listMemories(ownerId, { limit: MAX_LOCAL_MEMORIES_PER_OWNER }),
+      options);
+  }
+
+  async contextBlock(ownerId, query, options = {}) {
+    return buildMemoryContextBlock(
+      await this.listMemories(ownerId, { limit: MAX_LOCAL_MEMORIES_PER_OWNER }),
+      query, options);
+  }
+}
+
+const sharedLocalMemoryStore = new LocalMemoryStore();
+
+export function createMemoryStore(env) {
+  const store = sharedLocalMemoryStore;
+  // Same honesty rule as tasks: a detected binding is reported, but
+  // durability is only claimed once a durable adapter is wired.
+  store.detectedBindings = detectStorageBindings(env);
+  store.durableMemoryBackend = env?.FATEEN_KV ? "kv:_db.js" : null;
   return store;
 }

@@ -88,7 +88,8 @@ test("one step per tick: claim, execute, checkpoint, complete on next tick", asy
   assert.equal(s1.executed, 1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "https://alwakil.pages.dev/api/chat");
-  assert.deepEqual(Object.keys(calls[0].body).sort(), ["background", "guestId", "messages", "stream"]);
+  assert.deepEqual(Object.keys(calls[0].body).sort(), ["background", "guestId", "messages", "specialist", "stream"]);
+  assert.equal(calls[0].body.specialist, "general");
   assert.equal(calls[0].body.stream, false);
   assert.equal(calls[0].body.background, true);
   assert.equal(calls[0].body.guestId, "guest-abc");

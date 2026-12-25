@@ -1,4 +1,4 @@
-/* Audit-fix regressions (v53): history layers, modal inert/focus,
+/* Audit-fix regressions (v54): history layers, modal inert/focus,
    settings search, message identity/sync union, task stale-merge/cap,
    retry idempotency, stream truncation/drain, composer draft,
    attachment race, quota, clear/import guards, SW/legal, magic link,
@@ -159,13 +159,13 @@ test("storage quota notice; message identity minted once", () => {
   assert.ok(app.includes('m.id = "msg-"'));
 });
 
-test("SW versioned precache + legal cache + version unified v53", () => {
+test("SW versioned precache + legal cache + version unified v54", () => {
   for (const needle of ['"/privacy.html"', '"/terms.html"',
-    '"/app.js?v=53"', '"/core-ui.js?v=53"', "alwakil-shell-v53",
+    '"/app.js?v=53"', '"/core-ui.js?v=53"', "alwakil-shell-v54",
     'url.pathname === "/" ? "/index.html" : url.pathname']) {
     assert.ok(sw.includes(needle), `sw missing ${needle}`);
   }
-  assert.ok(html.includes("Fteen · v53"));
+  assert.ok(html.includes("Fteen · v54"));
   assert.ok(!html.includes("?v=23") && !html.includes("?v=52"));
 });
 

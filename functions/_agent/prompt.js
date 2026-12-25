@@ -48,4 +48,6 @@ export const FINAL_ANSWER_NUDGES = {
     "Tool step limit reached. Give your final answer now from the tool results above, in the user's language. Do not call tools. Be honest about anything you could not verify or complete, and cite the URLs you relied on. Never invent a sandbox: link or a retrieval/access date.",
   stalled:
     "You are repeating tool calls without getting new information. Stop calling tools and give your final answer now from the results above, in the user's language. Be honest about anything you could not verify or complete, and cite the URLs you relied on. Never invent a sandbox: link or a retrieval/access date.",
+  budget:
+    "The usage budget for this task is reached. Stop calling tools and give your final answer now from the results above, in the user's language. Be honest about anything you could not verify or complete because of the budget, and cite the URLs you relied on. Never invent a sandbox: link or a retrieval/access date.",
 };
