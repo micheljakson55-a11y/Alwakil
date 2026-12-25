@@ -1097,3 +1097,11 @@ external key or account is **off by default**.
   is used only for multi-step/tool/heavy requests; `AGENT_MODEL_SIMPLE`
   optionally for simple chat. Unset = gemini-3.5-flash-lite for all
   (unchanged); the paid Pro route still wins when it applies.
+
+### 6. Memory view
+- Settings → وكيلك والذاكرة already lists, edits, adds and deletes
+  memories (with server sync). Fixed: it only fetched/showed the newest
+  **50** while chat injects up to **200**, so older memories were
+  invisible and survived "مسح الذاكرة". The view now loads and keeps the
+  full server cap (`MEMORY_VIEW_LIMIT = 200`), and clearing asks for
+  confirmation first (AR/EN).
