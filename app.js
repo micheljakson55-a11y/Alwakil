@@ -48,7 +48,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
-   "usageMini","chatTitle","settingsBack","settingsTitle","settingsPlanName","settingsPlanPoints","settingsPlanFill","settingsThemeValue","settingsLangValue","settingsMemoryValue","notificationStatus","notificationEnableBtn","installStatus",
+   "usageMini","chatTitle","agentStatus","settingsSearchInput","settingsSearchEmpty","settingsPlanPercent","settingsPlanMeta","settingsAgentName","settingsAgentMeta","settingsAgentInitial","identityAgentName","identityAddressingValue","identityResetBtn","usagePointsValue","usageRenewalValue","usageCosts","storageValue","settingsAppLockValue","settingsBack","settingsTitle","settingsPlanName","settingsPlanPoints","settingsPlanFill","settingsThemeValue","settingsLangValue","notificationStatus","notificationEnableBtn","installStatus",
    "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote",
@@ -132,13 +132,14 @@
   /* Companion names offered to a new user inside the one main chat.
      OWNER: replace these three names here only — everything else
      (onboarding choices, Settings, stored value) follows this list. */
-  var COMPANION_NAME_OPTIONS = [
-    { id: "mars", ar: "مارس", en: "Mars" },
-    { id: "larry", ar: "لاري", en: "Larry" },
-    { id: "jali", ar: "جالي", en: "Jali" }
-  ];
+  var AGENT_NAMES={female:["رين","أريل","لورن","إيرس","أليور","لوكا"],male:["إيرون","أودن","تاير","كاسر","فارن","ألدن","تيرون","اندر","ثاير","مايلز","نولان","إليوت","إيفان","آسر","رافل"],neutral:["ميلو","تيو","لوكا","أوري","رين","أريل","إيلان","لورن","إيرس","أليكس"]};
+  var COMPANION_NAME_OPTIONS=[];
+  function namesSimilar(a,b){var x=a.replace(/[إأآ]/g,"ا"),y=b.replace(/[إأآ]/g,"ا");if(x.slice(0,2)===y.slice(0,2))return true;var shared=0;x.split("").forEach(function(c){if(y.indexOf(c)!==-1)shared++;});return shared>=Math.min(x.length,y.length)-1;}
+  function pickAgentNames(addressing){var want=addressing==="female"?[["female",2],["neutral",2]]:addressing==="male"?[["male",2],["neutral",2]]:[["neutral",4]];var out=[];want.forEach(function(part){var pool=AGENT_NAMES[part[0]].slice();for(var i=pool.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var tmp=pool[i];pool[i]=pool[j];pool[j]=tmp;}var got=0;for(var k=0;k<pool.length&&got<part[1];k++){if(out.indexOf(pool[k])!==-1||out.some(function(n){return namesSimilar(n,pool[k]);}))continue;out.push(pool[k]);got++;}for(var m=0;m<pool.length&&got<part[1];m++){if(out.indexOf(pool[m])===-1){out.push(pool[m]);got++;}}});for(var i=out.length-1;i>0;i--){var j=Math.floor(Math.random()*(i+1));var tmp=out[i];out[i]=out[j];out[j]=tmp;}return out.slice(0,4);}
   delete prefs.persona; /* legacy selectable personalities removed: only فطين */
   prefs.companionName = typeof prefs.companionName === "string" ? prefs.companionName.slice(0, 40) : "";
+  prefs.addressing = ["female","male","neutral"].indexOf(prefs.addressing) !== -1 ? prefs.addressing : "";
+  prefs.identityDone = prefs.identityDone === true || !!prefs.companionName;
   prefs.chatIntroDone = prefs.chatIntroDone === true;
   prefs.chatIntroStep = prefs.chatIntroStep === "choose" ? "choose" : "name";
   prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
@@ -338,6 +339,12 @@
     if (els.settingsPlanName) els.settingsPlanName.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
     if (els.settingsPlanPoints) els.settingsPlanPoints.textContent = label;
     if (els.settingsPlanFill) els.settingsPlanFill.style.width = pct + "%";
+    if (els.settingsPlanPercent) els.settingsPlanPercent.textContent=t("usagePercent").replace("{percent}",fmtNum(pct));
+    var resetTxt=""; if(pts.resetsAt){try{resetTxt=t("renewal")+" "+new Intl.DateTimeFormat(prefs.lang==="ar"?"ar":"en",{dateStyle:"medium",timeStyle:"short"}).format(new Date(pts.resetsAt));}catch(e){}}
+    if(els.settingsPlanMeta)els.settingsPlanMeta.textContent=resetTxt+(resetTxt?" · ":"")+t("extraBalance")+": "+t("noExtraBalance");
+    if(els.usagePointsValue)els.usagePointsValue.textContent=label;
+    if(els.usageRenewalValue)els.usageRenewalValue.textContent=resetTxt||"—";
+    if(els.usageCosts&&els.pointsCosts)els.usageCosts.innerHTML=els.pointsCosts.innerHTML;
     if (els.sidebarPlan) {
       els.sidebarPlan.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
     }
@@ -563,6 +570,13 @@
     if (els.settingsThemeValue) els.settingsThemeValue.textContent =
       t(prefs.theme === "light" ? "themeLight" : "themeDark");
     renderNotificationSettings();
+    if(els.settingsAgentName)els.settingsAgentName.textContent=companionName();
+    if(els.settingsAgentInitial)els.settingsAgentInitial.textContent=companionName().slice(0,1);
+    if(els.settingsAgentMeta)els.settingsAgentMeta.textContent=t("agentCard")+" · "+t("memoriesCount").replace("{count}",String((prefs.memories||[]).length));
+    if(els.identityAgentName)els.identityAgentName.textContent=companionName();
+    if(els.identityAddressingValue)els.identityAddressingValue.textContent=prefs.addressing?t("addressing"+prefs.addressing.charAt(0).toUpperCase()+prefs.addressing.slice(1)):t("addressingNeutral");
+    if(els.settingsAppLockValue)els.settingsAppLockValue.textContent=t("notAvailableYet");
+    if(els.storageValue&&navigator.storage&&navigator.storage.estimate){navigator.storage.estimate().then(function(e){if(els.storageValue)els.storageValue.textContent=e&&e.usage!=null?(Math.round(e.usage/1024/102.4)/10)+" MB":t("storageUnknown");}).catch(function(){if(els.storageValue)els.storageValue.textContent=t("storageUnknown");});}else if(els.storageValue)els.storageValue.textContent=t("storageUnknown");
     if (settingsPage !== "root") {
       var page = $("settingsPage-" + settingsPage);
       if (page && els.settingsTitle) els.settingsTitle.textContent = t(page.getAttribute("data-settings-title"));
@@ -671,31 +685,13 @@
     prefs.companionName = String(name || "").trim().slice(0, 40);
     savePrefs(); renderCompanion(); renderMessages();
   }
-  function renderCompanion() {
-    if (els.companionSelect) {
-      els.companionSelect.textContent = "";
-      var def = document.createElement("option"); def.value = ""; def.textContent = t("appName");
-      els.companionSelect.appendChild(def);
-      COMPANION_NAME_OPTIONS.forEach(function (opt) {
-        var o = document.createElement("option"); o.value = companionOptionName(opt);
-        o.textContent = companionOptionName(opt); els.companionSelect.appendChild(o);
-      });
-      if (prefs.companionName && ![].some.call(els.companionSelect.options, function(o){return o.value===prefs.companionName;})) {
-        var cur = document.createElement("option"); cur.value = prefs.companionName; cur.textContent = prefs.companionName;
-        els.companionSelect.appendChild(cur);
-      }
-      els.companionSelect.value = prefs.companionName;
-    }
-    /* Brand stays فطين always; companion name lives in chat/topbar/thinking. */
-    document.querySelectorAll(".brand-text strong").forEach(function (el) { el.textContent = t("appName"); });
-    renderChatIntro();
-  }
+  function renderCompanion(){if(els.companionSelect){els.companionSelect.textContent="";var o=document.createElement("option");o.value=prefs.companionName;o.textContent=companionName();els.companionSelect.appendChild(o);els.companionSelect.value=prefs.companionName;}document.querySelectorAll(".brand-text strong").forEach(function(el){el.textContent=t("appName");});renderChatIntro();renderSettingsChrome();renderAgentStatus();}
   function chatIntroNeeded() {
     var chat = activeChat();
-    return !prefs.chatIntroDone && !(chat && chat.messages.length);
+    return !prefs.identityDone && !prefs.chatIntroDone && !(chat && chat.messages.length);
   }
   function finishChatIntro(greet) {
-    prefs.chatIntroDone = true; savePrefs(); renderChatIntro(); updateSendState();
+    prefs.chatIntroDone = true; if(prefs.companionName)prefs.identityDone=true; savePrefs(); renderChatIntro(); updateSendState();
     if (greet) {
       var chat = activeChat();
       var hello = (prefs.memoryName ? prefs.memoryName + "، " : "") + t("introGreeting");
@@ -704,52 +700,30 @@
       chat.updatedAt = Date.now(); saveChats(); renderMessages({ scroll: "bottom" });
     }
   }
-  function renderChatIntro() {
-    if (!els.chatIntro) return;
-    var needed = chatIntroNeeded();
-    els.chatIntro.hidden = !needed;
-    if (els.suggestions) els.suggestions.hidden = needed;
-    if (!needed) { els.chatIntro.textContent = ""; return; }
-    els.chatIntro.textContent = "";
-    var img = document.createElement("img"); img.src = "/character.png"; img.alt = ""; img.width = 54; img.height = 57;
-    var h = document.createElement("h3");
-    var desc = document.createElement("p");
-    els.chatIntro.append(img, h, desc);
-    if (prefs.chatIntroStep !== "choose") {
-      h.textContent = t("introAskNameTitle"); desc.textContent = t("introAskName");
-      var row = document.createElement("div"); row.className = "chat-intro-row";
-      var input = document.createElement("input"); input.className = "input"; input.type = "text";
-      input.maxLength = 60; input.autocomplete = "name"; input.placeholder = t("introNamePlaceholder");
-      input.value = prefs.memoryName || ""; input.setAttribute("aria-label", t("introAskName"));
-      var btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-primary";
-      btn.textContent = t("introContinue");
-      var go = function () {
-        prefs.memoryName = input.value.trim().slice(0, 60);
-        prefs.chatIntroStep = "choose"; savePrefs();
-        if (els.memoryName) els.memoryName.value = prefs.memoryName;
-        renderProfile(); renderChatIntro();
-      };
-      btn.addEventListener("click", go);
-      input.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } });
-      row.append(input, btn); els.chatIntro.appendChild(row);
-    } else {
-      h.textContent = t("introChooseTitle"); desc.textContent = t("introChooseDesc");
-      var names = document.createElement("div"); names.className = "chat-intro-names";
-      COMPANION_NAME_OPTIONS.forEach(function (opt) {
-        var b = document.createElement("button"); b.type = "button";
-        b.textContent = companionOptionName(opt);
-        b.addEventListener("click", function () {
-          prefs.companionName = companionOptionName(opt); savePrefs(); renderCompanion();
-          finishChatIntro(true);
-        });
-        names.appendChild(b);
-      });
-      els.chatIntro.appendChild(names);
-    }
-    var skip = document.createElement("button"); skip.type = "button"; skip.className = "chat-intro-skip";
-    skip.textContent = t("introSkip");
-    skip.addEventListener("click", function () { finishChatIntro(false); });
-    els.chatIntro.appendChild(skip);
+  function renderChatIntro(){
+    if(!els.chatIntro)return;var needed=chatIntroNeeded();els.chatIntro.hidden=!needed;
+    if(els.suggestions)els.suggestions.hidden=needed;
+    if(!needed){els.chatIntro.textContent="";return;}
+    els.chatIntro.textContent="";
+    var h=document.createElement("h3");h.textContent=t("addressingTitle");
+    var desc=document.createElement("p");desc.textContent=t("addressingDesc");els.chatIntro.append(h,desc);
+    var row=document.createElement("div");row.className="chat-intro-row";
+    var input=document.createElement("input");input.className="input";input.type="text";input.maxLength=60;input.autocomplete="name";input.placeholder=t("introNamePlaceholder");input.value=prefs.memoryName||"";input.setAttribute("aria-label",t("ftueName"));row.appendChild(input);els.chatIntro.appendChild(row);
+    var choices=document.createElement("div");choices.className="identity-choices";choices.setAttribute("role","radiogroup");
+    var namesBox=document.createElement("div");namesBox.hidden=true;
+    var namesTitle=document.createElement("h3");namesTitle.textContent=t("identityNameTitle");
+    var namesDesc=document.createElement("p");namesDesc.textContent=t("identityNameDesc");
+    var names=document.createElement("div");names.className="identity-names";namesBox.append(namesTitle,namesDesc,names);
+    ["female","male","neutral"].forEach(function(kind){
+      var b=document.createElement("button");b.type="button";b.setAttribute("role","radio");b.setAttribute("aria-checked",prefs.addressing===kind?"true":"false");b.classList.toggle("is-selected",prefs.addressing===kind);b.textContent=t("addressing"+kind.charAt(0).toUpperCase()+kind.slice(1));
+      b.addEventListener("click",function(){
+        prefs.addressing=kind;prefs.memoryName=input.value.trim().slice(0,60);savePrefs();
+        choices.querySelectorAll("button").forEach(function(x){x.classList.remove("is-selected");x.setAttribute("aria-checked","false");});
+        b.classList.add("is-selected");b.setAttribute("aria-checked","true");names.textContent="";
+        pickAgentNames(kind).forEach(function(name){var nb=document.createElement("button");nb.type="button";nb.textContent=name;nb.addEventListener("click",function(){prefs.companionName=name;prefs.identityDone=true;prefs.chatIntroDone=true;prefs.memoryName=input.value.trim().slice(0,60);savePrefs();if(els.memoryName)els.memoryName.value=prefs.memoryName;renderProfile();renderCompanion();finishChatIntro(true);});names.appendChild(nb);});
+        namesBox.hidden=false;
+      });choices.appendChild(b);
+    });els.chatIntro.append(choices,namesBox);
   }
   function normMemory(v) { return String(v || "").toLowerCase().replace(/[\u064B-\u065F\u0640]/g, "").replace(/[إأآ]/g, "ا").replace(/\s+/g, " ").trim(); }
 
@@ -2291,16 +2265,6 @@
       wrap.appendChild(atts);
     }
 
-    if (msg.role === "assistant" && msg.status === "streaming") {
-      var head = document.createElement("div"); head.className = "thinking-head";
-      var cimg = document.createElement("img"); cimg.src = "/character.png"; cimg.alt = ""; cimg.width = 30; cimg.height = 32;
-      var cname = document.createElement("strong"); cname.textContent = companionName();
-      var cstatus = document.createElement("span"); cstatus.className = "thinking-status";
-      cstatus.textContent = msg.task && !isTerminalTask(msg.task.status)
-        ? t(taskStatusKey(msg.task.status))
-        : t(msg.content ? "statusWriting" : "statusThinking");
-      head.append(cimg, cname, cstatus); wrap.appendChild(head);
-    }
     if (msg.role === "assistant" && msg.backgroundTaskId && msg.task) {
       /* Background task card inside the conversation, with inline
          cancel/approve/resume actions (buildServerTask). */
@@ -2857,6 +2821,9 @@
     if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; use it naturally when introducing yourself, while Fteen remains the product/agent.");
     if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
       prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
+    if(prefs.addressing==="female")parts.push("Address the user in Arabic with feminine grammar.");
+    else if(prefs.addressing==="male")parts.push("Address the user in Arabic with masculine grammar.");
+    else parts.push("Use gender-neutral Arabic phrasing; do not assume the user's gender.");
     if (prefs.memoryName.trim()) parts.push("The user's name is " + prefs.memoryName.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) + ".");
     var styles = {
       concise: "Reply concisely and directly.",
@@ -2870,24 +2837,21 @@
     return parts.join(" ");
   }
 
+  var agentStatusTimer=null;
+  function agentStatusKey(){var chat=activeChat(),last=chat&&chat.messages[chat.messages.length-1];var task=(last&&last.task)||(typeof activeBackgroundTask==="function"?activeBackgroundTask():null);
+    if(task&&task.status==="waiting")return"statusWaiting";
+    if(task&&!isTerminalTask(task.status)){var tool=String(task.tool||"").toLowerCase();var stepLabel=String(taskCurrentStepLabel(task)||"").toLowerCase();
+      if(/search|fetch|browser_open|browser_inspect|browser_page|browser_screenshot/.test(tool))return"statusSearching";
+      if(/browser_click|browser_type|run_code|create_file|gmail_send|gmail_create|gmail_delete|gmail_trash|calendar_create|calendar_update|calendar_delete|drive_create|drive_update|drive_trash|drive_delete|schedule_create|schedule_cancel/.test(tool))return"statusExecuting";
+      if(/gmail|calendar|drive|schedule/.test(tool))return"statusProcessing";
+      if(task.status==="planning"||/analy|plan|تحليل|تخطيط/.test(stepLabel))return"statusAnalyzing";
+      return"statusExecuting";}
+    if(task&&task.status==="completed"&&generating)return"statusDone";
+    if(!generating)return"";return last&&last.content?"statusWriting":"statusThinking";}
+  function renderAgentStatus(){if(!els.agentStatus)return;var key=currentView==="chat"?agentStatusKey():"";els.agentStatus.hidden=!key;els.agentStatus.textContent=key?t(key)+"…":"";document.body.classList.toggle("agent-working",!!key);}
+  function flashAgentDone(){if(!els.agentStatus||currentView!=="chat")return;els.agentStatus.hidden=false;els.agentStatus.textContent=t("statusDone");clearTimeout(agentStatusTimer);agentStatusTimer=setTimeout(renderAgentStatus,2400);}
   var thinkingTimer = null, thinkingPhase = 0;
-  function setGenerating(on) {
-    generating = on;
-    if (on) {
-      stopDictation(); thinkingPhase = 0;
-      clearInterval(thinkingTimer);
-      thinkingTimer = setInterval(function () {
-        thinkingPhase++;
-        var chat = activeChat(), last = chat && chat.messages[chat.messages.length - 1];
-        var key = last && last.content ? "statusWriting" : (thinkingPhase % 2 ? "statusAnalyzing" : "statusThinking");
-        var label = last && last.task && !isTerminalTask(last.task.status)
-          ? t(taskStatusKey(last.task.status)) : t(key);
-        document.querySelectorAll(".thinking-status").forEach(function (el) { el.textContent = label; });
-        if (els.liveStatus) els.liveStatus.textContent = companionName() + " " + label + "…";
-      }, 1600);
-    } else { clearInterval(thinkingTimer); thinkingTimer = null; }
-    updateSendState();
-  }
+  function setGenerating(on){generating=on;if(on){stopDictation();clearTimeout(agentStatusTimer);}renderAgentStatus();updateSendState();}
   /* Composer has exactly three actions: + on one side, mic beside send
      on the other. Send stays visible (quiet/disabled when empty) so the
      layout never jumps; while generating it becomes the stop square. */
@@ -3080,7 +3044,7 @@
     chat.updatedAt = Date.now();
     saveChats(); renderMessages({ scroll: "bottom" });
     setGenerating(true);
-    els.liveStatus.textContent = companionName() + " " + t("statusThinking") + "…";
+    renderAgentStatus();
     abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
 
     var history = chat.messages
@@ -3219,7 +3183,7 @@
           '[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
       }
       if (streamNode && assistant.content) {
-        streamNode.className = "msg-body md"; streamNode.dir = "auto";
+        streamNode.className = "msg-body md"; renderAgentStatus(); streamNode.dir = "auto";
         streamNode.innerHTML = renderMarkdown(assistant.content);
         if (!reducedMotion()) updateFadeLedger(streamNode);
       }
@@ -3298,7 +3262,7 @@
       updateStreamingTaskDom(chat, assistant);
       saveChats();
       var announce = task.message || taskCurrentStepLabel(task) || t(taskStatusKey(task.status));
-      if (els.liveStatus) els.liveStatus.textContent = announce;
+      if (els.liveStatus) els.liveStatus.textContent = announce; renderAgentStatus();
     }
     function onArtifactEvent(rawArtifact) {
       var artifact = sanitizeArtifact(rawArtifact, false);
@@ -3419,7 +3383,7 @@
     }).then(function () {
       abortController = null;
       activeStreamStop = null;
-      setGenerating(false);
+      setGenerating(false); if(assistant.status!=="error")flashAgentDone();
       chat.updatedAt = Date.now();
       saveChats(); savePrefs(); renderHistory(); renderMessages(); renderUsage();
       if (assistant.status === "done" && !reducedMotion() && fadeChunks.length) {
@@ -4095,6 +4059,7 @@
       els.chatTitle.textContent = companionName(); els.chatTitle.title = companionName();
     els.chatScroll.classList.toggle("has-messages", !!(chat && chat.messages.length));
     }
+    renderAgentStatus();
     if (els.skipLink) {
       els.skipLink.href = currentView === "chat" ? "#composerInput"
         : currentView === "ideas" ? "#ideasTitle" : currentView === "schedules" ? "#schedulesTitle"
@@ -4397,6 +4362,24 @@
     btn.addEventListener("click", function () { showSettingsPage(btn.getAttribute("data-settings-page")); });
   });
   if (els.settingsBack) els.settingsBack.addEventListener("click", function () { showSettingsPage("root"); });
+  if (els.settingsSearchInput) els.settingsSearchInput.addEventListener("input", function(){
+    var q=els.settingsSearchInput.value.trim().toLowerCase(); var any=false;
+    document.querySelectorAll("[data-settings-group]").forEach(function(group){
+      var groupAny=false;
+      group.querySelectorAll(".settings-row,.settings-agent-card").forEach(function(row){
+        var hit=!q || row.textContent.toLowerCase().indexOf(q)!==-1;
+        row.hidden=!hit; if(hit)groupAny=true;
+      });
+      group.hidden=!groupAny; if(groupAny)any=true;
+    });
+    var plan=document.querySelector(".settings-plan"); if(plan)plan.hidden=!!q;
+    if(els.settingsSearchEmpty)els.settingsSearchEmpty.hidden=any||!q;
+  });
+  if (els.identityResetBtn) els.identityResetBtn.addEventListener("click", function(){
+    if(!window.confirm(t("identityResetConfirm")))return;
+    prefs.identityDone=false;prefs.chatIntroDone=false;prefs.companionName="";prefs.addressing="";
+    savePrefs();closePanels(true);closeSidebar();showFtue("personal");renderIdentitySetup();
+  });
   document.querySelectorAll("[data-theme-choice]").forEach(function (btn) {
     btn.addEventListener("click", function () { setTheme(btn.getAttribute("data-theme-choice")); });
   });
@@ -4540,7 +4523,7 @@
       /* guest id deliberately NOT exported: it is the future account-claim
          key and must never leave this device. */
       prefs: { lang: prefs.lang, theme: prefs.theme,
-               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, timezone: prefs.timezone, memories: prefs.memories },
+               memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, addressing: prefs.addressing, identityDone: prefs.identityDone, timezone: prefs.timezone, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
           messages: c.messages.filter(function (m) {
@@ -4658,6 +4641,8 @@
             && !prefs.memoryStyle)
           prefs.memoryStyle = data.prefs.memoryStyle;
         if (typeof data.prefs.companionName === "string" && !prefs.companionName) prefs.companionName = data.prefs.companionName.slice(0, 40);
+        if(["female","male","neutral"].indexOf(data.prefs.addressing)!==-1&&!prefs.addressing)prefs.addressing=data.prefs.addressing;
+        if(prefs.companionName)prefs.identityDone=true;
         if (Array.isArray(data.prefs.memories)) data.prefs.memories.slice(0, 50).forEach(function (m) {
           if (m && typeof m.text === "string") addMemory(m.text);
         });
@@ -4971,11 +4956,35 @@
     renderCompanion(); renderMessages({ scroll: "bottom" });
     scrollToBottom();
   }
+  var identityDraft={addressing:"",name:""};
+  function renderIdentitySetup(){
+    identityDraft={addressing:"",name:""};
+    var finish=$("ftueFinishBtn"); if(finish)finish.disabled=true;
+    var block=$("identityNameBlock"); if(block)block.hidden=true;
+    document.querySelectorAll("#addressingChoices [data-addressing]").forEach(function(btn){
+      btn.classList.remove("is-selected");btn.setAttribute("aria-checked","false");
+      btn.onclick=function(){
+        identityDraft.addressing=btn.getAttribute("data-addressing");identityDraft.name="";
+        document.querySelectorAll("#addressingChoices [data-addressing]").forEach(function(x){x.classList.toggle("is-selected",x===btn);x.setAttribute("aria-checked",x===btn?"true":"false");});
+        var names=$("identityNames");names.textContent="";
+        pickAgentNames(identityDraft.addressing).forEach(function(name){
+          var nb=document.createElement("button");nb.type="button";nb.setAttribute("role","radio");nb.setAttribute("aria-checked","false");nb.textContent=name;
+          nb.addEventListener("click",function(){identityDraft.name=name;names.querySelectorAll("button").forEach(function(x){x.classList.toggle("is-selected",x===nb);x.setAttribute("aria-checked",x===nb?"true":"false");});if(finish)finish.disabled=false;});
+          names.appendChild(nb);
+        });
+        if(block)block.hidden=false;
+      };
+    });
+  }
+  function startIdentityOrFinish(){
+    if(prefs.identityDone){finishFtue();return;}
+    ftueScreen("personal");renderIdentitySetup();
+  }
   function bindFtue() {
     if (!els.ftue) return;
     var on = function (id, fn) { var el = $(id); if (el) el.addEventListener("click", fn); };
-    on("ftueStartBtn", finishFtue);
-    on("landingGuestBtn", finishFtue); /* guest is the primary path: straight to chat, no extra steps */
+    on("ftueStartBtn", startIdentityOrFinish);
+    on("landingGuestBtn", startIdentityOrFinish);
     on("landingGoogleBtn", function () { showAuthSoon("landingAuthStatus"); });
     on("ftueGoogleBtn", function () { showAuthSoon("ftueAuthStatus"); });
     [["ftueAuthForm", "ftueAuthStatus"], ["landingAuthForm", "landingAuthStatus"]].forEach(function (pair) {
@@ -4986,14 +4995,20 @@
     window.addEventListener("pageshow", function (e) { if (e.persisted) clearAuthFields(); });
     on("ftueReturnBtn", finishFtue);
     on("ftueDiscoverBtn", function () { scrollLandingTo("landingDiscover"); });
-    on("ftueGuestBtn", function () { ftueScreen("personal"); });
-    on("ftueSkipBtn", finishFtue);
+    on("ftueGuestBtn", startIdentityOrFinish);
+    on("ftueSkipBtn", function(){
+      /* Explicit skip = neutral addressing, no invented agent name. */
+      if(!prefs.identityDone){prefs.addressing="neutral";prefs.identityDone=true;prefs.chatIntroDone=true;savePrefs();}
+      finishFtue();
+    });
     on("ftueFinishBtn", function () {
+      if(!identityDraft.addressing||!identityDraft.name)return;
       if (els.ftueName) prefs.memoryName = els.ftueName.value.trim().slice(0, 60);
-      if (els.ftueStyle) prefs.memoryStyle = els.ftueStyle.value;
+      prefs.addressing=identityDraft.addressing;
+      prefs.companionName=identityDraft.name;
+      prefs.identityDone=true;prefs.chatIntroDone=true;
       els.memoryName.value = prefs.memoryName;
-      els.memoryStyle.value = prefs.memoryStyle;
-      savePrefs(); renderProfile();
+      savePrefs(); renderProfile(); renderCompanion();
       finishFtue();
     });
     on("ftueLangToggle", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });

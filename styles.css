@@ -1347,3 +1347,32 @@ html[dir="rtl"] .settings-chev{transform:scaleX(-1)}
   .sidebar:hover .profile-meta,.sidebar:focus-within .profile-meta,body.sidebar-pinned .sidebar .profile-meta{display:flex}
 }
 @media(min-width:900px) and (prefers-reduced-motion:reduce){.sidebar{transition:none}}
+
+/* Settings v51: five groups, agent identity, live status */
+.chat-heading{flex:1;min-width:0;text-align:center}
+.chat-heading .chat-title{padding-inline:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-status{margin:1px 0 0;font-size:12.5px;line-height:1.25;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agent-status[hidden]{display:none}
+.settings-plan-top{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.settings-plan-top small{color:var(--muted);font-size:13px;white-space:nowrap}
+#settingsPlanMeta{color:var(--faint);font-size:12.5px;line-height:1.5}
+.settings-agent-card{display:flex;align-items:center;gap:14px;width:100%;text-align:start;background:var(--surface-2);border:1px solid var(--border);border-radius:26px;padding:18px;margin-bottom:12px;color:var(--text);font:inherit;cursor:pointer}
+.settings-agent-mark{width:52px;height:52px;border-radius:50%;display:grid;place-items:center;background:var(--accent);color:var(--accent-ink);font-size:22px;font-weight:700;flex:none}
+.settings-agent-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.settings-agent-main strong{font-size:19px}.settings-agent-main small{color:var(--muted);font-size:13.5px}
+.settings-search{position:sticky;bottom:calc(8px + var(--safe-bottom,0px));z-index:3;display:flex;align-items:center;gap:10px;margin-top:26px;padding:8px 16px;min-height:56px;border-radius:999px;background:color-mix(in srgb,var(--surface-3,var(--surface-2)) 92%,transparent);border:1px solid var(--border);backdrop-filter:blur(14px);box-shadow:0 10px 32px rgba(0,0,0,.28)}
+.settings-search svg{width:22px;height:22px;flex:none;color:var(--muted)}
+.settings-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:16px}
+.settings-note{color:var(--muted);line-height:1.75;margin:4px 6px 18px;font-size:15px}
+.settings-mini-title{margin:6px 0 8px;font-size:16px}
+.settings-identity{margin-top:16px;display:flex;flex-direction:column;gap:12px}
+.identity-choices{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0 20px}
+.identity-choices button,.identity-names button{min-height:54px;border-radius:16px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--text);font:inherit;font-size:16px;cursor:pointer;padding:8px}
+.identity-choices button.is-selected,.identity-names button.is-selected{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.identity-names{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0 20px}
+.identity-names button{font-size:19px;font-weight:600}
+.identity-title{font-size:22px;margin:22px 0 6px}
+.chat-intro .identity-choices{grid-template-columns:1fr}
+@media(min-width:560px){.chat-intro .identity-choices{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:640px){.identity-choices{grid-template-columns:1fr}.settings-agent-card{padding:16px;border-radius:24px}.settings-search{margin-inline:0}}
+#settingsRoot{padding-bottom:86px}

@@ -172,7 +172,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
   const css = read("styles.css");
   const sw = read("sw.js");
   // Script order: core-ui before app, both deferred.
-  assert.ok(html.indexOf('src="core-ui.js"') < html.indexOf('src="app.js?v=50"'));
+  assert.ok(html.indexOf('src="core-ui.js"') < html.indexOf('src="app.js?v=51"'));
   for (const id of ["searchBtn", "searchPanel", "searchInput",
                     "searchResults", "emptyGreeting"]) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
@@ -210,7 +210,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     assert.ok(css.includes(cls), `css missing ${cls}`);
   }
   // SW bumped and precaches the new shell script.
-  assert.match(sw, /alwakil-shell-v50/);
+  assert.match(sw, /alwakil-shell-v51/);
   assert.ok(sw.includes('"/core-ui.js"'));
 });
 

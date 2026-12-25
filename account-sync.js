@@ -81,6 +81,9 @@
       .slice(0, 50);
     delete prefs.model; /* model routing is internal */
     if (!prefs.memoryName && remote.prefs) prefs.memoryName = remote.prefs.memoryName || "";
+    if(!prefs.companionName&&remote.prefs)prefs.companionName=remote.prefs.companionName||"";
+    if(!prefs.addressing&&remote.prefs)prefs.addressing=remote.prefs.addressing||"";
+    if(prefs.companionName)prefs.identityDone=true;
     if (JSON.stringify(prefs) !== JSON.stringify(local.prefs)) { save(KEYS.prefs, prefs); changed = true; }
     return changed;
   }
