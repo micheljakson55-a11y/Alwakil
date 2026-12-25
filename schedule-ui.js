@@ -151,7 +151,7 @@
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=71"
+          icon: "/icons/icon-192.png?v=72"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -160,7 +160,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=71"
+            icon: "/icons/icon-192.png?v=72"
           }).catch(show);
         } else show();
       }).catch(show);
@@ -183,13 +183,18 @@
   function load(runDue) {
     if (!app() || state.loading) return Promise.resolve(false);
     state.loading = true;
-    var step = runDue
-      ? app().apiJson("/api/schedules", { method: "POST",
-          body: { action: "run_due", guestId: app().guestId() } })
-          .catch(function () { return null; })
-      : Promise.resolve(null);
-    return step.then(function () {
-      return app().apiJson("/api/schedules", {});
+    var ensure = typeof app().ensureBoundSession === "function"
+      ? app().ensureBoundSession()
+      : Promise.resolve();
+    return ensure.then(function () {
+      var step = runDue
+        ? app().apiJson("/api/schedules", { method: "POST",
+            body: { action: "run_due", guestId: app().guestId() } })
+            .catch(function () { return null; })
+        : Promise.resolve(null);
+      return step.then(function () {
+        return app().apiJson("/api/schedules", {});
+      });
     }).then(function (data) {
       state.schedules = Array.isArray(data.schedules) ? data.schedules : [];
       state.notifications = Array.isArray(data.notifications)
@@ -211,9 +216,15 @@
   }
 
   function action(body) {
-    return app().apiJson("/api/schedules", {
-      method: "POST",
-      body: Object.assign({ guestId: app().guestId() }, body)
+    if (!app()) return Promise.reject(new Error("app unavailable"));
+    var ensure = typeof app().ensureBoundSession === "function"
+      ? app().ensureBoundSession()
+      : Promise.resolve();
+    return ensure.then(function () {
+      return app().apiJson("/api/schedules", {
+        method: "POST",
+        body: Object.assign({ guestId: app().guestId() }, body)
+      });
     });
   }
 

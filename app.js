@@ -811,6 +811,7 @@
           (err.status === 403 && code === "guest_mismatch")) ||
           (opts && opts._sessionRetried) || typeof ensureSession !== "function") throw err;
       try { localStorage.removeItem("fateen_session_exp_v1"); } catch (e) { /* ignore */ }
+      sessionVerifiedThisLoad = false;
       return ensureSession(true).then(function () {
         return apiJsonOnce(path, Object.assign({}, opts || {}, { _sessionRetried: true }));
       }, function () { throw err; });
@@ -820,7 +821,11 @@
     opts = opts || {};
     var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = controller ? setTimeout(function () { controller.abort(); }, opts.timeoutMs || 15000) : null;
-    var init = { method: opts.method || "GET", headers: { "Accept": "application/json" } };
+    var init = {
+      method: opts.method || "GET",
+      headers: { "Accept": "application/json" },
+      credentials: "same-origin"
+    };
     if (opts.body !== undefined) {
       init.headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(opts.body);
@@ -1552,7 +1557,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=71";
+        frame.src = "/preview?v=72";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -4039,6 +4044,7 @@
      key is configured. A 401 session_required from /api/chat refreshes
      the session once and retries, so flipping the flag mid-visit works. */
   var SESSION_STAMP_KEY = "fateen_session_exp_v1";
+  var sessionVerifiedThisLoad = false;
   var TURNSTILE_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
   var appConfig = null, appConfigPromise = null, turnstilePromise = null;
   function loadAppConfig(force) {
@@ -4122,6 +4128,7 @@
       return res.json();
     }).then(function (data) {
       var exp = Date.parse(data && data.expiresAt);
+      sessionVerifiedThisLoad = true;
       try { localStorage.setItem(SESSION_STAMP_KEY, String(isFinite(exp) ? exp : Date.now() + 3600000)); }
       catch (e) { /* storage full/blocked: cookie still works */ }
     });
@@ -4237,6 +4244,7 @@
            duplicate work or double points charge can occur. */
         if (code !== "session_required" && code !== "guest_mismatch") return res;
         try { localStorage.removeItem(SESSION_STAMP_KEY); } catch (e) { /* ignore */ }
+        sessionVerifiedThisLoad = false;
         return ensureSession(true, signal).then(send);
       });
     });
@@ -6024,6 +6032,13 @@
 
   window.FATEEN_APP = {
     apiJson: apiJson,
+    ensureBoundSession: function () {
+      if (sessionVerifiedThisLoad && sessionStampValid()) return Promise.resolve();
+      return loadAppConfig(false).then(function (cfg) {
+        if (cfg && cfg.turnstileSiteKey && sessionStampValid()) return;
+        return ensureSession(true);
+      });
+    },
     guestId: function () { return guest.id; },
     prefs: function () { return prefs; },
     savePrefs: savePrefs,

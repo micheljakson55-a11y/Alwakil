@@ -386,6 +386,7 @@ test("agent: Gemini tool loop feeds untrusted results back, emits events", async
     systemPrompt: "sys",
     messages: [{ role: "user", content: "weather?" }],
     fetchImpl,
+    allTools: true,
     onEvent: (e) => events.push(e),
   });
 

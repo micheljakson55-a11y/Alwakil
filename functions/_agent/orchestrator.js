@@ -167,6 +167,7 @@ import {
   inspectUntrustedText, PROMPT_INJECTION_GUARD,
 } from "../_security/prompt-injection.js";
 import { skillContext, selectSkills } from "./skills.js";
+import { selectToolDeclarations } from "./tool-selection.js";
 import { runOpenAiToolLoop } from "./openai-tool-engine.js";
 import { createApprovalRequest } from "../_tools/approval-requests.js";
 import { createDecisionCard } from "../_tools/decision-cards.js";
@@ -596,7 +597,7 @@ export async function runAgent(opts = {}) {
   const browserCleanupTimeoutMs = clampInt(
     opts.browserCleanupTimeoutMs, DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS, 50, 30_000
   );
-  const declarations = geminiFunctionDeclarations(env, registry);
+  const allDeclarations = geminiFunctionDeclarations(env, registry);
   // Attachments are untrusted third-party content (a PDF/image/text
   // file can carry embedded instructions): frame them explicitly,
   // with sanitized names only — never the bytes — in the prompt.
@@ -613,6 +614,19 @@ export async function runAgent(opts = {}) {
   // create_file below and enables the deterministic rescue, so the
   // deliverable lands as a downloadable artifact, never pasted code.
   const fileDeliverable = detectFileDeliverable(messages);
+  const lastUserContent = [...(messages || [])].reverse().find((m) => m?.role === "user")?.content || "";
+  const allToolNames = allDeclarations.map((d) => d.name);
+  const selectedSkills = selectSkills(lastUserContent, { enabledTools: allToolNames });
+  const toolSelection = selectToolDeclarations(allDeclarations, {
+    messages,
+    selectedSkills,
+    fileDeliverable,
+    connectorContext,
+    scheduleContext,
+    hasActiveProject: Boolean(projectContext),
+    allTools: opts.allTools === true,
+  });
+  const declarations = toolSelection.declarations;
   const createFileDeclared = declarations.some((d) => d.name === "create_file");
   // Output budgets (gemini.js agentGenerationConfig): file rounds get
   // the large budget so create_file arguments are not cut off.
@@ -624,9 +638,8 @@ export async function runAgent(opts = {}) {
   // Set once Gemini rejects a payload carrying thinkingConfig (a model
   // without thinking support): later calls omit it.
   let thinkingDisabled = false;
-  const selectedSkills = selectSkills([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)});
   const agentSystemPrompt = composeAgentSystemPrompt(
-    `${systemPrompt || ""}${attachmentGuard}${skillContext([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)})}`, {
+    `${systemPrompt || ""}${attachmentGuard}${skillContext(lastUserContent, { enabledTools: declarations.map((d) => d.name) })}`, {
     maxSteps,
     maxToolCalls,
     toolNames: declarations.map((d) => d.name),
@@ -646,6 +659,12 @@ export async function runAgent(opts = {}) {
       ? { detectedStorageBindings: taskStore.detectedBindings }
       : {}),
     toolsAvailable: declarations.map((d) => d.name),
+    toolsSelection: {
+      total: toolSelection.total,
+      declared: toolSelection.declared,
+      dropped: toolSelection.droppedNames.length,
+      filtered: toolSelection.filtered,
+    },
     specialist,
     skills: selectedSkills.map(x=>({id:x.id,version:x.version})),
     limits: {
@@ -684,6 +703,24 @@ export async function runAgent(opts = {}) {
       onEvent?.({ type: "task", taskId: task.id, at: task.updatedAt, ...event });
     } catch {
       /* a broken event consumer must not break the task */
+    }
+    if (typeof opts.onStepLog === "function" && event?.event === "step" && event?.status === "completed") {
+      try {
+        opts.onStepLog({
+          evt: "agent_step",
+          taskId: task.id,
+          step: event.step ?? null,
+          phase: event.phase || null,
+          status: event.status,
+          provider: event.provider || task.provider || "gemini",
+          model: task.model || null,
+          toolsDeclared: toolSelection.declared,
+          toolsTotal: toolSelection.total,
+          elapsedMs: Math.max(0, Date.now() - startedAt),
+        });
+      } catch {
+        /* observer only */
+      }
     }
   };
   const save = () => {
