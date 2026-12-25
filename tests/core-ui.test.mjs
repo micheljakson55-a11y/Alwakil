@@ -308,7 +308,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     assert.ok(css.includes(cls), `css missing ${cls}`);
   }
   // SW bumped and precaches the new shell script.
-  assert.match(sw, /alwakil-shell-v56/);
+  assert.match(sw, /alwakil-shell-v57/);
   assert.ok(sw.includes('"/core-ui.js?v=56"'));
 });
 

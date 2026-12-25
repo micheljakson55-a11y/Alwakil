@@ -1711,6 +1711,24 @@
         bar.appendChild(fill); card.appendChild(bar);
       }
     }
+    if (task.approvalRequest && task.approvalRequest.status === "pending") {
+      var ap = document.createElement("div"); ap.className = "approval-request";
+      var apText = document.createElement("pre"); apText.dir = "auto";
+      apText.textContent = task.approvalRequest.tool + "\n" + JSON.stringify(task.approvalRequest.args || {}, null, 2);
+      var apRow = document.createElement("div"); apRow.className = "approval-actions";
+      ["approve", "reject"].forEach(function(decision) {
+        var b = document.createElement("button"); b.type = "button";
+        b.textContent = decision === "approve" ? t("approveAction") : t("rejectAction");
+        b.addEventListener("click", function() {
+          b.disabled = true;
+          apiJson("/api/approvals", { method: "POST", body: { requestId: task.approvalRequest.id, decision: decision } })
+            .then(function() { task.approvalRequest.status = decision === "approve" ? "approved" : "rejected"; renderMessages(); fetchServerTasks(); })
+            .catch(function() { b.disabled = false; });
+        });
+        apRow.appendChild(b);
+      });
+      ap.append(apText, apRow); card.appendChild(ap);
+    }
     if (artifacts && artifacts.length) card.appendChild(buildArtifactList(artifacts));
     if (!card.childNodes.length) card.hidden = true;
     return card;

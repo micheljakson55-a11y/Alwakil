@@ -1,0 +1,7 @@
+// Bounded subagents: depth 1, read/artifact tools subset, explicit budget.
+export const SUBAGENT_LIMITS=Object.freeze({maxDepth:1,maxParallel:3,maxSteps:3,maxToolCalls:4,maxPoints:4});
+const ALLOWED=new Set(['web_search','fetch_page','browser_inspect','browser_screenshot']);
+export function planSubagents(objective,{branches=[]}={}){const list=(branches.length?branches:[objective]).slice(0,SUBAGENT_LIMITS.maxParallel);return list.map((b,i)=>({id:`sub-${i+1}`,objective:String(b).slice(0,1000),depth:1,tools:[...ALLOWED],budget:{...SUBAGENT_LIMITS},status:'pending'}))}
+export function validateSubagent(s,parentTools=[]){return Boolean(s&&s.depth<=1&&s.tools.every(t=>ALLOWED.has(t)&&(!parentTools.length||parentTools.includes(t)))&&s.budget.maxPoints<=4)}
+export async function runBoundedSubagents(specs,runner){if(typeof runner!=='function')throw new TypeError('runner required');const valid=specs.filter(s=>validateSubagent(s)).slice(0,3);const settled=await Promise.allSettled(valid.map(s=>runner(s)));return settled.map((r,i)=>r.status==='fulfilled'?{id:valid[i].id,ok:true,result:r.value}:{id:valid[i].id,ok:false,error:String(r.reason?.message||r.reason).slice(0,300)})}
+export function subagentBenefit({baseline, candidate}){const success=(candidate.successRate-baseline.successRate);const points=candidate.points-baseline.points;return{adopt:success>=.05&&points<=2,successDelta:success,pointsDelta:points}}

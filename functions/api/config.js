@@ -18,6 +18,10 @@ import {
   PLANS, POINT_COSTS, premiumModelConfig, publicCheckoutConfig,
 } from "../_billing/subscriptions.js";
 import { publicProviderConfig } from "../_providers/catalog.js";
+import { SKILL_PACKS } from "../_agent/skills.js";
+import { mcpClientStatus } from "../_connectors/mcp-client.js";
+import { memorySubstrate } from "../_memory-substrate.js";
+import { toolEngineRoutes } from "../_agent/openai-tool-engine.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
@@ -43,6 +47,7 @@ export function publicConfig(env) {
     schedules: { enabled: Boolean(env?.FATEEN_KV), defaultTimezone: "Asia/Riyadh", push: false },
     aiProviders: publicProviderConfig(env),
     ownerDashboard: ownerDashboardConfigured(env),
+    agent: { skills: SKILL_PACKS.map(x=>({id:x.id,version:x.version})), mcp: mcpClientStatus(env), memorySubstrate: memorySubstrate(env), secondToolEngine: toolEngineRoutes(env).length>0, subagents: {enabled:true,maxParallel:3,maxDepth:1} },
   };
 }
 

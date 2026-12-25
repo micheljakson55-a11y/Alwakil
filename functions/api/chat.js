@@ -111,9 +111,6 @@
 // explicitly enabled). Attachments are never dropped to text-only
 // fallbacks. All keys are server-only and never logged.
 
-import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
-import { routeAgentModel } from "../_agent/model-routing.js";
-import { shipLogLine } from "../_security/log-sink.js";
 import {
   DEFAULT_MODEL,
   buildProviderChain,
@@ -127,6 +124,7 @@ import {
   agentCapabilityNote, executeTool, policiesFromEnv, toolRegistry,
 } from "../_tools/index.js";
 import { runAgent } from "../_agent/index.js";
+import { loadTaskApprovalExecution } from "../_tools/approval-requests.js";
 import { sanitizeFinalText, verifyArtifact } from "../_agent/quality.js";
 import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
@@ -252,7 +250,6 @@ function checkRateLimit(ip, now = Date.now()) {
 /* _headers only applies to static assets, NOT Pages Functions — every API
    response must carry its own security headers. */
 const SECURITY_HEADERS = {
-  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
   "X-Content-Type-Options": "nosniff",
   "X-Frame-Options": "DENY",
   "Referrer-Policy": "strict-origin-when-cross-origin",
@@ -1278,7 +1275,7 @@ async function agentStreamingResponse({
   env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
   billing = null, agentModel = null, geminiApiKey = undefined,
-  classification = null, fileDeliverable = null,
+  classification = null, fileDeliverable = null, approvalContext = null, userId = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1302,6 +1299,8 @@ async function agentStreamingResponse({
     connectorContext,
     scheduleContext,
     toolPolicies: policiesFromEnv(env),
+    approvalContext,
+    userId,
     model: agentModel || parsed.model,
     geminiApiKey,
     userKey: adapterOpts.userKey,
@@ -1622,9 +1621,6 @@ export async function onRequest(context) {
       const recording = recordProviderOutcome(context.env, line);
       if (context.waitUntil) context.waitUntil(recording);
       else recording.catch(() => {});
-      // Optional LOG_SINK_URL collector (no-op when unset).
-      const shipped = shipLogLine(context.env, line);
-      if (context.waitUntil) context.waitUntil(shipped);
     },
   });
   log.env = context.env;
@@ -1666,27 +1662,14 @@ async function handleChat(context, log) {
       execute: (projectContext) => handleChatInner(context, log, projectContext),
     });
   }
-  return handleForegroundIdempotent({ request, env, execute: async () => {
-    // SERVER_HISTORY=1: handleChatInner fills holder.plan when it used
-    // server-side history; the reply is then appended to it.
-    const holder = {};
-    const response = await handleChatInner(context, log, null, holder);
-    if (!holder.plan) return response;
-    let settle;
-    const saved = new Promise((resolve) => { settle = resolve; });
-    if (context.waitUntil) context.waitUntil(saved);
-    return captureAssistantText(response, (text) => {
-      if (!text) return settle(false);
-      saveServerHistory(env, holder.plan, text).then(settle, () => settle(false));
-    });
-  } });
+  return handleForegroundIdempotent({ request, env, execute: () => handleChatInner(context, log) });
 }
 
 // backgroundProjectContext is server-internal: it arrives only from
 // handleBackgroundStep's execute callback after exact verification.
 // It is never read from the request body or model output (validateBody
 // returns an allowlisted shape; extra body fields are dropped).
-async function handleChatInner(context, log, backgroundProjectContext = null, historyHolder = null) {
+async function handleChatInner(context, log, backgroundProjectContext = null) {
   const { request, env } = context;
 
   // The fateen-tasks worker (V4) posts server-to-server with no Origin
@@ -1771,14 +1754,6 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     const bindErr = guestBindingError(env, session, parsed.guestId);
     if (bindErr) return bindErr;
     if (!parsed.guestId && session?.gid) parsed.guestId = session.gid;
-    // Server-side history (SERVER_HISTORY=1, bound session): earlier
-    // turns come from KV, never from the client; off = unchanged.
-    if (historyHolder) {
-      const history = await applyServerHistory({ env, session, parsed, worker, limits: LIMITS });
-      parsed.messages = history.messages;
-      historyHolder.plan = history.plan;
-      if (history.mode !== "client") log.set({ history: history.mode });
-    }
   }
 
   // Phase A Step 2 trusted ProjectContext (threading only; no
@@ -1862,6 +1837,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     }
   }
 
+  const verifiedUserId = parsed.background && worker ? String(projectContext?.ownerId||"").replace(/^guest:/,"") : session?.gid || null;
+  const approvalContext = parsed.background && worker && projectContext?.taskId && verifiedUserId
+    ? await loadTaskApprovalExecution(env.FATEEN_KV, projectContext.taskId, verifiedUserId).catch(()=>null) : null;
   const hasAttachments = parsed.attachments.length > 0;
   // V5 routing. A background step message names its specialist
   // explicitly ("Specialist: research. …"); honour that over keywords.
@@ -1998,12 +1976,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const proGeminiKey = paidEnabled && tier === "pro" &&
     (heavy || privacy.dataClass === "sensitive")
     ? geminiProApiKey(env) : "";
-  // Env-configured cheap/strong routing (off by default -> parsed.model).
-  const routed = routeAgentModel({
-    env, requestedModel: parsed.model, defaultModel: DEFAULT_MODEL, classification, heavy,
-  });
-  if (routed.route !== "default") log.set({ model_route: routed.route });
-  const agentModel = proGeminiKey ? resolveGeminiProModel(env) : routed.model;
+  const agentModel = proGeminiKey ? resolveGeminiProModel(env) : parsed.model;
   const agentPrivacyAllowed = Boolean(proGeminiKey) ||
     privacy.geminiFreeAllowed;
   // Only an explicitly approved connected-account request may be
@@ -2142,6 +2115,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       geminiApiKey: proGeminiKey || undefined,
       classification,
       fileDeliverable,
+      approvalContext,
+      userId: verifiedUserId,
       onAgentSuccess: (result) =>
         persistAgentSuccess(env, parsed, result, classification),
     });
@@ -2157,6 +2132,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         connectorContext,
         scheduleContext,
         toolPolicies: policiesFromEnv(env),
+        approvalContext,
+        userId: verifiedUserId,
         model: agentModel,
         geminiApiKey: proGeminiKey || undefined,
         userKey: adapterOpts.userKey,

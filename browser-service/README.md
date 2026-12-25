@@ -1,4 +1,6 @@
-# Fteen browser runtime (Playwright)
+# Fteen browser runtime (Playwright) — fallback only
+
+Primary runtime is Cloudflare Browser Run via `browser-worker/`. This Node service is a documented fallback with the same HTTP contract; do not run both as equals in production.
 
 Separate Node service. NOT operational until deployed and connected —
 the main app only declares `browser_*` tools to Gemini when

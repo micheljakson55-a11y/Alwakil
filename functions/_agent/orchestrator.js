@@ -145,6 +145,9 @@ import {
   escapeUntrustedDelimiters, guardUntrustedContent,
   inspectUntrustedText, PROMPT_INJECTION_GUARD,
 } from "../_security/prompt-injection.js";
+import { skillContext, selectSkills } from "./skills.js";
+import { runOpenAiToolLoop } from "./openai-tool-engine.js";
+import { createApprovalRequest } from "../_tools/approval-requests.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -520,8 +523,9 @@ export async function runAgent(opts = {}) {
   // deliverable lands as a downloadable artifact, never pasted code.
   const fileDeliverable = detectFileDeliverable(messages);
   const createFileDeclared = declarations.some((d) => d.name === "create_file");
+  const selectedSkills = selectSkills([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)});
   const agentSystemPrompt = composeAgentSystemPrompt(
-    `${systemPrompt || ""}${attachmentGuard}`, {
+    `${systemPrompt || ""}${attachmentGuard}${skillContext([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)})}`, {
     maxSteps,
     maxToolCalls,
     toolNames: declarations.map((d) => d.name),
@@ -542,6 +546,7 @@ export async function runAgent(opts = {}) {
       : {}),
     toolsAvailable: declarations.map((d) => d.name),
     specialist,
+    skills: selectedSkills.map(x=>({id:x.id,version:x.version})),
     limits: {
       maxSteps, maxToolCalls, maxParallelTools,
       maxTokens: maxTokens || null, maxCostUsd: maxCostUsd || null,
@@ -1060,6 +1065,9 @@ export async function runAgent(opts = {}) {
           error: err, durationMs: Date.now() - toolStarted,
         });
       } catch { /* invalid hooks never mask the real refusal */ }
+      if (/approval/.test(err?.code||"") && inv.prepared.approvalRequest && env?.FATEEN_KV && toolGate.userId) {
+        try { const req = await createApprovalRequest(env.FATEEN_KV,{userId:toolGate.userId,tool:inv.name,args:inv.prepared.approvalRequest.args||inv.args,summary:inv.prepared.approvalRequest.summary||inv.name,taskId:projectContext?.taskId||null}); task.approvalRequest=req; emit({event:"approval",status:"pending",request:req}); } catch {}
+      }
       record.attempts = Math.max(1, priorAttempts);
       record.status = "failed";
       record.durationMs = Date.now() - toolStarted;
@@ -2012,14 +2020,24 @@ export async function runAgent(opts = {}) {
         // provider: the round/attempt did not durably record, so the
         // honest outcome is the retryable manifest error itself.
         if (err instanceof ManifestError) throw err;
-        const fallbackText = await finishWithFallback(err, contents);
-        if (fallbackText === null) throw err;
-        finalText = fallbackText;
+        if (!toolsUsed && err?.code!=="content_blocked" && !attachments.length &&  !runSignal.aborted) {
+          try {
+            const alt = await runOpenAiToolLoop({env,systemPrompt:agentSystemPrompt,messages:historyMessages,declarations,registry,sensitive:Boolean(opts.sensitive||connectorContext),signal:runSignal,fetchImpl,toolFetchImpl,origin,maxSteps:Math.min(4,maxSteps),maxToolCalls,forceTool:fileDeliverable&&createFileDeclared?"create_file":null,fairnessKey:opts.userKey,onEvent:emit,toolContext:{...toolGate,projectContext,connectorContext,scheduleContext}});
+            finalText=alt.text; task.provider=alt.provider; task.model=alt.model; task.toolEngine="openai-compat";
+            for(const a of alt.artifacts||[]) if(!artifacts.some(x=>x.id===a.id)) artifacts.push(a);
+            toolsUsed = alt.toolsUsed.length>0;
+          } catch (altErr) {
+            const fallbackText = await finishWithFallback(err, contents);
+            if (fallbackText === null) throw err;
+            finalText = fallbackText;
+          }
+        } else {
+          const fallbackText = await finishWithFallback(err, contents);
+          if (fallbackText === null) throw err;
+          finalText = fallbackText;
+        }
         if (stopReason) task.stopReason = stopReason;
-        emit({
-          event: "step", status: "completed", phase: "fallback",
-          provider: task.fallback.provider,
-        });
+        emit({event:"step",status:"completed",phase:task.toolEngine||"fallback",provider:task.provider});
       }
 
       // Rescue: the model (or the tools-off fallback provider)
