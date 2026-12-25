@@ -111,6 +111,7 @@
 // explicitly enabled). Attachments are never dropped to text-only
 // fallbacks. All keys are server-only and never logged.
 
+import { publicOutcome, runOutcome } from "../_agent/run-outcome.js";
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
 import { routeAgentModel } from "../_agent/model-routing.js";
 import { shipLogLine } from "../_security/log-sink.js";
@@ -1704,7 +1705,13 @@ function upstreamModel(providerId, model, env) {
 function noteAgentResult(log, result) {
   if (!log || !result) return;
   log.fromTask(result.task);
-  log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, log.env) });
+  const outcome = runOutcome(result);
+  log.set({
+    provider: result.providerId, model: upstreamModel(result.providerId, result.model, log.env),
+    stop_reason: outcome.stopReason,
+    ...(outcome.detail ? { stop_detail: outcome.detail } : {}),
+    partial: outcome.partial,
+  });
 }
 
 function noteAgentError(log, err) {
@@ -2299,6 +2306,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         provider: result.providerId,
         artifacts: result.artifacts.map(toFrontendArtifact).filter(Boolean),
         task: toPublicTask(toFrontendTask(result.task), env),
+        // How the run ended (completed | partial_budget | partial_quota):
+        // the tasks worker keeps partial steps out of "completed".
+        ...publicOutcome(result),
         ...(result.task?.decisionCards?.length
           ? { decisionCards: result.task.decisionCards } : {}),
         ...(memoryInfo ? { memory: memoryInfo } : {}),

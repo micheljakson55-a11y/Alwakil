@@ -1163,3 +1163,25 @@ only at durability points: before a never-repeat side effect runs
 idempotency is unchanged), when a round completes, and at the final
 seal. Writes are spaced ≥1 s apart and a rejected put is retried with
 backoff. A 3-round, 6-tool run went from 20 puts to 4.
+
+### Background task worker
+- **Failed steps requeue with their backoff** (`tasks-worker`): a
+  `retry_scheduled` step is sent back to `TASK_QUEUE` with
+  `delaySeconds` = its `nextAttemptAt` (60 s, 120 s, … capped at 12 h)
+  instead of waiting for the 15-min recovery sweep.
+- **A user's cancel/pause can't be lost**: `PATCH /api/tasks`
+  cancel/pause/resume also writes `task-control:{user}:{id}`, a key only
+  the app writes. The worker re-reads it (KV `cacheTtl: 30`) before
+  claiming and before checkpointing a step, and `GET /api/tasks`
+  overlays it, so a worker write from a stale task copy cannot undo a
+  cancel. (KV has no compare-and-swap; a single-writer key is the
+  substitute until the Durable Object runtime.)
+- **Partial steps are not "completed"**: `/api/chat` background replies
+  now carry `stopReason` (`completed | partial_budget | partial_quota`)
+  and `partial`. A partial step keeps its result, gets one automatic
+  "continue" step (after a backoff for quota), is excluded from
+  `completedSteps`, and a task whose gap never closes finishes with
+  `partial: true`, `stopReason`, and a plain note in the result.
+- **Final result**: a plan's `summary` step is the deliverable; older
+  fixed plans drop the "understand/plan" talk and keep the real work in
+  labelled sections instead of `join("\n\n")`.

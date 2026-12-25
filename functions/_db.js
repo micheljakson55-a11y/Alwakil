@@ -442,6 +442,32 @@ export const TASK_STATUSES = new Set([
 const TERMINAL = new Set(["completed", "cancelled"]);
 
 const taskKey = (user, id) => `task:${user}:${id}`;
+// User control record: written only here (cancel/pause/resume), read
+// by the tasks worker before claiming/checkpointing and overlaid on
+// reads, so a worker write from a stale task copy cannot erase a
+// user's cancel (KV has no compare-and-swap; one writer per key is the
+// substitute). Must not start with "task:" (the worker's scan prefix).
+export const taskControlKey = (user, id) => `task-control:${user}:${id}`;
+const CONTROL_HOLD = { cancel: "cancelled", pause: "paused" };
+const CONTROL_OVERLAY_WINDOW_MS = 30 * 60 * 1000;
+async function readControl(kv, user, id) {
+  try {
+    const raw = await kv.get(taskControlKey(user, id));
+    if (!raw) return null;
+    const c = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return c && typeof c === "object" ? c : null;
+  } catch {
+    return null;
+  }
+}
+// Apply a control record to a task read (status only; results stay).
+export function overlayTaskControl(task, control) {
+  const hold = CONTROL_HOLD[String(control?.action || "")];
+  if (!task || !hold || task.status === hold) return task;
+  // A cancel always wins; a pause wins unless the task already ended.
+  if (hold === "paused" && ["completed", "cancelled", "failed"].includes(task.status)) return task;
+  return { ...task, status: hold };
+}
 const taskIndexKey = (user) => `task-index:${user}`;
 
 export const DEFAULT_PLAN_STEPS = [
@@ -826,8 +852,16 @@ export async function listTasks(env, user, { limit, status } = {}) {
   if (status !== undefined && status !== null && status !== "" && !TASK_STATUSES.has(status)) {
     throw validation(`"status" must be one of: ${[...TASK_STATUSES].join(", ")}.`);
   }
-  const tasks = await listByIndex(kv, taskIndexKey(user), (id) => taskKey(user, id),
+  const listed = await listByIndex(kv, taskIndexKey(user), (id) => taskKey(user, id),
     LIMITS.maxTasksPerUser);
+  // Overlay control records only where a worker race is possible: a
+  // task the worker touched recently and that is not already held.
+  const cutoff = Date.now() - CONTROL_OVERLAY_WINDOW_MS;
+  const tasks = await Promise.all(listed.map(async (t) => {
+    const touched = Date.parse(t?.updatedAt || "") || 0;
+    if (!t?.id || touched < cutoff || ["cancelled", "paused"].includes(t.status)) return t;
+    return overlayTaskControl(t, await readControl(kv, user, t.id));
+  }));
   return tasks
     .filter((t) => !status || t.status === status)
     .slice(0, clampLimit(limit, 50, LIMITS.maxTasksPerUser));
@@ -837,7 +871,9 @@ export async function getTask(env, user, id) {
   const kv = requireKv(env);
   requireGuestId(user);
   requireId(id);
-  return kvGetJson(kv, taskKey(user, id));
+  const task = await kvGetJson(kv, taskKey(user, id));
+  if (!task) return task;
+  return overlayTaskControl(task, await readControl(kv, user, id));
 }
 
 export async function updateTask(env, user, id, patch = {}) {
@@ -894,6 +930,7 @@ export async function deleteTask(env, user, id) {
   requireId(id);
   if (!(await kvGetJson(kv, taskKey(user, id)))) return false;
   await kv.delete(taskKey(user, id));
+  await kv.delete(taskControlKey(user, id)).catch?.(() => {});
   await indexRemove(kv, taskIndexKey(user), id);
   return true;
 }
@@ -1015,6 +1052,12 @@ export async function transitionTask(env, user, id, action, note) {
   if (next.pausedFrom === null) delete next.pausedFrom;
   if (next.error === null) delete next.error;
   await kvPutJson(kv, taskKey(user, id), next);
+  if (action === "cancel" || action === "pause" || action === "resume") {
+    // Single-writer control record (see taskControlKey). Resume
+    // replaces a cancel/pause so the worker may claim again.
+    await kv.put(taskControlKey(user, id), JSON.stringify({ action, at: nowIso() }),
+      { expirationTtl: 30 * 24 * 60 * 60 });
+  }
   return next;
 }
 
