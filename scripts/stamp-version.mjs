@@ -22,6 +22,15 @@ export const STAMPED_FILES = [
   "app.js",
   "schedule-ui.js",
   "functions/preview.js",
+  "i18n.js",
+];
+
+// User-visible version labels (Settings footer + About, Hark #44):
+// stamped with the same NN so they can never lag the shell again.
+const DISPLAY_RES = [
+  /(Fteen · v)\d+/g,
+  /(الإصدار v)\d+/g,
+  /(Version v)\d+/g,
 ];
 
 const SW_VERSION_RE = /var VERSION = "alwakil-shell-v(\d+)";/;
@@ -40,6 +49,11 @@ export function versionMismatches(dir = root) {
   for (const f of STAMPED_FILES) {
     const text = readFileSync(join(dir, f), "utf8");
     const bad = [...text.matchAll(BUST_RE)].map((m) => m[1]).filter((n) => n !== v);
+    for (const re of DISPLAY_RES)
+      for (const m of text.matchAll(re)) {
+        const n = m[0].match(/\d+$/)[0];
+        if (n !== v) bad.push(n);
+      }
     if (bad.length) out.push({ file: f, found: [...new Set(bad)] });
   }
   return out;
@@ -67,7 +81,8 @@ export function stamp(dir = root, next) {
   for (const f of STAMPED_FILES) {
     const p = join(dir, f);
     const before = readFileSync(p, "utf8");
-    const after = before.replace(BUST_RE, `?v=${v}`);
+    let after = before.replace(BUST_RE, `?v=${v}`);
+    for (const re of DISPLAY_RES) after = after.replace(re, `$1${v}`);
     if (after !== before) { writeFileSync(p, after); changed.push(f); }
   }
   return { version: v, changed };

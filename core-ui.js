@@ -515,6 +515,43 @@
         String(x.id || "").localeCompare(String(y.id || ""));
     });
   }
+  /* Foreground mirror tasks (Hark #42): every completed foreground
+     chat run is mirrored server-side as a stored task with
+     background:false, source:"chat" and a flattened, truncated result
+     for history/artifacts. That mirror is NOT a background task: it
+     must never be re-inserted into the main conversation (the real
+     reply is already there — re-inserting duplicates and truncates
+     it) nor listed in the tasks panel. Only an explicit false marks
+     a mirror; legacy tasks without the flag stay eligible. */
+  function isForegroundMirrorTask(task) {
+    return !!task && task.background === false;
+  }
+  function isMainConversationTask(task, mainChatId) {
+    if (!task || isForegroundMirrorTask(task)) return false;
+    if (task.conversationId === (mainChatId || "main") ||
+        task.source === "chat") return true;
+    return !task.conversationId && !task.source; /* legacy */
+  }
+  /* Remove duplicate messages a pre-fix client already inserted for
+     foreground mirrors. A message is a duplicate only when it is
+     keyed by backgroundTaskId AND that id is a known foreground
+     mirror (from the server list) or its own stored task says
+     background:false. The genuine foreground reply carries no
+     backgroundTaskId, so it can never be pruned here. Returns
+     { messages, removed } without mutating the input array. */
+  function pruneForegroundMirrorMessages(messages, serverTasks) {
+    var mirrorIds = {};
+    (serverTasks || []).forEach(function (t) {
+      if (t && t.id && isForegroundMirrorTask(t)) mirrorIds[t.id] = 1;
+    });
+    var list = Array.isArray(messages) ? messages : [];
+    var kept = list.filter(function (m) {
+      if (!m || m.role !== "assistant" || !m.backgroundTaskId) return true;
+      if (mirrorIds[m.backgroundTaskId]) return false;
+      return !(m.task && m.task.background === false);
+    });
+    return { messages: kept, removed: list.length - kept.length };
+  }
   function maskGuestId(id) {
     var s = String(id || "");
     if (!s) return "—";
@@ -558,6 +595,9 @@
     mergeTaskLists: mergeTaskLists,
     mergeMessageLists: mergeMessageLists,
     messageKey: messageKey,
+    isForegroundMirrorTask: isForegroundMirrorTask,
+    isMainConversationTask: isMainConversationTask,
+    pruneForegroundMirrorMessages: pruneForegroundMirrorMessages,
     maskGuestId: maskGuestId,
     isAllowedRedirect: isAllowedRedirect,
     goalSummary: goalSummary,

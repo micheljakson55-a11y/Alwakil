@@ -1,6 +1,11 @@
 # Fteen — Engineering Record (single authoritative record)
 
-Last updated: 2026-12-25 (v63 live; autonomous cycle: web search fixed —
+Last updated: 2026-12-26 (v67: Hark #42 duplicated replies fixed —
+foreground mirror tasks (background:false) are preserved through client
+sanitising, excluded from main-chat sync and the tasks panel, and
+already-duplicated messages are pruned on sync; v66 cancelled/paused
+card states #41, v65 honest partial + «كمّل» #33/#43/#40, v64 approval
+honesty #39. Earlier v63 live; autonomous cycle: web search fixed —
 DuckDuckGo verified returning HTTP 202 block pages from datacenter IPs
 (root cause of Hark #37), chain now keyed→DuckDuckGo→Bing web/news RSS→
 Wikipedia under one 18s deadline (Hark #29), `/api/config` exposes

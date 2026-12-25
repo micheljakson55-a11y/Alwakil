@@ -1297,6 +1297,10 @@
     var decisionCard = sanitizeDecisionCard(raw.decisionCard);
     if (decisionCard) out.decisionCard = decisionCard;
     if (raw.partial === true) out.partial = true;
+    /* Preserve the foreground/background distinction (Hark #42):
+       dropping it made foreground mirror tasks look like background
+       tasks and duplicated replies into the main chat. */
+    if (typeof raw.background === "boolean") out.background = raw.background;
     if (raw.stopReason === "partial_budget" || raw.stopReason === "partial_quota")
       out.stopReason = raw.stopReason;
     if (raw.approvalRequest && typeof raw.approvalRequest === "object" &&
@@ -1548,7 +1552,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=66";
+        frame.src = "/preview?v=67";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2370,7 +2374,20 @@
       }
       return;
     }
-    serverTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
+    /* Foreground mirrors are chat history, not tasks (Hark #42/#45):
+       keep them out of the panel; they stay in serverTasks so sync
+       can prune duplicates they caused. */
+    var visibleTasks = serverTasks.filter(function (task) {
+      return task.background !== false;
+    });
+    if (!visibleTasks.length && serverTasksState === "ok") {
+      var emptyVisible = document.createElement("p");
+      emptyVisible.className = "task-history-empty";
+      emptyVisible.textContent = t("taskServerEmpty");
+      els.serverTaskList.appendChild(emptyVisible);
+      return;
+    }
+    visibleTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
   }
   /* ---- merge server tasks into the ONE main conversation ----
      Eligible: metadata.source "chat", conversationId "main", or legacy
@@ -2379,7 +2396,9 @@
      place (progress/result/artifacts) — never duplicated. Restored on
      reopen from the local cache first, then refreshed by fetch. */
   function isMainConversationTask(task) {
-    if (!task) return false;
+    if (CORE && CORE.isMainConversationTask)
+      return CORE.isMainConversationTask(task, MAIN_CHAT_ID);
+    if (!task || task.background === false) return false;
     if (task.conversationId === MAIN_CHAT_ID || task.source === "chat") return true;
     return !task.conversationId && !task.source; /* legacy */
   }
@@ -2426,6 +2445,16 @@
     }).slice()
       .sort(function (a, b) { return (a.createdAt - b.createdAt) || (a.updatedAt - b.updatedAt); });
     var changed = false, inserted = false, updated = [];
+    /* Heal transcripts a pre-fix client already duplicated (Hark #42):
+       drop assistant messages keyed to foreground mirror tasks. The
+       genuine reply has no backgroundTaskId and is never touched. */
+    if (CORE && CORE.pruneForegroundMirrorMessages) {
+      var pruned = CORE.pruneForegroundMirrorMessages(chat.messages, serverTasks);
+      if (pruned.removed) {
+        chat.messages = pruned.messages;
+        changed = true; inserted = true; /* full re-render */
+      }
+    }
     eligible.forEach(function (task) {
       var msg = null;
       chat.messages.forEach(function (m) {
