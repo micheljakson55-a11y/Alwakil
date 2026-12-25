@@ -20,6 +20,9 @@ ALWAKIL_FIRST_CHUNK_TIMEOUT_MS=  # optional streaming first-chunk timeout
 # --- Agent + tools ----------------------------------------------------
 ALWAKIL_AGENT_TIMEOUT_MS=        # optional, 5000..180000 (default 90000)
 ALWAKIL_WEB_SEARCH=              # "false" disables web_search
+TAVILY_API_KEY=                  # optional: Tavily search API (tried first)
+BRAVE_API_KEY=                   # optional: Brave Search API
+SEARCH_PROVIDER=                 # optional: tavily | brave | duckduckgo (first choice)
 ALWAKIL_FETCH_PAGE=              # "false" disables fetch_page
 ALWAKIL_CREATE_FILE=             # "false" disables create_file
 ALWAKIL_CODE_EXECUTION=          # "false" disables the code tools (public Wandbox/Judge0 sandboxes)

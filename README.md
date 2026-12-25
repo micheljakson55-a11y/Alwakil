@@ -1047,3 +1047,12 @@ external key or account is **off by default**.
   the tab is hidden.
 - **Owner action:** redeploy the worker — `cd tasks-worker && npx wrangler deploy`
   (it does not auto-deploy with Pages).
+
+### 2. Search providers
+- `web_search` tries official APIs first when a key is set: **Tavily**
+  (`TAVILY_API_KEY`), then **Brave Search** (`BRAVE_API_KEY`); each
+  has an 8 s timeout and clean plain-text snippets. Any error, quota
+  or empty answer falls through to the existing DuckDuckGo → Wikipedia
+  path. `SEARCH_PROVIDER=tavily|brave|duckduckgo` picks the first.
+- **Owner action (optional):** add either key as a Pages secret.
+  No key = unchanged free behaviour.
