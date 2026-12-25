@@ -1,4 +1,12 @@
-// web_search — real, free, no API key.
+// web_search — real, free, no API key by default.
+//
+// Optional keyed providers (2026-12-25): when TAVILY_API_KEY and/or
+// BRAVE_API_KEY is set, those official search APIs are tried first
+// (Tavily, then Brave; SEARCH_PROVIDER=brave|tavily|duckduckgo picks
+// the first one). Each has its own timeout and falls through to the
+// next provider, and finally to the no-key DuckDuckGo/Wikipedia path
+// below, on any error or empty answer. No key set = exactly the old
+// behaviour.
 //
 // Primary: DuckDuckGo's HTML endpoints (html.duckduckgo.com, then
 // lite.duckduckgo.com), parsed for result title/url/snippet.
@@ -130,7 +138,119 @@ async function searchWikipedia(query, maxResults, ctx) {
   return parseWikipediaSearch(json, lang, maxResults);
 }
 
+// ------------------------------------------------- keyed search APIs
+const API_TIMEOUT_MS = 8_000;
+const API_MAX_BYTES = 600_000;
+
+// Plain-text snippet: no tags/entities, collapsed whitespace, capped.
+export function cleanSnippet(value, max = 600) {
+  return stripTags(String(value ?? ""))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function httpUrl(value) {
+  try {
+    const u = new URL(String(value || ""));
+    return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeResults(items, maxResults) {
+  const out = [];
+  const seen = new Set();
+  for (const item of Array.isArray(items) ? items : []) {
+    const url = httpUrl(item?.url);
+    const title = cleanSnippet(item?.title, 300);
+    if (!url || !title || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ title, url, snippet: cleanSnippet(item?.snippet) });
+    if (out.length >= maxResults) break;
+  }
+  return out;
+}
+
+export function parseTavilyResponse(json, maxResults = 5) {
+  return normalizeResults((Array.isArray(json?.results) ? json.results : []).map((r) => ({
+    title: r?.title, url: r?.url, snippet: r?.content,
+  })), maxResults);
+}
+
+export function parseBraveResponse(json, maxResults = 5) {
+  return normalizeResults((Array.isArray(json?.web?.results) ? json.web.results : []).map((r) => ({
+    title: r?.title, url: r?.url,
+    snippet: [r?.description, ...(Array.isArray(r?.extra_snippets)
+      ? r.extra_snippets.slice(0, 1) : [])].filter(Boolean).join(" … "),
+  })), maxResults);
+}
+
+async function fetchApiJson(url, init, ctx) {
+  const fetchImpl = ctx.fetchImpl || globalThis.fetch;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), API_TIMEOUT_MS);
+  const onAbort = () => timeout.abort();
+  ctx.signal?.addEventListener?.("abort", onAbort, { once: true });
+  try {
+    const res = await fetchImpl(url, { ...init, signal: timeout.signal, redirect: "error" });
+    if (!res.ok) throw new Error(`search api http ${res.status}`);
+    const text = await res.text();
+    if (text.length > API_MAX_BYTES) throw new Error("search api response too large");
+    return JSON.parse(text);
+  } finally {
+    clearTimeout(timer);
+    ctx.signal?.removeEventListener?.("abort", onAbort);
+  }
+}
+
+async function searchTavily(query, maxResults, ctx, key) {
+  const json = await fetchApiJson("https://api.tavily.com/search", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      query, max_results: maxResults, search_depth: "basic",
+      include_answer: false, include_raw_content: false, include_images: false,
+    }),
+  }, ctx);
+  return parseTavilyResponse(json, maxResults);
+}
+
+async function searchBrave(query, maxResults, ctx, key) {
+  const lang = /[\u0600-\u06FF]/.test(query) ? "&search_lang=ar" : "";
+  const json = await fetchApiJson(
+    `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}` +
+      `&count=${maxResults}&text_decorations=false${lang}`,
+    { method: "GET", headers: { accept: "application/json", "x-subscription-token": key } },
+    ctx);
+  return parseBraveResponse(json, maxResults);
+}
+
+// Keyed providers in try-order. Exported for tests.
+export function keyedSearchProviders(env = {}) {
+  const key = (name) => (typeof env?.[name] === "string" ? env[name].trim() : "");
+  const list = [];
+  if (key("TAVILY_API_KEY")) list.push({ name: "tavily", key: key("TAVILY_API_KEY"), run: searchTavily });
+  if (key("BRAVE_API_KEY")) list.push({ name: "brave", key: key("BRAVE_API_KEY"), run: searchBrave });
+  const pref = String(env?.SEARCH_PROVIDER || "").trim().toLowerCase();
+  if (pref === "duckduckgo" || pref === "ddg") return [];
+  if (pref) list.sort((a, b) => (b.name === pref) - (a.name === pref));
+  return list;
+}
+
 export async function runWebSearch({ query, maxResults = 5 }, ctx = {}) {
+  for (const provider of keyedSearchProviders(ctx.env)) {
+    try {
+      const results = await provider.run(query, maxResults, ctx, provider.key);
+      if (results.length > 0) {
+        return { query, source: provider.name, results, untrusted: true };
+      }
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      // Fall through to the next provider; never surface the key/error body.
+    }
+  }
   let duckError = null;
   try {
     const results = await searchDuckDuckGo(query, maxResults, ctx);
