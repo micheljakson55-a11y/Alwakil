@@ -188,6 +188,14 @@ const PREPARE_STEP = {
   en: "Prepare everything for approval",
   ar: "تجهيز كل شيء للموافقة",
 };
+const PLAN_STEP = {
+  en: "Plan the task steps",
+  ar: "تخطيط خطوات المهمة",
+};
+const SUMMARY_STEP = {
+  en: "Write the final result",
+  ar: "كتابة النتيجة النهائية",
+};
 
 // V6 DAG shape: same labels/order/count as V5 (one chat, stored
 // plans, and the one-step-per-tick worker are unchanged), plus
@@ -198,19 +206,33 @@ const PREPARE_STEP = {
 // tool calls inside a step (orchestrator batches), not in faking
 // independent plan phases.
 const PLAN_KINDS = ["scope", "work", "synthesize", "verify"];
-const APPROVAL_KINDS = ["scope", "work", "prepare", "execute", "verify"];
+const APPROVAL_KINDS = ["scope", "work", "prepare", "execute", "verify", "summary"];
+// Model-planned shape (Hark #35): one cheap planning call derives
+// task-specific steps; the two specialist work labels ride along as
+// the fallback if that call fails or returns unusable JSON, and a
+// summary step writes the deliverable from the step results. The
+// old scope/plan "talk" steps no longer burn full agent runs.
+const PLANNER_KINDS = ["plan", "work", "synthesize", "summary"];
 
-export function planSteps(specialist, language, { requiresApproval = false } = {}) {
+export function planSteps(specialist, language, { requiresApproval = false, planner = "model" } = {}) {
   const lang = language === "ar" ? "ar" : "en";
   const owner = normalizeSpecialist(specialist);
   let labels = [...(PLANS[owner]?.[lang] || PLANS.general[lang])];
+  let kinds;
   if (requiresApproval) {
-    // Prepare -> (approval gate) -> execute -> verify. The gated step
-    // carries requiresApproval so the worker holds it until the user
-    // approves the task; nothing consequential runs before that.
-    labels = [labels[0], labels[1], PREPARE_STEP[lang], APPROVAL_STEP[lang], labels[3]];
+    // Prepare -> (approval gate) -> execute -> verify -> summary.
+    // The gated step carries requiresApproval so the worker holds it
+    // until the user approves the task; nothing consequential runs
+    // before that. Approval plans stay fixed (the approval hash
+    // covers the steps) but still end in a summary deliverable.
+    labels = [labels[0], labels[1], PREPARE_STEP[lang], APPROVAL_STEP[lang], labels[3], SUMMARY_STEP[lang]];
+    kinds = APPROVAL_KINDS;
+  } else if (planner === "fixed") {
+    kinds = PLAN_KINDS;
+  } else {
+    labels = [PLAN_STEP[lang], labels[1], labels[2], SUMMARY_STEP[lang]];
+    kinds = PLANNER_KINDS;
   }
-  const kinds = requiresApproval ? APPROVAL_KINDS : PLAN_KINDS;
   return labels.map((label, i) => ({
     id: `step-${i + 1}`,
     label,
@@ -274,7 +296,7 @@ export function classifyRequest(input = {}) {
   // attachments live only here, and a background step must not spawn
   // another background task.
   const background = complex && !hasAttachments && opts.background !== true;
-  const plan = planSteps(specialist, language, { requiresApproval });
+  const plan = planSteps(specialist, language, { requiresApproval, planner: opts.planner === "fixed" ? "fixed" : "model" });
   const dag = validatePlanDag(plan);
   const objective = normalizeObjective(text);
 
