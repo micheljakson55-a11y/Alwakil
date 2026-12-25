@@ -64,12 +64,28 @@
      empty scroll region behind. */
   (function trackViewport() {
     var root = document.documentElement;
+    var raf = 0;
     function apply() {
-      var vv = window.visualViewport;
-      var h = vv ? vv.height : window.innerHeight;
-      var top = vv ? vv.offsetTop : 0;
-      if (h > 0) root.style.setProperty("--app-h", Math.round(h) + "px");
-      root.style.setProperty("--app-top", Math.round(top) + "px");
+      if (raf) return;
+      raf = requestAnimationFrame(function () {
+        raf = 0;
+        var vv = window.visualViewport;
+        /* Pinch-zoom shrinks visualViewport too; only keyboard/rotation
+           (scale ~1) should resize the shell, never fight user zoom. */
+        var zoomed = vv && vv.scale && Math.abs(vv.scale - 1) > 0.01;
+        var h = zoomed ? window.innerHeight : (vv ? vv.height : window.innerHeight);
+        var top = zoomed ? 0 : (vv ? vv.offsetTop : 0);
+        if (h > 0) root.style.setProperty("--app-h", Math.round(h) + "px");
+        root.style.setProperty("--app-top", Math.round(top) + "px");
+        /* Android resizes-content shrinks innerHeight too: compare with
+           the tallest visual height seen in this orientation. */
+        var orient = window.innerWidth > window.innerHeight ? "l" : "p";
+        if (trackViewport._o !== orient) { trackViewport._o = orient; trackViewport._max = h; }
+        trackViewport._max = Math.max(trackViewport._max || 0, h);
+        var keyboardH = Math.max(0, (trackViewport._max || h) - h, window.innerHeight - h);
+        root.style.setProperty("--keyboard-h", Math.round(keyboardH) + "px");
+        var coarse = window.matchMedia && window.matchMedia("(pointer:coarse)").matches;
+        document.body.classList.toggle("keyboard-open", !!coarse && keyboardH > 120);
       /* Keyboard/rotation/resize changes the visible height: a user who
          was pinned to the latest message stays pinned above the keyboard.
          (stickToBottom/currentView are declared below; both are falsy on
@@ -78,6 +94,7 @@
           typeof currentView !== "undefined" && currentView === "chat") {
         scrollToBottom();
       }
+      });
     }
     apply();
     if (window.visualViewport) {

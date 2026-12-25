@@ -223,14 +223,14 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 2);
   // composer dark grey fill, neutral focus, no green accent in composer rules
   assert.match(css, /--composer-bg:#1a1a1a/);
-  assert.match(css, /\.composer\{[^}]*background:var\(--composer-bg\)/);
+  assert.match(css, /\.composer\{[^}]*background:color-mix\(in srgb,var\(--composer-bg\)/);
   const composerCss = css.slice(css.indexOf(".composer{"), css.indexOf(".notice{"));
   assert.ok(!/var\(--accent/.test(composerCss), "green accent leaked into composer");
   // display serif for greeting/headings, body sans stacks retained
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -245,8 +245,9 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   }
   const navCss = css.slice(css.indexOf(".bottom-nav{"), css.indexOf(".bottom-nav-inner"));
   assert.ok(!/border-top:1px/.test(navCss), "no divider above bottom nav");
-  assert.match(css, /\.bottom-nav-item\.is-active svg\{[^}]*drop-shadow/);
-  assert.ok(!/\.bottom-nav-item\.is-active\{[^}]*background/.test(css), "glow on icon only, no box");
+  // Muse-first floating tab bar: quiet active pill, no glow/dot
+  assert.match(css, /\.bottom-nav-inner\{[^}]*border-radius:999px/);
+  assert.match(css, /\.bottom-nav-item\.is-active\{background:var\(--surface-3\)\}/);
   // composer: exactly + / mic / send (mic beside send, + opposite), no waveform
   for (const gone of ["voiceBtn", "voice-btn", "nav-dot", "is-generating"]) {
     assert.ok(!(html + css + app).includes(gone), `obsolete ${gone} still present`);
@@ -297,8 +298,8 @@ test("neutral monochrome, alignment, markdown tables", async () => {
   const css = read("styles.css"), app = read("app.js"), html = read("index.html");
   assert.ok(!/35c49e|25a583|09634c|53,196,158|11,122,94/.test(css), "no green accent");
   assert.match(css, /\.md blockquote\{[^}]*background:var\(--md-soft\)/);
-  assert.match(css, /\.msg-user \.msg-body\{[^}]*margin-inline-end:auto/);
-  assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-inline-start:auto/);
+  assert.match(css, /\.msg-user \.msg-body\{[^}]*margin-left:auto/); // Muse: user bubble physical right both languages
+  assert.match(css, /\.msg-assistant \.msg-body\{[^}]*margin-inline:0/); // assistant full-width reading-start
   assert.match(css, /\.md-table-wrap\{overflow-x:auto/);
   assert.match(app, /md-table-wrap/);
   assert.ok(!html.includes('id="topNewChatBtn"'), "no new-chat button");
@@ -307,8 +308,9 @@ test("neutral monochrome, alignment, markdown tables", async () => {
   assert.match(css, /\.sidebar\{[^}]*inset-inline-start:0/);
   assert.match(css, /html\[dir="ltr"\] \.sidebar:not\(\.open\)\{transform:translateX\(-105%\)\}/);
   assert.ok(!/\.composer\{[^}]*direction:/.test(css), "composer inherits dir");
-  assert.ok(!/\.msg-(user|assistant|attachments|actions|note)[^}]*margin-(left|right):/.test(css),
-    "message sides must be logical, not physical");
+  assert.match(css, /body\.keyboard-open \.bottom-nav\{display:none\}/);
+  assert.match(css, /--safe-top:env\(safe-area-inset-top/);
+  assert.match(css, /@media\(display-mode:standalone\)/);
   assert.match(app, /document\.documentElement\.dir === "rtl"/);
   assert.ok(!/visual order is pinned/.test(app), "nav arrows must be dir-aware");
 });
@@ -412,7 +414,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو فطين؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -459,7 +461,7 @@ test("icon cache-bust v23 icons, SW v37: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v47/);
+  assert.match(sw, /alwakil-shell-v48/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -535,7 +537,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarTabs", "sidebarMore", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -592,7 +594,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(html.indexOf('id="sidebarTaskList"') < html.indexOf('class="sidebar-foot"'), "history in sidebar");
   assert.ok(html.indexOf('id="settingsTaskList"') > html.indexOf('id="settingsPanel"'), "history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -648,7 +650,7 @@ test("browser usage dashboard: local history only, no worker secret", async () =
     assert.ok(html.includes(`data-i18n="${k}"`) || app.includes(`"${k}"`), `${k} used`);
   }
   assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
 });
 
 test("V4 task center + memory sync + guestId in chat", async () => {
@@ -720,7 +722,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "memorySyncing", "memorySynced", "memoryLocalOnly"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.match(tr.en.memoryLocalOnly, /this device only/i);
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
 });
 
 test("V5 main conversation central: background tasks inline", async () => {
@@ -777,5 +779,5 @@ test("V5 main conversation central: background tasks inline", async () => {
   // compact progress label on the existing card + inline alignment
   assert.ok(!app.includes("task-status-pill"), "no status pill or visible percentage");
   assert.ok(css.includes(".msg .server-task.is-inline{"), "inline card css");
-  assert.match(read("sw.js"), /alwakil-shell-v47/);
+  assert.match(read("sw.js"), /alwakil-shell-v48/);
 });

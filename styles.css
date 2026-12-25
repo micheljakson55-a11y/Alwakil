@@ -1111,3 +1111,136 @@ button.usage-mini{background:none;border:0;text-align:start;cursor:pointer;font:
 .points-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px;margin-bottom:14px}
 .points-cost{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;display:flex;justify-content:space-between;gap:8px;font-size:14px}
 .points-cost span{color:var(--muted)}
+
+/* ===== Device-proportioned Muse-first shell (Fteen identity) =====
+   Muse dynamics first: floating composer + floating tab bar, quiet header,
+   user bubble on the physical right in both languages, assistant text on
+   the reading-start side. Dots/Duet/Grokbot influence is limited to the
+   calm task/status surfaces already present; no copied branding. */
+:root{
+  --safe-top:env(safe-area-inset-top,0px);--safe-bottom:env(safe-area-inset-bottom,0px);
+  --safe-left:env(safe-area-inset-left,0px);--safe-right:env(safe-area-inset-right,0px);
+  --shell-gutter:clamp(12px,3.5vw,24px);--composer-h:60px;--bottom-nav-h:76px;
+  --content-w:760px;
+}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{touch-action:manipulation}
+img,video,canvas,svg{max-width:100%}
+button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
+@media(pointer:coarse){
+  input,select,textarea{font-size:max(16px,1em)!important} /* prevent iOS focus zoom */
+  .icon-btn,.msg-action,.history-del,.attach-remove,.saved-delete,.goal-check{min-width:44px;min-height:44px}
+}
+/* Header: notch/Dynamic Island safe, floating circular controls like Muse */
+.topbar{min-height:calc(60px + var(--safe-top));
+  padding:calc(8px + var(--safe-top)) max(var(--shell-gutter),var(--safe-right)) 8px max(var(--shell-gutter),var(--safe-left));
+  background:linear-gradient(color-mix(in srgb,var(--bg) 88%,transparent),color-mix(in srgb,var(--bg) 55%,transparent) 78%,transparent);
+  border-bottom:0}
+.topbar .icon-btn{width:44px;height:44px;border-radius:50%;flex:none;
+  background:color-mix(in srgb,var(--surface-2) 82%,transparent);
+  border:1px solid color-mix(in srgb,var(--border) 72%,transparent);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);color:var(--text)}
+.topbar .icon-btn:active{transform:scale(.94)}
+.chat-title{font-size:17px;font-weight:650;color:var(--text);text-align:center;padding-inline:8px}
+/* Conversation measure + bubbles */
+.chat-inner{width:min(100%,var(--content-w));padding:20px var(--shell-gutter) 28px}
+.messages{gap:24px}
+.msg-body{font-size:18px;line-height:1.68}
+.msg-body:dir(rtl){font-size:19px;line-height:1.88}
+.msg-assistant{align-items:stretch}
+.msg-assistant .msg-body{max-width:100%;margin-inline:0;text-align:start}
+.msg-user{align-items:stretch}
+.msg-user .msg-body{max-width:min(78%,560px);margin-left:auto;margin-right:0;
+  border-radius:25px;padding:11px 19px;box-shadow:none}
+.msg-attachments{justify-content:flex-end;margin-left:auto;margin-right:0}
+.msg-actions{margin-inline:0;align-self:flex-start}
+.msg-note,.msg-error{margin-inline:0;align-self:flex-start}
+.msg .server-task.is-inline,.task-progress-line{width:100%;margin-inline:0}
+/* Composer: one floating pill, proportional on every device */
+.composer-wrap{padding:8px max(var(--shell-gutter),var(--safe-right)) 8px max(var(--shell-gutter),var(--safe-left));
+  background:linear-gradient(transparent,color-mix(in srgb,var(--bg) 90%,transparent) 38%)}
+.composer-inner{width:min(100%,var(--content-w));max-width:var(--content-w)}
+.composer{min-height:var(--composer-h);gap:4px;padding:6px;border-radius:999px;
+  background:color-mix(in srgb,var(--composer-bg) 94%,transparent);
+  backdrop-filter:blur(18px) saturate(1.25);-webkit-backdrop-filter:blur(18px) saturate(1.25)}
+.composer.is-multiline{border-radius:30px}
+.composer textarea{font-size:17px;line-height:1.45;padding:10px 9px;min-height:46px}
+html[lang="ar"] .composer textarea{line-height:1.55}
+.attach-btn,.mic-btn,.send-btn,.stop-btn{width:46px;height:46px;min-width:46px;min-height:46px}
+.send-btn svg{width:20px;height:20px}
+/* Bottom nav: Muse-style floating rounded bar (icons only, Fteen glow kept quiet) */
+.bottom-nav{background:transparent;padding:2px max(14px,var(--safe-right)) calc(8px + var(--safe-bottom)) max(14px,var(--safe-left))}
+.bottom-nav-inner{max-width:520px;gap:4px;padding:5px;border-radius:999px;
+  background:color-mix(in srgb,var(--surface) 88%,transparent);
+  border:1px solid var(--border);box-shadow:var(--composer-shadow);
+  backdrop-filter:blur(18px) saturate(1.25);-webkit-backdrop-filter:blur(18px) saturate(1.25)}
+.bottom-nav-item{min-height:52px;border-radius:999px}
+.bottom-nav-item.is-active{background:var(--surface-3)}
+.bottom-nav-item.is-active svg{filter:none;opacity:1}
+html[data-theme="light"] .bottom-nav-item.is-active svg{filter:none}
+body.keyboard-open .bottom-nav{display:none}
+body.keyboard-open .composer-wrap{padding-bottom:8px}
+.app-banner{inset-inline:max(12px,var(--safe-left)) max(12px,var(--safe-right));
+  top:calc(var(--app-top) + var(--app-h) - 10px - var(--bottom-nav-h) - var(--safe-bottom))}
+body.keyboard-open .app-banner{top:calc(var(--app-top) + var(--app-h) - 10px)}
+/* Sidebar / panels / FTUE respect landscape notch + home indicator */
+.sidebar{padding:calc(16px + var(--safe-top)) max(14px,var(--safe-left)) calc(14px + var(--safe-bottom)) 14px}
+html[dir="rtl"] .sidebar{padding-left:14px;padding-right:max(14px,var(--safe-right))}
+.panel{padding-inline:max(22px,var(--safe-left)) max(22px,var(--safe-right));padding-bottom:calc(24px + var(--safe-bottom))}
+.ftue{height:var(--app-h);top:var(--app-top)}
+.ftue-inner{padding-left:max(22px,var(--safe-left));padding-right:max(22px,var(--safe-right));
+  padding-top:calc(20px + var(--safe-top));padding-bottom:calc(28px + var(--safe-bottom))}
+/* Relative device proportions */
+@media(max-width:639px){
+  :root{--shell-gutter:16px;--composer-h:58px;--bottom-nav-h:74px}
+  .chat-inner{padding-top:16px}
+  .msg-user .msg-body{max-width:80%}
+  .empty-state{margin-block:auto}
+}
+@media(max-width:380px){
+  :root{--shell-gutter:13px}
+  .chat-title{font-size:16px}
+  .msg-body{font-size:17.5px}.msg-body:dir(rtl){font-size:18.5px}
+  .composer textarea{font-size:16.5px;padding-inline:6px}
+  .attach-btn,.mic-btn,.send-btn,.stop-btn{width:44px;height:44px;min-width:44px;min-height:44px}
+  .bottom-nav-item{min-height:50px}
+}
+@media(min-width:640px) and (max-width:899px){ /* iPad/tablet portrait+landscape */
+  :root{--shell-gutter:28px;--content-w:700px;--composer-h:62px}
+  .bottom-nav-inner{max-width:560px}
+  .msg-user .msg-body{max-width:72%}
+}
+@media(min-width:900px){ /* Windows/Mac/laptop/desktop */
+  :root{--shell-gutter:28px;--content-w:760px;--composer-h:62px}
+  .topbar{min-height:64px;padding-top:10px}
+  .composer-wrap{padding-bottom:22px}
+  .chat-inner{padding-bottom:34px}
+  .msg-user .msg-body{max-width:68%}
+}
+@media(min-width:1600px){:root{--content-w:800px}}
+@media(max-height:520px) and (orientation:landscape){ /* phone landscape */
+  :root{--composer-h:52px;--bottom-nav-h:62px}
+  .topbar{min-height:calc(50px + var(--safe-top));padding-block:calc(4px + var(--safe-top)) 4px}
+  .topbar .icon-btn{width:42px;height:42px}
+  .bottom-nav{padding-bottom:calc(5px + var(--safe-bottom))}
+  .bottom-nav-item{min-height:44px}.bottom-nav-item svg{width:22px;height:22px}
+  .composer textarea{min-height:40px;padding-block:7px}
+  .attach-btn,.mic-btn,.send-btn,.stop-btn{width:42px;height:42px;min-width:42px;min-height:42px}
+  .chat-inner{padding-block:10px 14px}.messages{gap:16px}
+}
+@media(display-mode:standalone){
+  .topbar{padding-top:calc(10px + var(--safe-top))}
+  .bottom-nav{padding-bottom:calc(10px + var(--safe-bottom))}
+}
+@media(hover:none){.suggestion:hover,.idea-card:hover,.tool-card:hover{transform:none}}
+:root{--app-h:100vh}
+@supports(height:100svh){:root{--app-h:100svh}}
+@supports(height:100dvh){:root{--app-h:100dvh}}
+.md img,.md video,.md iframe{max-width:100%;height:auto;border-radius:14px}
+.md-table-wrap,.code-block pre{-webkit-overflow-scrolling:touch}
+.composer textarea{max-height:min(180px,32dvh)}
+body.keyboard-open .panel{padding-bottom:24px}
+.smart-banner-close,.memory-del{min-width:44px;min-height:44px}
+button.usage-mini,.schedule-weekday,.chat-intro-skip{min-height:44px}
+.product-inner{padding-bottom:40px}
+.chat-scroll{scrollbar-gutter:stable}
