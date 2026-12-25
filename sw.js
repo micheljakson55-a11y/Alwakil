@@ -1,7 +1,8 @@
 /* Fteen service worker — offline app shell only.
    NEVER caches /api/* (chat responses are private + live) or non-GET.
    Strategy: navigations network-first (fresh HTML, cache fallback offline);
-   static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
+   static shell assets stale-while-revalidate. Bump with `npm run stamp -- <N>`: it sets VERSION and every ?v= in
+   the shell files (scripts/stamp-version.mjs). */
 "use strict";
 
 var VERSION = "alwakil-shell-v58";
@@ -10,21 +11,21 @@ var SHELL = [
   "/index.html",
   "/privacy.html",
   "/terms.html",
-  "/styles.css?v=56",
-  "/theme-init.js?v=56",
+  "/styles.css?v=58",
+  "/theme-init.js?v=58",
   "/app.js?v=58",
   "/i18n.js?v=58",
-  "/core-ui.js?v=56",
-  "/account-sync.js?v=56",
-  "/schedule-ui.js?v=56",
-  "/preview.js?v=56",
-  "/manifest.webmanifest?v=56",
-  "/icons/icon-192.png?v=56",
-  "/icons/icon-512.png?v=56",
-  "/icons/icon-maskable-512.png?v=56",
-  "/icons/apple-touch-icon.png?v=56",
-  "/icons/favicon-32.png?v=56",
-  "/icons/favicon-16.png?v=56",
+  "/core-ui.js?v=58",
+  "/account-sync.js?v=58",
+  "/schedule-ui.js?v=58",
+  "/preview.js?v=58",
+  "/manifest.webmanifest?v=58",
+  "/icons/icon-192.png?v=58",
+  "/icons/icon-512.png?v=58",
+  "/icons/icon-maskable-512.png?v=58",
+  "/icons/apple-touch-icon.png?v=58",
+  "/icons/favicon-32.png?v=58",
+  "/icons/favicon-16.png?v=58",
   "/character.png"
 ];
 
@@ -33,7 +34,7 @@ self.addEventListener("install", function (event) {
     caches.open(VERSION)
       .then(function (cache) {
         /* addAll is atomic: one failure would kill install. Add individually.
-           cache:"reload" bypasses the HTTP cache, so ?v=56 icons are fetched
+           cache:"reload" bypasses the HTTP cache, so ?v=58 icons are fetched
            fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
           return cache.add(new Request(url, { cache: "reload" }))
@@ -104,7 +105,7 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  /* Exact match, NOT ignoreSearch: ?v=56 icon/manifest URLs must miss any
+  /* Exact match, NOT ignoreSearch: ?v=58 icon/manifest URLs must miss any
      old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
     caches.match(req).then(function (cached) {

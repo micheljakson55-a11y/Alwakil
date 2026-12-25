@@ -366,7 +366,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
   for (const gone of ["landingFaq","landing-grid"])
     assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
-  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=56"'), "header logo"); assert.match(css, /\.ftue-brand strong\{font-size:29px/, "فطين big beside logo"); assert.ok(!html.includes('landing-eyebrow-dot'), "no duplicate فطين below header");
+  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=58"'), "header logo"); assert.match(css, /\.ftue-brand strong\{font-size:29px/, "فطين big beside logo"); assert.ok(!html.includes('landing-eyebrow-dot'), "no duplicate فطين below header");
   assert.equal((html.match(/character\.png/g) || []).length, 1, "character only in introduction"); assert.ok(!html.includes("empty-character") && !css.includes("empty-character"), "no repeated character"); assert.ok(!html.includes("character.jpg"));
   for (const txt of ["وكيلك الذكي","أهلاً بك.","ماذا ننجز اليوم؟","فكّر، استكشف، خطّط، وأنجز. فطين هنا ليساعدك على تحويل أفكارك إلى واقع.","ابدأ مع فطين","المتابعة كضيف · لا يتطلب إنشاء حساب"])
     assert.ok(html.includes(txt) && i18n.includes(txt), `welcome copy ${txt}`);
@@ -426,7 +426,7 @@ test("black-on-white F logo everywhere, capabilities deleted, smart banner", () 
   assert.ok(html.includes('id="landingDiscover" aria-labelledby="landingAgentTitle"'), "discover -> agent section");
   assert.ok(html.indexOf('id="landingDiscover"') < html.indexOf('id="landingCompare"'), "agent before comparison");
   // logo in smart banner + header + sidebar, no text F mark, white icon bg
-  assert.equal((html.match(/src="\/icons\/icon-192\.png\?v=56"/g) || []).length, 3, "logo banner/header/sidebar");
+  assert.equal((html.match(/src="\/icons\/icon-192\.png\?v=58"/g) || []).length, 3, "logo banner/header/sidebar");
   assert.ok(!html.includes('class="brand-mark" aria-hidden="true">F<'), "old text F mark gone");
   assert.match(css, /\.brand-mark\{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;background:#fff;/);
   // dropdown replaced by Muse-style smart banner at very top
@@ -452,18 +452,18 @@ test("icon cache-bust v54 icons, SW v37: every reference versioned, old caches p
   const html = read("index.html"), sw = read("sw.js"), headers = read("_headers");
   const manifest = read("manifest.webmanifest");
   for (const src of [html, sw, manifest]) {
-    assert.ok(!/icons\/[a-z0-9-]+\.png(?!\?v=56)/.test(src), "unversioned icon ref");
-    assert.ok(!/og-image\.png(?!\?v=56)/.test(src), "unversioned og ref");
+    assert.ok(!/icons\/[a-z0-9-]+\.png(?!\?v=58)/.test(src), "unversioned icon ref");
+    assert.ok(!/og-image\.png(?!\?v=58)/.test(src), "unversioned og ref");
   }
-  assert.equal((html.match(/icon-192\.png\?v=56/g) || []).length, 3, "banner/header/sidebar bust");
-  for (const needle of ["favicon-32.png?v=56", "favicon-16.png?v=56", "apple-touch-icon.png?v=56", "manifest.webmanifest?v=56"])
+  assert.equal((html.match(/icon-192\.png\?v=58/g) || []).length, 3, "banner/header/sidebar bust");
+  for (const needle of ["favicon-32.png?v=58", "favicon-16.png?v=58", "apple-touch-icon.png?v=58", "manifest.webmanifest?v=58"])
     assert.ok(html.includes(needle), `index ${needle}`);
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
-    assert.ok(icon.src.endsWith("?v=56"), `manifest icon ${icon.src}`);
+    assert.ok(icon.src.endsWith("?v=58"), `manifest icon ${icon.src}`);
   assert.match(sw, /alwakil-shell-v58/);
   assert.ok(!sw.includes("alwakil-shell-v52"), "old SW version gone");
-  for (const needle of ["/icons/icon-192.png?v=56", "/icons/icon-512.png?v=56", "/icons/icon-maskable-512.png?v=56", "/icons/apple-touch-icon.png?v=56", "/icons/favicon-32.png?v=56", "/icons/favicon-16.png?v=56"])
+  for (const needle of ["/icons/icon-192.png?v=58", "/icons/icon-512.png?v=58", "/icons/icon-maskable-512.png?v=58", "/icons/apple-touch-icon.png?v=58", "/icons/favicon-32.png?v=58", "/icons/favicon-16.png?v=58"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
   assert.match(sw, /caches\.delete\(key\)/);
   assert.match(sw, /key !== VERSION/);

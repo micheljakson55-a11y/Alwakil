@@ -161,7 +161,7 @@ test("storage quota notice; message identity minted once", () => {
 
 test("SW versioned precache + legal cache + version unified v58", () => {
   for (const needle of ['"/privacy.html"', '"/terms.html"',
-    '"/app.js?v=58"', '"/core-ui.js?v=56"', "alwakil-shell-v58",
+    '"/app.js?v=58"', '"/core-ui.js?v=58"', "alwakil-shell-v58",
     'url.pathname === "/" ? "/index.html" : url.pathname']) {
     assert.ok(sw.includes(needle), `sw missing ${needle}`);
   }
