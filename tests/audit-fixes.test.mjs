@@ -139,7 +139,7 @@ test("retry idempotency stable; failed prompt not replayed", () => {
 
 test("partial persist, hidden drain, truncated + timeouts", () => {
   for (const needle of ["persistPartial", "document.hidden",
-    "sawDone", "stream_truncated", "withTimeoutSignal(signal, 180000)",
+    "sawDone", "stream_truncated", "withTimeoutControl(signal, 180000)",
     "idle timeout"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }

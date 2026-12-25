@@ -4061,8 +4061,10 @@
     });
     return present(sessionRenewalPromise);
   }
-  function withTimeoutSignal(signal, ms) {
-    if (typeof AbortController === "undefined") return signal;
+  /* Timeout that can be disarmed: { signal, clear }. clear() stops the
+     timer without aborting; the caller's own signal still aborts. */
+  function withTimeoutControl(signal, ms) {
+    if (typeof AbortController === "undefined") return { signal: signal, clear: function () {} };
     var ctl = new AbortController();
     var timer = setTimeout(function () { ctl.abort(); }, ms);
     if (signal) {
@@ -4073,7 +4075,10 @@
     }
     ctl.signal.addEventListener("abort", function () { clearTimeout(timer); },
       { once: true });
-    return ctl.signal;
+    return { signal: ctl.signal, clear: function () { clearTimeout(timer); } };
+  }
+  function withTimeoutSignal(signal, ms) {
+    return withTimeoutControl(signal, ms).signal;
   }
   function postChat(payload, signal) {
     function send() {
@@ -4082,16 +4087,26 @@
         "Accept": "text/event-stream, application/json" };
       if (acct && acct.accessToken && acct.expiresAt > Date.now())
         headers.Authorization = "Bearer " + acct.accessToken;
-      /* 180s to first response headers: the server may wait out a
-         per-minute provider bucket inside the request (calm
-         thinking state) instead of erroring. Body idle is bounded
-         in readStream. User stop still aborts immediately. */
+      /* 180s to first response headers only: the server may wait out
+         a per-minute provider bucket inside the request (calm
+         thinking state) instead of erroring. Once headers arrive the
+         timer is disarmed, so a long live agent run is never cut at
+         180s; the body is bounded by readStream's 60s idle timeout,
+         which the server's 15s ": ping" keep-alive resets while the
+         run is healthy. User stop still aborts immediately. */
+      var headerTimeout = withTimeoutControl(signal, 180000);
       return fetch("/api/chat", {
         method: "POST",
         headers: headers,
         body: JSON.stringify(payload),
         credentials: "same-origin",
-        signal: withTimeoutSignal(signal, 180000)
+        signal: headerTimeout.signal
+      }).then(function (res) {
+        headerTimeout.clear();
+        return res;
+      }, function (err) {
+        headerTimeout.clear();
+        throw err;
       });
     }
     return ensureSession(false, signal).then(send).then(function (res) {

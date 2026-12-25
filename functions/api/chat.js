@@ -1606,8 +1606,26 @@ function sseFromBufferedAndIterator(events, firstChunk, iterator, log) {
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
 }
 
+// SSE keep-alive: a comment line (": ping") every 15 s while an agent
+// run is live. One Gemini round can take up to 60 s plus a provider
+// slot wait, and the client gives up after 60 s without a byte; the
+// ping keeps a healthy run from looking dead (and keeps proxies from
+// closing an idle connection). Comment lines carry no data, so every
+// SSE reader ignores them.
+export const SSE_KEEPALIVE_MS = 15_000;
+export const SSE_KEEPALIVE_FRAME = ": ping\n\n";
+// Mutable only so tests can shorten the interval.
+export const sseKeepAliveConfig = { intervalMs: SSE_KEEPALIVE_MS };
+export function startSseKeepAlive(write, { intervalMs = sseKeepAliveConfig.intervalMs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval } = {}) {
+  const timer = setIntervalImpl(() => {
+    try { write(); } catch { /* client gone; stop() follows */ }
+  }, intervalMs);
+  return () => clearIntervalImpl(timer);
+}
+
 function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log, setLiveSend, onAgentSuccess, billing = null }) {
   const encoder = new TextEncoder();
+  let stopKeepAlive = () => {};
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
@@ -1619,6 +1637,14 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
           closed = true;
         }
       };
+      stopKeepAlive = startSseKeepAlive(() => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(SSE_KEEPALIVE_FRAME));
+        } catch {
+          closed = true;
+        }
+      });
       // Flush buffered events, then go live. Synchronous, so no
       // event can slip between the flush and setLiveSend.
       for (const event of buffered) sendJson(event);
@@ -1665,6 +1691,7 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
           });
         }
       } finally {
+        stopKeepAlive();
         cleanup();
         if (!closed) {
           try {
@@ -1675,6 +1702,7 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
       }
     },
     cancel() {
+      stopKeepAlive();
       // Client disconnected: cancel the agent run (model + tools).
       abort.abort();
     },
