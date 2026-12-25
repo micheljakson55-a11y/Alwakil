@@ -56,6 +56,7 @@ import { normalizeProjectContext } from "../_security/project-context.js";
 import { googleConnectorTools } from "./google-connectors.js";
 import { scheduleTools } from "./schedules.js";
 import { presentDecisionTool } from "./decision.js";
+import { publicDataTools } from "./public-data.js";
 import { normalizeScheduleContext } from "../_schedules.js";
 import { normalizeConnectorContext } from "../_connectors/google.js";
 
@@ -67,7 +68,7 @@ export {
 export {
   evaluateToolPolicy, validateToolPolicies, policiesFromEnv,
 } from "./policy.js";
-export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools, scheduleTools, presentDecisionTool };
+export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools, scheduleTools, presentDecisionTool, publicDataTools };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -102,6 +103,7 @@ export const toolRegistry = createToolRegistry([
   ...googleConnectorTools,
   ...scheduleTools,
   presentDecisionTool,
+  ...publicDataTools,
   ...disabledTools,
 ]);
 
