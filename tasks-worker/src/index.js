@@ -978,7 +978,9 @@ async function emitTaskNotification(kv, key, task, kind, now) {
     kind,
     title: String(task.title || taskObjective(task) || "Fteen").slice(0, 160),
     body: kind === "task_completed"
-      ? "اكتملت المهمة. افتح فطين لعرض النتيجة."
+      ? (task.partial === true
+        ? "اكتملت المهمة جزئيًا. افتح فطين لعرض النتيجة وإكمالها."
+        : "اكتملت المهمة. افتح فطين لعرض النتيجة.")
       : kind === "task_failed"
         ? "تعذّر إكمال المهمة. افتح فطين لعرض التفاصيل."
         : "المهمة تحتاج موافقتك للمتابعة.",
