@@ -336,45 +336,10 @@
     renderConnectorsBox();
   }
   function renderConnectorsBox() {
-    var panel = document.querySelector("#profilePanel .panel");
-    if (!panel) return;
+    /* Connectors live in their own view now; remove any legacy
+       duplicate box injected into the profile panel. */
     var old = document.getElementById("googleConnectorsBox");
     if (old) old.remove();
-    var box = el("div", "honest-box"); box.id = "googleConnectorsBox";
-    box.appendChild(el("strong", "", t("connectors")));
-    box.appendChild(el("p", "", t("connectorsDesc")));
-    var list = el("div", "connector-list");
-    CONNECTOR_SERVICES.forEach(function (keys) {
-      var row = el("div", "connector-row"); row.dataset.connector = keys[0];
-      var meta = el("div", "connector-meta");
-      meta.appendChild(el("strong", "", it(keys[1])));
-      var email = el("span", "connector-email"); email.dir = "ltr";
-      email.hidden = true; meta.appendChild(email);
-      var actions = el("div", "connector-actions");
-      actions.appendChild(el("span", "connector-state",
-        it("connectorNotConnected")));
-      row.append(meta, actions); list.appendChild(row);
-    });
-    [["whatsapp", "connectorWhatsApp"], ["telegram", "connectorTelegram"]]
-      .forEach(function (pair) {
-        var row = el("div", "connector-row");
-        var meta = el("div", "connector-meta");
-        meta.appendChild(el("strong", "", it(pair[1])));
-        var actions = el("div", "connector-actions");
-        var on = !!(window.FATEEN_MESSAGING && window.FATEEN_MESSAGING[pair[0]] &&
-          window.FATEEN_MESSAGING[pair[0]].enabled);
-        actions.appendChild(el("span", "connector-state",
-          it(on ? "connectorMessagingReady" : "connectorMessagingSoon")));
-        row.append(meta, actions); list.appendChild(row);
-      });
-    var note = el("p", "product-note connector-note");
-    box.append(list, note);
-    var accountBox = document.getElementById("accountBox");
-    if (accountBox && accountBox.nextSibling) {
-      panel.insertBefore(box, accountBox.nextSibling);
-    } else if (accountBox) panel.appendChild(box);
-    else panel.appendChild(box);
-    hydrateConnectors(list, note);
   }
   window.FATEEN_ACCOUNT = {
     api: api,
@@ -392,9 +357,9 @@
     params.delete("connector"); params.delete("connectorStatus");
     history.replaceState(null, "", location.pathname +
       (params.toString() ? "?" + params.toString() : "") + location.hash);
-    var ideas = document.querySelector(
-      ".nav-item[data-view-target='ideas'], #navIdeasBtn");
-    if (ideas) ideas.click();
+    var connectorsNav = document.querySelector(
+      ".nav-item[data-view-target='connectors']");
+    if (connectorsNav) connectorsNav.click();
     var service = callbackService;
     setTimeout(function () {
       var label = service === "gmail" ? "Gmail" : service === "calendar"

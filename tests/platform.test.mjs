@@ -356,7 +356,7 @@ test("UI: no ordering/goals promises, search available, ideas/goals/connectors h
   assert.match(i18n, /does not place orders, make payments/);
   assert.match(app, /title: "toolSearch", desc: "toolSearchDesc", status: "via"/);
   assert.doesNotMatch(app, /title: "toolSearch"[^}]*status: "soon"/);
-  assert.match(index, /data-i18n="soon"/);
+  assert.match(app, /status: "soon"/); assert.match(i18n, /soon:/);
   assert.match(i18n, /Ideas are not available yet/);
   assert.match(i18n, /Goals are not available yet/);
   assert.match(index, /href="\/privacy\.html"/);

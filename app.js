@@ -48,14 +48,14 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
-   "usageMini","chatTitle","settingsModelSelect","themeToggle","langToggle",
+   "usageMini","chatTitle","settingsModelSelect",
    "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
-   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn","toolGrid",
-   "themeSelect","langSelect","memoryName","memoryStyle","savedNote","usageBox","browserUsageBox",
+   "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn",
+   "themeSelect","langSelect","memoryName","memoryStyle","savedNote",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","sidebarTaskList","settingsTaskList","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","clearTasksBtn","tasksViewAllBtn","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
+   "dataNote","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar","sidebarPlan","billingBalance","planGrid","pointsCosts","checkoutNote",
-   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","ideasContent","goalsContent","schedulesContent","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
+   "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","libraryView","connectorsView","ideasContent","goalsContent","schedulesContent","libraryContent","connectorsContent","edgeSwipe","sidebarPin","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
   /* ---------------- app shell height (keyboard-safe) ----------------
      The page never scrolls; only the messages area does. Track the visual
@@ -502,7 +502,7 @@
     renderTools();
     renderCompanion(); renderMemories(); renderMemorySyncNote();
     renderTaskHistory(); renderServerTasks(true);
-    renderIdeas(); renderGoals(); if (window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.render();
+    renderIdeas(); renderGoals(); renderLibrary(); renderConnectors(); if (window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.render();
     document.dispatchEvent(new CustomEvent("fateen:lang"));
     renderMessages();
     renderUsage();
@@ -2777,8 +2777,10 @@
     { icon: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z", title: "toolSearch", desc: "toolSearchDesc", status: "via", action: "search" },
     { icon: "M12 3v3M5 21v-3a7 7 0 0 1 14 0v3M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", title: "toolAgents", desc: "toolAgentsDesc", status: "via", action: "agents" }
   ];
-  function renderTools() {
-    els.toolGrid.textContent = "";
+  function renderTools(container) {
+    var grid = container || els.toolGrid;
+    if (!grid) return;
+    grid.textContent = "";
     TOOLS.forEach(function (tool) {
       var soon = tool.status === "soon";
       var card = document.createElement(soon ? "article" : "button");
@@ -2796,7 +2798,7 @@
       badge.textContent = soon ? t("soon") : tool.status === "via" ? t("viaChat") : t("available");
       card.append(icon, meta, badge);
       if (!soon) card.addEventListener("click", function () { useTool(tool.action); });
-      els.toolGrid.appendChild(card);
+      grid.appendChild(card);
     });
   }
   function useTool(action) {
@@ -3884,51 +3886,37 @@
       if (toggle) toggle.focus();
     }
   }
+  var IDEA_CARDS = [
+    ["ideaGmailUseTitle","ideaGmailUseDesc","ideaGmailUsePrompt"],
+    ["ideaCalendarUseTitle","ideaCalendarUseDesc","ideaCalendarUsePrompt"],
+    ["ideaDriveUseTitle","ideaDriveUseDesc","ideaDriveUsePrompt"],
+    ["ideaWhatsAppTitle","ideaWhatsAppDesc","ideaWhatsAppPrompt"],
+    ["ideaBillsTitle","ideaBillsDesc","ideaBillsPrompt"],
+    ["ideaTasksTitle","ideaTasksDesc","ideaTasksPrompt"],
+    ["ideaDayTitle","ideaDayDesc","ideaDayPrompt"],
+    ["ideaResearchTitle","ideaResearchDesc","ideaResearchPrompt"],
+    ["ideaFileTitle","ideaFileDesc","ideaFilePrompt"],
+    ["ideaPlanTitle","ideaPlanDesc","ideaPlanPrompt"]
+  ];
   function renderIdeas() {
     if (!els.ideasContent) return;
     var box = els.ideasContent;
     var savedFocus = captureProductFocus(box);
     box.textContent = "";
     box.appendChild(productHead("ideasTitle", "ideasDesc", "ideasTitle"));
-    var start = productSection("ideasStartNow");
+    var start = productSection("ideasBenefit");
     var grid = document.createElement("div"); grid.className = "idea-grid";
-    [["ideaDayTitle","ideaDayDesc","ideaDayPrompt"],["ideaResearchTitle","ideaResearchDesc","ideaResearchPrompt"],
-     ["ideaFileTitle","ideaFileDesc","ideaFilePrompt"],["ideaPlanTitle","ideaPlanDesc","ideaPlanPrompt"]]
-    .forEach(function (keys) {
+    IDEA_CARDS.forEach(function (keys) {
       var b = document.createElement("button"); b.type = "button"; b.className = "idea-card";
       var strong = document.createElement("strong"); strong.textContent = t(keys[0]);
       var span = document.createElement("span"); span.textContent = t(keys[1]);
-      b.append(strong, span);
+      var cta = document.createElement("small"); cta.className = "idea-cta";
+      cta.textContent = t("ideaTry") + " ←";
+      b.append(strong, span, cta);
       b.addEventListener("click", function () { startPrompt(t(keys[2])); });
       grid.appendChild(b);
     });
     start.appendChild(grid); box.appendChild(start);
-    var connect = productSection("ideasConnect"); connect.id = "connectorsSection";
-    var list = document.createElement("div"); list.className = "connector-list";
-    [["gmail","ideaGmailTitle","ideaGmailDesc"],
-     ["calendar","ideaCalendarTitle","ideaCalendarDesc"],
-     ["drive","ideaDriveTitle","ideaDriveDesc"]]
-    .forEach(function (keys) {
-      var row = document.createElement("div"); row.className = "connector-row";
-      row.dataset.connector = keys[0];
-      var meta = document.createElement("div"); meta.className = "connector-meta";
-      var strong = document.createElement("strong"); strong.textContent = t(keys[1]);
-      var span = document.createElement("span"); span.textContent = t(keys[2]);
-      var email = document.createElement("span");
-      email.className = "connector-email"; email.dir = "ltr"; email.hidden = true;
-      meta.append(strong, span, email);
-      var actions = document.createElement("div");
-      actions.className = "connector-actions";
-      var badge = document.createElement("span"); badge.className = "connector-state";
-      badge.textContent = t("connectorNotConnected");
-      actions.appendChild(badge);
-      row.append(meta, actions); list.appendChild(row);
-    });
-    var note = document.createElement("p");
-    note.className = "product-note connector-note";
-    note.textContent = t("connectorSoonNote");
-    if (window.FATEEN_CONNECTORS) window.FATEEN_CONNECTORS.hydrate(list, note);
-    connect.append(list, note); box.appendChild(connect);
     var saved = productSection("ideasSaved");
     var form = document.createElement("form"); form.className = "product-add";
     var input = document.createElement("input"); input.className = "input";
@@ -3964,6 +3952,95 @@
     });
     box.appendChild(saved);
     restoreProductFocus(box, savedFocus);
+  }
+  function connectorRow(service, titleKey, descKey) {
+    var row = document.createElement("div"); row.className = "connector-row";
+    if (service) row.dataset.connector = service;
+    var meta = document.createElement("div"); meta.className = "connector-meta";
+    var strong = document.createElement("strong"); strong.textContent = t(titleKey);
+    meta.appendChild(strong);
+    if (descKey) {
+      var span = document.createElement("span"); span.textContent = t(descKey);
+      meta.appendChild(span);
+    }
+    var email = document.createElement("span");
+    email.className = "connector-email"; email.dir = "ltr"; email.hidden = true;
+    meta.appendChild(email);
+    var actions = document.createElement("div"); actions.className = "connector-actions";
+    var badge = document.createElement("span"); badge.className = "connector-state";
+    badge.textContent = t(service ? "connectorNotConnected" : "connectorMessagingSoon");
+    actions.appendChild(badge);
+    row.append(meta, actions);
+    return row;
+  }
+  function renderConnectors() {
+    if (!els.connectorsContent) return;
+    var box = els.connectorsContent;
+    box.textContent = "";
+    box.appendChild(productHead("connectorsTitle", "connectorsDesc", "connectorsTitle"));
+    var google = productSection("connectorsGoogle");
+    var list = document.createElement("div"); list.className = "connector-list";
+    [["gmail","ideaGmailTitle","ideaGmailDesc"],
+     ["calendar","ideaCalendarTitle","ideaCalendarDesc"],
+     ["drive","ideaDriveTitle","ideaDriveDesc"]]
+    .forEach(function (keys) { list.appendChild(connectorRow(keys[0], keys[1], keys[2])); });
+    var note = document.createElement("p");
+    note.className = "product-note connector-note";
+    note.textContent = t("connectorSoonNote");
+    google.append(list, note); box.appendChild(google);
+    if (window.FATEEN_CONNECTORS) window.FATEEN_CONNECTORS.hydrate(list, note);
+    var messaging = productSection("connectorsMessaging");
+    var mlist = document.createElement("div"); mlist.className = "connector-list";
+    mlist.appendChild(connectorRow(null, "connectorWhatsApp", "ideaWhatsAppDesc"));
+    mlist.appendChild(connectorRow(null, "connectorTelegram", "connectorMessagingSoon"));
+    messaging.appendChild(mlist); box.appendChild(messaging);
+  }
+  function renderLibrary() {
+    if (!els.libraryContent) return;
+    var box = els.libraryContent;
+    box.textContent = "";
+    box.appendChild(productHead("libraryTitle", "libraryDesc", "libraryTitle"));
+    var tools = productSection("libraryTools");
+    var grid = document.createElement("div"); grid.className = "tool-grid";
+    tools.appendChild(grid); box.appendChild(tools);
+    renderTools(grid);
+    var files = productSection("libraryFiles");
+    var tasks = allKnownTasks().filter(function (task) {
+      return task && (task.artifacts && task.artifacts.length ||
+        task.files && task.files.length || task.result);
+    });
+    if (!tasks.length) {
+      var empty = document.createElement("p"); empty.className = "product-empty";
+      empty.textContent = t("libraryFilesEmpty"); files.appendChild(empty);
+    }
+    tasks.slice(0, 12).forEach(function (task) {
+      var row = document.createElement("button"); row.type = "button"; row.className = "mission-row";
+      var meta = document.createElement("span"); meta.className = "mission-meta";
+      var title = document.createElement("strong");
+      title.textContent = (CORE && CORE.cleanTaskLabel ? CORE.cleanTaskLabel(task.title || task.prompt) : task.title) || t("taskUntitled");
+      title.dir = "auto";
+      var sub = document.createElement("small");
+      sub.textContent = taskDateLabel(task.updatedAt || task.createdAt || Date.now());
+      meta.append(title, sub); row.appendChild(meta);
+      row.addEventListener("click", function () { setView("chat"); });
+      files.appendChild(row);
+    });
+    var all = document.createElement("button"); all.type = "button";
+    all.className = "btn btn-ghost btn-small"; all.textContent = t("libraryOpenTasks");
+    all.addEventListener("click", function () { openPanel("tasksPanel"); });
+    files.appendChild(all); box.appendChild(files);
+    if (savedIdeas.length) {
+      var saved = productSection("librarySavedIdeas");
+      savedIdeas.slice(0, 8).forEach(function (idea) {
+        var row = document.createElement("div"); row.className = "saved-row";
+        var text = document.createElement("span"); text.textContent = idea.text; text.dir = "auto";
+        var go = document.createElement("button"); go.type = "button";
+        go.className = "btn btn-ghost btn-small"; go.textContent = t("ideaStart");
+        go.addEventListener("click", function () { startPrompt(t("ideaPlanPrompt") + "\n" + idea.text); });
+        row.append(text, go); saved.appendChild(row);
+      });
+      box.appendChild(saved);
+    }
   }
   function allKnownTasks() {
     var byId = {}, out = [];
@@ -4070,6 +4147,8 @@
     if (currentView === "ideas") els.chatTitle.textContent = t("navIdeas");
     else if (currentView === "goals") els.chatTitle.textContent = t("navGoals");
     else if (currentView === "schedules") els.chatTitle.textContent = t("navSchedules");
+    else if (currentView === "library") els.chatTitle.textContent = t("library");
+    else if (currentView === "connectors") els.chatTitle.textContent = t("connectors");
     else {
       var chat = activeChat();
       els.chatTitle.textContent = companionName(); els.chatTitle.title = companionName();
@@ -4077,12 +4156,13 @@
     }
     if (els.skipLink) {
       els.skipLink.href = currentView === "chat" ? "#composerInput"
-        : currentView === "ideas" ? "#ideasTitle" : currentView === "schedules" ? "#schedulesTitle" : "#goalsTitle";
+        : currentView === "ideas" ? "#ideasTitle" : currentView === "schedules" ? "#schedulesTitle"
+        : currentView === "library" ? "#libraryTitle" : currentView === "connectors" ? "#connectorsTitle" : "#goalsTitle";
       els.skipLink.textContent = t(currentView === "chat" ? "skipToChat" : "skipToContent");
     }
   }
   function setView(view) {
-    if (["chat", "ideas", "goals", "schedules"].indexOf(view) === -1 || view === currentView) return;
+    if (["chat", "ideas", "goals", "schedules", "library", "connectors"].indexOf(view) === -1 || view === currentView) return;
     if (currentView === "chat") {
       savedChatScrollTop = els.chatScroll.scrollTop;
     }
@@ -4102,10 +4182,13 @@
     closeSidebar();
     if (view === "ideas") renderIdeas();
     if (view === "goals") renderGoals();
+    if (view === "library") renderLibrary();
+    if (view === "connectors") renderConnectors();
     if (view === "schedules" && window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.open();
     syncViewChrome();
     if (els.viewAnnouncer) els.viewAnnouncer.textContent =
-      t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : view === "schedules" ? "navSchedules" : "navGoals");
+      t(view === "chat" ? "navChat" : view === "ideas" ? "navIdeas" : view === "schedules" ? "navSchedules"
+        : view === "library" ? "library" : view === "connectors" ? "connectors" : "navGoals");
     if (view === "chat") {
       /* Returning to Chat lands on the latest message. autoResize first
          (composer height changes clientHeight), then pin; the guarded
@@ -4151,17 +4234,14 @@
   els.sidebar.addEventListener("click", function (e) {
     var btn = e.target.closest ? e.target.closest("[data-view-target]") : null;
     if (!btn) return;
-    var deep = btn.getAttribute("data-nav-deep");
-    if (deep && currentView === btn.getAttribute("data-view-target")) {
-      closeSidebar();
-    } else {
+    setView(btn.getAttribute("data-view-target"));
+    closeSidebar();
+  });
+  document.querySelectorAll(".settings-row[data-view-target]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      closePanels(true);
       setView(btn.getAttribute("data-view-target"));
-      closeSidebar();
-    }
-    if (deep === "connectors") {
-      var section = document.getElementById("connectorsSection");
-      if (section) section.scrollIntoView({ block: "start" });
-    }
+    });
   });
 
   /* ---------------- sidebar & panels ---------------- */
@@ -4199,6 +4279,101 @@
     }
   }
   window.addEventListener("resize", syncSidebarInert);
+  /* Mobile edge swipe: drag from the menu edge (right in RTL, left in
+     LTR) to pull the drawer open; drag back / tap scrim to close.
+     Pointer events cover touch + pen; vertical scroll intent cancels. */
+  (function edgeSwipe() {
+    var zone = els.edgeSwipe;
+    if (!zone || !els.sidebar) return;
+    var startX = 0, startY = 0, dx = 0, dragging = false, decided = false;
+    function rtl() { return document.documentElement.dir === "rtl"; }
+    function width() { return els.sidebar.getBoundingClientRect().width || 292; }
+    function setDrag(px) {
+      var w = width();
+      var openPx = Math.max(0, Math.min(w, px));
+      var hidden = w - openPx;
+      els.sidebar.style.transition = "none";
+      els.sidebar.style.transform = "translateX(" + (rtl() ? hidden : -hidden) + "px)";
+      els.scrim.hidden = openPx <= 0;
+      els.scrim.style.opacity = String(openPx / w);
+    }
+    function endDrag(commit) {
+      dragging = false;
+      els.sidebar.style.transition = "";
+      els.sidebar.style.transform = "";
+      els.scrim.style.opacity = "";
+      if (commit) openSidebar(); else closeSidebar();
+    }
+    zone.addEventListener("pointerdown", function (e) {
+      if (window.innerWidth >= 900 || els.sidebar.classList.contains("open")) return;
+      if (document.body.classList.contains("ftue-open") || openPanelId) return;
+      startX = e.clientX; startY = e.clientY; dx = 0;
+      dragging = true; decided = false;
+      try { zone.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    zone.addEventListener("pointermove", function (e) {
+      if (!dragging) return;
+      var mx = e.clientX - startX, my = e.clientY - startY;
+      if (!decided) {
+        if (Math.abs(my) > 14 && Math.abs(my) > Math.abs(mx)) { endDrag(false); return; }
+        if (Math.abs(mx) < 8) return;
+        decided = true;
+      }
+      dx = rtl() ? -mx : mx;
+      if (dx > 0) e.preventDefault();
+      setDrag(dx);
+    });
+    function finish() {
+      if (!dragging) return;
+      endDrag(decided && dx > width() * 0.32);
+    }
+    zone.addEventListener("pointerup", finish);
+    zone.addEventListener("pointercancel", function () { if (dragging) endDrag(false); });
+    /* Swipe back on the open drawer itself closes it. */
+    var sx = 0, sy = 0, sdx = 0, sdrag = false;
+    els.sidebar.addEventListener("pointerdown", function (e) {
+      if (window.innerWidth >= 900 || !els.sidebar.classList.contains("open")) return;
+      sx = e.clientX; sy = e.clientY; sdx = 0; sdrag = true;
+    });
+    els.sidebar.addEventListener("pointermove", function (e) {
+      if (!sdrag) return;
+      var mx = e.clientX - sx, my = e.clientY - sy;
+      if (Math.abs(my) > 24 && Math.abs(my) > Math.abs(mx)) { sdrag = false; return; }
+      sdx = rtl() ? mx : -mx; /* positive = closing direction */
+      if (sdx > 8) setDrag(width() - sdx);
+    });
+    function sfinish() {
+      if (!sdrag) return;
+      sdrag = false;
+      if (sdx > width() * 0.32) endDrag(false);
+      else if (sdx > 8) endDrag(true);
+      else { els.sidebar.style.transition = ""; els.sidebar.style.transform = ""; els.scrim.style.opacity = ""; }
+      sdx = 0;
+    }
+    els.sidebar.addEventListener("pointerup", sfinish);
+    els.sidebar.addEventListener("pointercancel", sfinish);
+  })();
+  /* Desktop rail pin: persisted; hover/focus expands via CSS. */
+  (function sidebarPin() {
+    if (!els.sidebarPin) return;
+    var KEY = "fateen_sidebar_pinned_v1";
+    function apply(pinned) {
+      document.body.classList.toggle("sidebar-pinned", pinned);
+      els.sidebarPin.setAttribute("aria-pressed", pinned ? "true" : "false");
+      els.sidebarPin.setAttribute("aria-label", t(pinned ? "unpinSidebar" : "pinSidebar"));
+      els.sidebarPin.title = t(pinned ? "unpinSidebar" : "pinSidebar");
+    }
+    var pinned = false;
+    try { pinned = localStorage.getItem(KEY) === "1"; } catch (e) {}
+    apply(pinned);
+    els.sidebarPin.addEventListener("click", function () {
+      pinned = !pinned;
+      try { localStorage.setItem(KEY, pinned ? "1" : "0"); } catch (e) {}
+      apply(pinned);
+    });
+    document.addEventListener("fateen:lang", function () { apply(pinned); });
+  })();
+
   /* Panel state + Android/browser Back integration: opening a panel pushes
      one history entry so Back closes the panel instead of leaving the app.
      Closing via ✕/backdrop/Escape consumes that entry with history.back()
@@ -4297,8 +4472,8 @@
   els.scrim.addEventListener("click", closeSidebar);
   els.brandHome.addEventListener("click", function (e) { e.preventDefault(); setView("chat"); closeSidebar(); });
 
-  els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
-  els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
+  if (els.themeToggle) els.themeToggle.addEventListener("click", function () { setTheme(prefs.theme === "dark" ? "light" : "dark"); });
+  if (els.langToggle) els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
   els.themeSelect.addEventListener("change", function () { setTheme(els.themeSelect.value); });
   els.langSelect.addEventListener("change", function () { setLang(els.langSelect.value); });
   els.settingsModelSelect.addEventListener("change", function () { setModel(els.settingsModelSelect.value); });
