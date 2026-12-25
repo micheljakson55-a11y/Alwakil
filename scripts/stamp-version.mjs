@@ -27,6 +27,12 @@ export const STAMPED_FILES = [
 const SW_VERSION_RE = /var VERSION = "alwakil-shell-v(\d+)";/;
 const BUST_RE = /\?v=(\d+)/g;
 
+// User-visible version labels (Settings → About: «الإصدار vNN.» /
+// "Version vNN."). Stamped with the same NN so About never shows a
+// stale release (it read v54 while v62 was live).
+export const LABEL_FILES = ["i18n.js"];
+const LABEL_RE = /(الإصدار v|Version v)(\d+)/g;
+
 export function currentVersion(dir = root) {
   const m = readFileSync(join(dir, "sw.js"), "utf8").match(SW_VERSION_RE);
   if (!m) throw new Error("sw.js: VERSION alwakil-shell-vNN not found");
@@ -40,6 +46,11 @@ export function versionMismatches(dir = root) {
   for (const f of STAMPED_FILES) {
     const text = readFileSync(join(dir, f), "utf8");
     const bad = [...text.matchAll(BUST_RE)].map((m) => m[1]).filter((n) => n !== v);
+    if (bad.length) out.push({ file: f, found: [...new Set(bad)] });
+  }
+  for (const f of LABEL_FILES) {
+    const text = readFileSync(join(dir, f), "utf8");
+    const bad = [...text.matchAll(LABEL_RE)].map((m) => m[2]).filter((n) => n !== v);
     if (bad.length) out.push({ file: f, found: [...new Set(bad)] });
   }
   return out;
@@ -70,6 +81,12 @@ export function stamp(dir = root, next) {
     const after = before.replace(BUST_RE, `?v=${v}`);
     if (after !== before) { writeFileSync(p, after); changed.push(f); }
   }
+  for (const f of LABEL_FILES) {
+    const p = join(dir, f);
+    const before = readFileSync(p, "utf8");
+    const after = before.replace(LABEL_RE, (_, label) => `${label}${v}`);
+    if (after !== before) { writeFileSync(p, after); changed.push(f); }
+  }
   return { version: v, changed };
 }
 
@@ -79,7 +96,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const bad = versionMismatches();
     const gaps = shellGaps();
     if (bad.length || gaps.length) {
-      for (const b of bad) console.error(`${b.file}: ?v=${b.found.join(",")} != v${currentVersion()}`);
+      for (const b of bad) console.error(`${b.file}: v${b.found.join(",")} != v${currentVersion()}`);
       for (const g of gaps) console.error(`sw.js SHELL missing ${g}`);
       console.error("Run: npm run stamp");
       process.exit(1);
