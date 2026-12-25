@@ -2018,6 +2018,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     messages: parsed.messages,
     attachments: parsed.attachments,
     background: parsed.background,
+    // FATEEN_TASK_PLANNER=fixed restores the legacy fixed plan;
+    // anything else keeps model-planned background tasks (Hark #35).
+    planner: env.FATEEN_TASK_PLANNER === "fixed" ? "fixed" : "model",
     ...(specialistOverride ? { specialist: specialistOverride } : {}),
   });
   // File-deliverable detection drives create_file forcing/rescue in
