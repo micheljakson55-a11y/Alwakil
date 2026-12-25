@@ -170,6 +170,7 @@ import { skillContext, selectSkills } from "./skills.js";
 import { runOpenAiToolLoop } from "./openai-tool-engine.js";
 import { createApprovalRequest } from "../_tools/approval-requests.js";
 import { createDecisionCard } from "../_tools/decision-cards.js";
+import { describeApproval } from "../_tools/approval-summary.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -1332,19 +1333,21 @@ export async function runAgent(opts = {}) {
           // decline. Tapping the action runs it once through the
           // precise grant machinery; nothing runs before the tap.
           const ar = /[\u0600-\u06FF]/.test(JSON.stringify(messages || []));
-          const argsText = JSON.stringify(exactArgs || {}).slice(0, 220);
+          // Plain-language before-summary (Hark #39): exact
+          // recipient/subject/body, never raw tool id + JSON.
+          const argsText = describeApproval(inv.name, exactArgs, ar ? "ar" : "en");
           const card = await createDecisionCard(env.FATEEN_KV, {
             userId: toolGate.userId,
             taskId: projectContext?.taskId || null,
             allowAction: true,
             ttlMs: 15 * 60 * 1000,
             summary: ar
-              ? `جهّزت إجراءً يحتاج موافقتك قبل التنفيذ: ${inv.name} ${argsText}`
-              : `Prepared an action that needs your approval before it runs: ${inv.name} ${argsText}`,
+              ? `جهّزت إجراءً يحتاج موافقتك قبل التنفيذ:\n${argsText}`
+              : `Prepared an action that needs your approval before it runs:\n${argsText}`,
             options: [
               { kind: "action", label: ar ? "نفّذ" : "Do it",
-                effect: ar ? `ينفّذ ${inv.name} مرة وحدة بالإعدادات المعروضة بالضبط، ولا شيء غيره.`
-                           : `Runs ${inv.name} once with exactly the settings shown, nothing else.`,
+                effect: ar ? "ينفّذ هذا الإجراء مرة وحدة بالتفاصيل المعروضة بالضبط، ولا شيء غيره."
+                           : "Runs this action once with exactly the details shown, nothing else.",
                 tool: inv.name, args: exactArgs, approvalRequestId: req.id },
               { kind: "decline", label: ar ? "خلّها" : "Keep as is",
                 effect: ar ? "ما يتنفّذ شيء، وكل شيء يبقى مثل ما هو."

@@ -1407,6 +1407,7 @@ html[dir="rtl"] .app-banner{inset-inline:max(12px,var(--safe-right)) max(12px,va
 .chat-inner{padding-left:max(var(--shell-gutter),var(--safe-left));padding-right:max(var(--shell-gutter),var(--safe-right))}
 .product-inner{padding-left:max(var(--shell-gutter),var(--safe-left));padding-right:max(var(--shell-gutter),var(--safe-right))}
 
+.task-approval-detail{margin:.6rem 0;padding:.75rem;border:1px solid var(--border,#333);border-radius:14px}.task-approval-head{margin:.2rem 0 .35rem;font-weight:600}.task-approval-request{margin:0 0 .6rem;white-space:pre-wrap;word-break:break-word}.task-approval-plan{margin:0;padding-inline-start:1.4rem}.task-approval-plan li{margin:.15rem 0}
 .approval-request{margin:.6rem 0;padding:.75rem;border:1px solid var(--border,#333);border-radius:14px}.approval-request pre{white-space:pre-wrap;word-break:break-word;font:inherit}.approval-actions{display:flex;gap:.5rem}.approval-actions button{min-height:44px;padding:.55rem 1rem;border-radius:999px}
 
 /* «يحتاج قرارك» decision card: monochrome, calm, thumb-friendly.

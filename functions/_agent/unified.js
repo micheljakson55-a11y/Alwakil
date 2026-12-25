@@ -228,11 +228,11 @@ export function planSteps(specialist, language, { requiresApproval = false } = {
 export function acknowledgement(language, { requiresApproval = false } = {}) {
   if (language === "ar") {
     return requiresApproval
-      ? "جهّزت هذه المهمة في الخلفية، لكنها تحتاج موافقتك قبل تنفيذ الإجراء. راجع الخطة ووافق للمتابعة."
+      ? "جهّزت هذه المهمة في الخلفية، لكنها تحتاج موافقتك قبل تنفيذ الإجراء. راجع طلبك والخطة المعروضين في البطاقة، ووافق للمتابعة."
       : "بدأت العمل على هذه المهمة في الخلفية. تقدر تتابع تقدمها من قائمة المهام، وأكمل هنا متى ما رجعت.";
   }
   return requiresApproval
-    ? "I've prepared this as a background task, but it needs your approval before the action is executed. Review the plan and approve to continue."
+    ? "I've prepared this as a background task, but it needs your approval before the action is executed. Review your exact request and the plan on the card, then approve to continue."
     : "I've started this as a background task. You can follow its progress in the task list, and I'll have the result ready here.";
 }
 
