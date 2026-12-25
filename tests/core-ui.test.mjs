@@ -342,3 +342,13 @@ test("isolated preview shell: own CSP, nested sandbox, no app origin", async () 
   assert.match(readFileSync(new URL("../_headers", import.meta.url), "utf8"),
     /frame-src 'self'/);
 });
+
+test("cancelled/paused task card names its state, no approval UI (Hark #41)", () => {
+  const app = read("app.js"), i18n = read("i18n.js");
+  assert.match(app, /task\.status === "cancelled" \? t\("taskCancelledNote"\)/);
+  assert.match(app, /task\.status === "paused" \? t\("taskPaused"\)/);
+  assert.match(app, /task\.decisionCard && task\.status !== "cancelled"/);
+  assert.equal(i18n.split("taskCancelledNote:").length - 1, 2);
+  assert.match(i18n, /أُلغيت — لم يُنفَّذ شيء/);
+  assert.equal(core.taskDisplayState({ status: "cancelled" }).labelKey, "taskCancelled");
+});

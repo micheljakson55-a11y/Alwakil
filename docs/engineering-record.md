@@ -216,3 +216,13 @@ backlog #4 (continuation) unless Hark severity reorders it.
   re-prompts with history, it does not resume tool state; phone-lock
   background handoff (#33 part 2); PR #46 restamp to v65. Next:
   #42 duplicate replies, #41 cancel terminal state, #35 planning.
+
+## Cycle 2026-12-26 (Glint autonomous, cont.) — cancel terminal state (#41 slice, v66)
+- Discovered: cancelled task cards showed no state line at all (and
+  could keep approval UI); paused cards showed last step, not
+  «متوقفة مؤقتاً» (Hark #41).
+- Changed: cancelled/paused/partial cards name their state
+  («أُلغيت — لم يُنفَّذ شيء» / «متوقفة مؤقتاً» / «اكتملت جزئياً»);
+  decision card + approval request no longer render once cancelled.
+  Resume-from-cancelled stays (backend-supported feature).
+- Verified: new core-ui test; full suite + check below in PR.
