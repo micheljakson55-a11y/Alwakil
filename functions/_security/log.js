@@ -11,11 +11,39 @@
 // cost_usd (null unless the operator configured rates) from the
 // agent's usage ledger. LOG_SINK_URL additionally ships each line to
 // an HTTP collector (./log-sink.js).
+// Per-step agent trace (2026-12-25, Hark #30): a partial run used to
+// look identical to a completed one in logs. The line now also carries
+// stop_reason / stop_detail / partial, fallback {provider, model,
+// reason}, model_retries, rotations, finish_issues (codes only) and a
+// capped `trace` of completed steps {step, phase, ms, tools, retries}
+// built from the orchestrator events chat.js already feeds in — no
+// extra sink subrequests, and still no text/args anywhere. A partial
+// run's outcome is "partial", not "ok".
 
 import { flagOff } from "./flags.js";
 
 const MAX_TOOLS = 40;
 const MAX_TOOL_FAILURES = 20;
+const MAX_TRACE = 12;
+const MAX_TRACE_TOOLS = 8;
+const MAX_FINISH_ISSUES = 8;
+
+// Codes/reasons only: anything outside the code alphabet becomes "_",
+// so a stray message or secret can never ride into the log line.
+function code(value, max = 60) {
+  if (typeof value !== "string" || !value) return null;
+  return value.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, max);
+}
+// Provider/model identifiers (may contain "/" and "-"); strip controls,
+// quotes and whitespace so the value stays a single identifier.
+function ident(value, max = 80) {
+  if (typeof value !== "string" || !value) return null;
+  const clean = value.replace(/[\s"'`\\<>{}[\]]/g, "_").slice(0, max);
+  return clean || null;
+}
+function count(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+}
 
 export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
   const enabled = !flagOff(env, "LOG_CHAT");
@@ -37,36 +65,109 @@ export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
     tokens_out: null,
     tokens_estimated: null,
     cost_usd: null,
+    stop_reason: null,
+    stop_detail: null,
+    partial: false,
+    fallback: null,
+    model_retries: null,
+    rotations: null,
+    finish_issues: [],
+    trace: [],
+    trace_truncated: 0,
   };
   let finished = false;
+  // Open-step bookkeeping for the trace: step number -> {at, tools, retries}.
+  const openSteps = new Map();
+  let pendingRetries = 0;
 
   return {
     set(patch) {
       if (!patch || finished) return;
       for (const [k, v] of Object.entries(patch)) if (v !== undefined) fields[k] = v;
     },
-    // Feed raw orchestrator events: picks taskId, step count, tool names.
+    // Feed raw orchestrator events: picks taskId, step count, tool
+    // names, and builds the capped per-step trace.
     event(event) {
       if (!event || finished) return;
       if (event.taskId && !fields.taskId) fields.taskId = String(event.taskId).slice(0, 80);
       if (event.event === "step" && event.status === "started" && typeof event.step === "number") {
         fields.steps = Math.max(fields.steps, event.step);
+        if (!openSteps.has(event.step)) {
+          openSteps.set(event.step, { at: now(), tools: [], retries: pendingRetries });
+          pendingRetries = 0;
+        }
       }
-      if (event.event === "tool" && event.status === "started" && event.tool && fields.tools.length < MAX_TOOLS) {
-        fields.tools.push(String(event.tool).slice(0, 60));
+      if (event.event === "step" && event.status === "retrying") {
+        // Model retry inside the current (or next) step.
+        const open = [...openSteps.values()].at(-1);
+        if (open) open.retries += 1; else pendingRetries += 1;
+        fields.model_retries = (fields.model_retries || 0) + 1;
+      }
+      if (event.event === "step" && event.status === "completed" && typeof event.step === "number") {
+        fields.steps = Math.max(fields.steps, event.step);
+        const open = openSteps.get(event.step);
+        openSteps.delete(event.step);
+        const entry = {
+          step: event.step,
+          phase: code(event.phase, 30),
+          ms: open ? Math.max(0, now() - open.at)
+            : (Number.isFinite(event.durationMs) ? Math.max(0, Math.floor(event.durationMs)) : null),
+          tools: open ? open.tools.slice(0, MAX_TRACE_TOOLS) : [],
+          retries: open ? open.retries : 0,
+        };
+        const model = ident(event.model);
+        if (model) entry.model = model;
+        if (fields.trace.length < MAX_TRACE) fields.trace.push(entry);
+        else fields.trace_truncated += 1;
+      }
+      if (event.event === "tool" && event.status === "started" && event.tool) {
+        if (fields.tools.length < MAX_TOOLS) fields.tools.push(String(event.tool).slice(0, 60));
+        const open = typeof event.step === "number" ? openSteps.get(event.step) : null;
+        if (open && open.tools.length < MAX_TRACE_TOOLS) open.tools.push(String(event.tool).slice(0, 60));
       }
       if (event.event === "tool" && event.status === "failed" && event.tool &&
           fields.tool_failures.length < MAX_TOOL_FAILURES) {
-        const code = typeof event.error?.code === "string" ? event.error.code
+        const failureCode = typeof event.error?.code === "string" ? event.error.code
           : typeof event.error === "string" ? event.error : "tool_failed";
         fields.tool_failures.push({ tool: String(event.tool).slice(0, 60),
-          code: code.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 60) });
+          code: code(failureCode) || "tool_failed" });
       }
     },
     fromTask(task) {
       if (!task || typeof task !== "object" || finished) return;
       if (task.id && !fields.taskId) fields.taskId = String(task.id).slice(0, 80);
       if (typeof task.stepsUsed === "number") fields.steps = Math.max(fields.steps, task.stepsUsed);
+      // Outcome honesty (Hark #30): why the run stopped, whether it is
+      // partial, and what recovered it — codes/identifiers only.
+      const outcome = task.outcome && typeof task.outcome === "object" ? task.outcome : null;
+      const stopReason = code(task.stopReason) || code(outcome?.stopReason) || code(outcome?.reason);
+      if (stopReason) fields.stop_reason = stopReason;
+      const stopDetail = code(task.stopDetail) || code(outcome?.detail);
+      if (stopDetail) fields.stop_detail = stopDetail;
+      if (fields.stop_reason || outcome?.partial === true ||
+          outcome?.status === "partial" || task.status === "partial") {
+        fields.partial = true;
+      }
+      const fallback = task.fallback && typeof task.fallback === "object" ? task.fallback : null;
+      if (fallback && (fallback.provider || fallback.model || fallback.reason)) {
+        fields.fallback = {
+          provider: ident(fallback.provider, 40),
+          model: ident(fallback.model),
+          reason: code(fallback.reason),
+        };
+      }
+      const retries = count(task.modelRetries);
+      if (retries !== null) fields.model_retries = Math.max(fields.model_retries || 0, retries);
+      const rotations = count(task.rotations) ??
+        (Array.isArray(task.rotations) ? task.rotations.length : null) ??
+        count(task.recovery?.rotations);
+      if (rotations !== null) fields.rotations = rotations;
+      if (Array.isArray(task.finishIssues)) {
+        fields.finish_issues = task.finishIssues
+          .map((issue) => code(typeof issue === "string" ? issue : issue?.code))
+          .filter(Boolean)
+          .slice(0, MAX_FINISH_ISSUES);
+      }
       const usage = task.usage;
       if (usage && typeof usage === "object") {
         const num = (v) => (Number.isFinite(v) && v >= 0 ? v : null);
@@ -77,9 +178,9 @@ export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
         fields.cost_usd = num(usage.costUsd);
       }
     },
-    error(code) {
+    error(codeValue) {
       if (finished) return;
-      fields.error_code = typeof code === "string" && code ? code.slice(0, 80) : "internal_error";
+      fields.error_code = typeof codeValue === "string" && codeValue ? codeValue.slice(0, 80) : "internal_error";
     },
     // A failure that was recovered (e.g. answered by a fallback provider).
     clearError() {
@@ -94,7 +195,9 @@ export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
         status: typeof status === "number" ? status : null,
         outcome:
           outcome ||
-          (status === 499 ? "cancelled" : fields.error_code || status >= 400 ? "error" : "ok"),
+          (status === 499 ? "cancelled"
+            : fields.error_code || status >= 400 ? "error"
+            : fields.partial ? "partial" : "ok"),
         error_code: fields.error_code || null,
       };
       if (enabled) {
