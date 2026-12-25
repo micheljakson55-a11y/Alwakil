@@ -113,3 +113,53 @@ test("model routing: invalid env codes ignored; explicit client model never over
     defaultModel: "gemini-flash-lite-latest", classification: { complexity: "simple" } }),
   { model: "gemini-2.5-flash", route: "requested" });
 });
+
+test("log line: partial run is distinguishable — stop_reason, fallback, retries, trace (Hark #30)", () => {
+  const lines = [];
+  let t = 1000;
+  const log = createChatLog({}, { sink: (l) => lines.push(JSON.parse(l)), now: () => t });
+  log.event({ event: "step", status: "started", step: 1 });
+  log.event({ event: "tool", status: "started", step: 1, tool: "web_search", argsPreview: "private query" });
+  log.event({ event: "step", status: "retrying", phase: "model", error: { code: "provider_rate_limited" } });
+  t = 1600;
+  log.event({ event: "step", status: "completed", step: 1, phase: "tools" });
+  log.fromTask({
+    id: "t-partial",
+    stepsUsed: 8,
+    stopReason: "partial_quota",
+    outcome: { status: "partial", detail: "quota" },
+    fallback: { provider: "groq", model: "openai/gpt-oss-120b", reason: "provider_rate_limited" },
+    modelRetries: 3,
+    rotations: 2,
+    finishIssues: ["MAX_TOKENS", { code: "truncated" }, { code: "bad code with spaces" }],
+  });
+  log.finish({ status: 200 });
+  const line = lines[0];
+  assert.equal(line.outcome, "partial");
+  assert.equal(line.partial, true);
+  assert.equal(line.stop_reason, "partial_quota");
+  assert.equal(line.stop_detail, "quota");
+  assert.deepEqual(line.fallback, { provider: "groq", model: "openai/gpt-oss-120b", reason: "provider_rate_limited" });
+  assert.equal(line.model_retries, 3);
+  assert.equal(line.rotations, 2);
+  assert.deepEqual(line.finish_issues, ["MAX_TOKENS", "truncated", "bad_code_with_spaces"]);
+  assert.deepEqual(line.trace, [{ step: 1, phase: "tools", ms: 600, tools: ["web_search"], retries: 1 }]);
+  assert.doesNotMatch(JSON.stringify(line), /private query/);
+});
+
+test("log line: trace is capped and a completed run stays ok with no stop_reason", () => {
+  const lines = [];
+  const log = createChatLog({}, { sink: (l) => lines.push(JSON.parse(l)), now: () => 1000 });
+  for (let step = 1; step <= 15; step += 1) {
+    log.event({ event: "step", status: "started", step });
+    log.event({ event: "step", status: "completed", step, phase: "tools" });
+  }
+  log.fromTask({ id: "t-ok", stepsUsed: 15, modelRetries: 0 });
+  log.finish({ status: 200 });
+  const line = lines[0];
+  assert.equal(line.outcome, "ok");
+  assert.equal(line.partial, false);
+  assert.equal(line.stop_reason, null);
+  assert.equal(line.trace.length, 12);
+  assert.equal(line.trace_truncated, 3);
+});
