@@ -1423,7 +1423,10 @@ test("brain v2: Gemini failing after tools falls back to text provider with tool
       return { text: "Sunny per https://example.com/riyadh", providerId: "groq", model: "openai/gpt-oss-120b" };
     },
   });
-  assert.equal(modelCalls, 2); // quota is not retried on Gemini
+  // Quota is not retried on the same Gemini model; the run rotates
+  // through the other free-rotation models (own quota buckets) before
+  // the text fallback: 1 tool round + 2 rotation attempts.
+  assert.equal(modelCalls, 4);
   assert.equal(fallbackCalls.length, 1);
   const last = fallbackCalls[0].messages.at(-1);
   assert.equal(last.role, "user");

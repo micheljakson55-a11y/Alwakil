@@ -127,6 +127,8 @@ import {
   ManifestError,
 } from "./manifest.js";
 import { ProviderError } from "../_providers/shared.js";
+import { GEMINI_FREE_ROTATION_MODELS } from "../_providers/catalog.js";
+import { resolveGeminiModel } from "../_providers/gemini.js";
 import { isProviderRejectedError, isRetryableProviderError } from "../_providers/router.js";
 import { sanitizeChatMessages, trimMessagesForRetry } from "../_providers/shared.js";
 import {
@@ -188,6 +190,44 @@ const MODEL_RETRY_CODES = new Set([
   "provider_error",
 ]);
 const DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS = 10_000;
+// Mid-task provider recovery (reliability pass): failures worth a
+// recovery attempt (honor retry-after, then rotate Gemini model)
+// before the text-only fallback / partial answer.
+const MODEL_RECOVERABLE_CODES = new Set([
+  "provider_quota_exceeded",
+  "provider_unavailable",
+  "provider_unreachable",
+  "provider_timeout",
+  "provider_bad_response",
+  "provider_error",
+  "provider_model_unavailable",
+  "provider_busy",
+]);
+// Longest retry-after wait honored inside a run (env
+// FATEEN_AGENT_RETRY_WAIT_MAX_MS), and time kept in reserve after it.
+const DEFAULT_RETRY_WAIT_MAX_MS = 15_000;
+const RETRY_WAIT_RESERVE_MS = 20_000;
+// A rotation attempt needs at least this much of the deadline left.
+const ROTATION_MIN_REMAINING_MS = 8_000;
+// Google's documented placeholder for functionCall parts that carry
+// no thought signature (history from another model).
+export const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+
+// After a model switch: Gemini 3+ rejects a functionCall model turn
+// whose first call has no thoughtSignature. Existing signatures are
+// kept verbatim (an incompatible one is ignored by the service, per
+// Google's thought-signature docs); a missing one gets the documented
+// placeholder on the first call of each model turn.
+export function ensureThoughtSignatures(contents) {
+  return (Array.isArray(contents) ? contents : []).map((turn) => {
+    if (turn?.role !== "model" || !Array.isArray(turn.parts)) return turn;
+    const first = turn.parts.findIndex((p) => p?.functionCall?.name);
+    if (first < 0 || turn.parts[first].thoughtSignature) return turn;
+    const parts = turn.parts.slice();
+    parts[first] = { ...parts[first], thoughtSignature: SKIP_THOUGHT_SIGNATURE };
+    return { ...turn, parts };
+  });
+}
 // MAX_TOKENS on a text answer: continue it at most this many times.
 const MAX_ANSWER_CONTINUATIONS = 2;
 // Corrective user turns for model-output problems (finishReason).
@@ -544,6 +584,13 @@ export async function runAgent(opts = {}) {
           .find((m) => m?.role === "user")?.content || ""
       );
   let effectiveModel = model;
+  // Gemini model rotation inside the run (FATEEN_AGENT_MODEL_ROTATION,
+  // default on; opts.modelRotation=false disables): the v62 free
+  // rotation catalog, each model its own quota bucket.
+  const rotationEnabled = opts.modelRotation !== false &&
+    !["0", "false", "off", "no"].includes(String(env?.FATEEN_AGENT_MODEL_ROTATION ?? "").trim().toLowerCase());
+  const retryWaitMaxMs = clampInt(env?.FATEEN_AGENT_RETRY_WAIT_MAX_MS, DEFAULT_RETRY_WAIT_MAX_MS, 0, 60_000);
+  let modelSwitched = false;
   const timeoutMs = clampInt(opts.timeoutMs, DEFAULT_AGENT_TIMEOUT_MS, 1_000, 180_000);
   const browserCleanupTimeoutMs = clampInt(
     opts.browserCleanupTimeoutMs, DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS, 50, 30_000
@@ -721,7 +768,7 @@ export async function runAgent(opts = {}) {
       systemPrompt: agentSystemPrompt,
       messages: historyMessages,
       attachments,
-      contents,
+      contents: modelSwitched ? ensureThoughtSignatures(contents) : contents,
       functionDeclarations: declarations,
       toolMode,
       allowedFunctionNames,
@@ -799,13 +846,80 @@ export async function runAgent(opts = {}) {
         }
         throw err;
       }
-      if (!toolsUsed || !MODEL_RETRY_CODES.has(err?.code)) throw err;
-      task.modelRetries += 1;
-      emit({ event: "step", status: "retrying", phase: "model", error: { code: err.code } });
-      await abortableDelay(MODEL_RETRY_DELAY_MS, runSignal);
-      return callModelOnce(compacted.contents, toolMode, allowedFunctionNames, gen);
+      return recoverModelCall(err, compacted.contents, toolMode, allowedFunctionNames, gen);
     }
   };
+
+  // Mid-task 429/5xx recovery, in order, all bounded by the run
+  // deadline: (0) after tools ran, one immediate retry of a transient
+  // 5xx (historical behavior); (a) after tools ran, a quota error
+  // whose retry-after fits the remaining time is waited out and the
+  // same model retried; (b) rotate to the other Gemini free-rotation
+  // models (own quota buckets; thought signatures kept/placeholdered).
+  // Only then does the error reach the caller: pre-tool -> the second
+  // tool engine / chat fallback; post-tool -> text fallback or a
+  // labelled partial answer. Tools never re-run here: a failed model
+  // call produced no function calls.
+  const isRecoverableModelError = (e) =>
+    Boolean(e) && (MODEL_RECOVERABLE_CODES.has(e.code) ||
+      e.status === 429 || (e.status >= 500 && e.status <= 599)) &&
+    e.code !== "content_blocked";
+  async function recoverModelCall(firstErr, contents, toolMode, allowedFunctionNames, gen) {
+    let err = firstErr;
+    if (runSignal.aborted || !isRecoverableModelError(err)) throw err;
+    const attempt = async (label) => {
+      task.modelRetries += 1;
+      emit({ event: "step", status: "retrying", phase: "model", error: { code: err.code }, recovery: label, model: effectiveModel });
+      return callModelOnce(contents, toolMode, allowedFunctionNames, gen);
+    };
+    if (toolsUsed && MODEL_RETRY_CODES.has(err.code)) {
+      try {
+        await abortableDelay(MODEL_RETRY_DELAY_MS, runSignal);
+        return await attempt("retry");
+      } catch (e) {
+        if (runSignal.aborted || !isRecoverableModelError(e)) throw e;
+        err = e;
+      }
+    }
+    const waitMs = Number.isFinite(err.retryAfterSeconds) ? err.retryAfterSeconds * 1000 : null;
+    if (toolsUsed && err.code === "provider_quota_exceeded" && waitMs !== null && waitMs > 0 &&
+        waitMs <= Math.min(retryWaitMaxMs, remainingMs() - RETRY_WAIT_RESERVE_MS)) {
+      (task.recovery ||= []).push({ action: "wait", ms: waitMs, model: effectiveModel });
+      try {
+        await abortableDelay(waitMs, runSignal);
+        return await attempt("wait");
+      } catch (e) {
+        if (runSignal.aborted || !isRecoverableModelError(e)) throw e;
+        err = e;
+      }
+    }
+    if (!rotationEnabled) throw err;
+    const tried = new Set([resolveGeminiModel(effectiveModel, env)]);
+    const original = effectiveModel;
+    for (const candidate of GEMINI_FREE_ROTATION_MODELS) {
+      const upstream = resolveGeminiModel(candidate, env);
+      if (tried.has(upstream)) continue;
+      tried.add(upstream);
+      if (remainingMs() < ROTATION_MIN_REMAINING_MS || runSignal.aborted) break;
+      const from = effectiveModel;
+      effectiveModel = candidate;
+      modelSwitched = true;
+      try {
+        const reply = await attempt("rotate");
+        (task.recovery ||= []).push({ action: "rotate", from, to: candidate, reason: err.code });
+        task.model = candidate;
+        return reply;
+      } catch (e) {
+        if (runSignal.aborted || !isRecoverableModelError(e)) {
+          effectiveModel = original;
+          throw e;
+        }
+        err = e;
+      }
+    }
+    effectiveModel = original;
+    throw err;
+  }
 
   // callModel + finishReason handling. Gemini reports why a reply
   // ended; the old loop ignored it, so a truncated answer was accepted
