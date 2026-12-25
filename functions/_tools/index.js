@@ -19,21 +19,33 @@
 //   }
 //
 // Execution path: prepareToolCall (known tool? -> configured? ->
-// schema validation -> tool.validate -> approval gate; NEVER the
-// handler) then executePreparedTool (handler only). executeTool is
-// the prepare+execute wrapper preserving the original throwing
-// contract. The split lets the orchestrator write a manifest round
-// ahead of any invocation: prepared errors are honest tool responses
-// recorded before execution, and a recovered prepared invocation can
-// execute its exact validated args without re-deciding approval.
-// Model supplied arguments never reach a handler unvalidated, and
-// disabled adapters (browser/code/execute/order) refuse with an
-// honest 503 instead of pretending. Only enabled tools are declared
-// to Gemini.
+// schema validation -> tool.validate -> policy/approval gate; NEVER
+// the handler) then executePreparedTool (before-hooks -> grant
+// consume when approval is required -> handler -> after-hooks).
+// executeTool is the prepare+execute wrapper preserving the original
+// throwing contract. The split lets the orchestrator write a
+// manifest round ahead of any invocation: prepared errors are honest
+// tool responses recorded before execution, and a recovered prepared
+// invocation executes its exact validated args. Approval is NOT
+// decided at prepare time beyond "a grant is required": the exact
+// single-use grant (user + tool + args hash + expiry, ./approval.js)
+// is verified and consumed in executePreparedTool, immediately
+// before the handler, so a prepared/manifest record can never carry
+// a reusable approval. Layered policies (./policy.js, deny-wins)
+// and before/after hooks wrap every execution, including a
+// reconstructed prepared call. Model supplied arguments never reach
+// a handler unvalidated, chat text/model args/client flags are never
+// approval, and disabled adapters refuse with an honest 503 instead
+// of pretending. Only enabled tools are declared to Gemini.
 
 import { ToolError, isRetryableToolError } from "./errors.js";
 import { validateAgainstSchema, toGeminiParameters } from "./validate.js";
-import { evaluateApproval, toolPermissionLevel } from "./approval.js";
+import {
+  consumeApprovalGrant, evaluateApproval, toolPermissionLevel,
+} from "./approval.js";
+import {
+  normalizeToolHooks, runAfterHooks, runBeforeHooks,
+} from "./policy.js";
 import { webSearchTool } from "./search.js";
 import { fetchPageTool } from "./fetch-page.js";
 import { createFileTool } from "./create-file.js";
@@ -47,6 +59,13 @@ import { normalizeScheduleContext } from "../_schedules.js";
 import { normalizeConnectorContext } from "../_connectors/google.js";
 
 export { ToolError, isRetryableToolError, evaluateApproval };
+export {
+  issueApprovalGrant, consumeApprovalGrant,
+  createMemoryApprovalStore, createKvApprovalStore,
+} from "./approval.js";
+export {
+  evaluateToolPolicy, validateToolPolicies, policiesFromEnv,
+} from "./policy.js";
 export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools, scheduleTools };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
@@ -104,15 +123,35 @@ export function geminiFunctionDeclarations(env, registry = toolRegistry) {
   }));
 }
 
+// A trusted approval context is server-side only: { userId, grantId,
+// nonce, store } for a grant issued by an approval surface. Anything
+// else (chat text, { approved: true }, model args) is not approval
+// and is treated as absent.
+function normalizeApprovalContext(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (typeof value.userId !== "string" || !value.userId ||
+      typeof value.grantId !== "string" || !value.grantId ||
+      typeof value.nonce !== "string" || !value.nonce ||
+      !value.store || typeof value.store.load !== "function" ||
+      typeof value.store.markConsumed !== "function") return null;
+  return value;
+}
+
 // Prepare one tool call without executing it. Returns either
-//   { ok: true, name, args: cleanArgs, tool }
+//   { ok: true, name, args: cleanArgs, tool, requiresApproval?,
+//     approvalRequest? }
 // or
-//   { ok: false, name, args: rawArgs, error }
+//   { ok: false, name, args: rawArgs, error, approvalRequest? }
 // where error is exactly what executeTool used to throw for unknown
 // tool / not configured / schema / custom validate / approval
 // failures. The handler is never invoked here, and tool.validate /
-// evaluateApproval are pure by contract.
-export function prepareToolCall(registry, { name, args, env } = {}) {
+// evaluateApproval are pure by contract. When the gate needs
+// approval and a trusted approval context is present, preparation
+// succeeds but defers grant verification/consumption to
+// executePreparedTool; without one it fails here with
+// approval_unavailable (or the policy reason) plus the exact
+// approvalRequest an approval UI would display verbatim.
+export function prepareToolCall(registry, { name, args, env, policies, userId, approval } = {}) {
   const rawArgs = args ?? {};
   try {
     const tool = registry?.get?.(name);
@@ -129,15 +168,28 @@ export function prepareToolCall(registry, { name, args, env } = {}) {
       rawArgs
     );
     const clean = tool.validate ? tool.validate(schemaClean) : schemaClean;
-    const gate = evaluateApproval({ tool, args: clean });
-    if (gate.decision !== "allow") {
-      throw new ToolError(
+    const approvalContext = normalizeApprovalContext(approval);
+    const gate = evaluateApproval({
+      tool, args: clean, policies,
+      userId: userId || approvalContext?.userId,
+    });
+    if (gate.decision === "needs_approval") {
+      if (approvalContext) {
+        return {
+          ok: true, name, args: clean, tool,
+          requiresApproval: true, approvalRequest: gate.approvalRequest,
+        };
+      }
+      const error = new ToolError(
         403,
         gate.reason,
-        gate.decision === "needs_approval"
-          ? `${name} needs the user's explicit approval, which is not available yet. Ask the user to confirm the exact action, and do not claim it was done.`
-          : `${name} is not allowed.`
+        `${name} needs the user's explicit approval of this exact action, which is not available yet. Ask the user to confirm the exact action, and do not claim it was done.`
       );
+      error.approvalRequest = gate.approvalRequest;
+      return { ok: false, name, args: rawArgs, error, approvalRequest: gate.approvalRequest };
+    }
+    if (gate.decision !== "allow") {
+      throw new ToolError(403, gate.reason, `${name} is not allowed.`);
     }
     return { ok: true, name, args: clean, tool };
   } catch (error) {
@@ -145,33 +197,134 @@ export function prepareToolCall(registry, { name, args, env } = {}) {
   }
 }
 
-// Execute a prepared call: handler only, with the exact prepared
-// args. A failed preparation rethrows its recorded error. A prepared
-// call reconstructed from the write-ahead manifest ({ ok:true, name,
-// args } with no tool ref) resolves the handler by name and does NOT
-// re-run schema/validate/approval — that decision was made and
-// persisted before the original execution attempt.
-export async function executePreparedTool(registry, prepared, { env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext } = {}) {
+// Execute a prepared call. Policy/approval severity is re-evaluated
+// here (a prepared call reconstructed from the write-ahead manifest
+// carries { ok:true, name, args } with no tool ref and no approval
+// decision), before-hooks may only raise severity, and a required
+// approval grant is verified + consumed exactly once immediately
+// before the handler. A deny never consumes a grant. After-hooks
+// observe success and failure alike and cannot mask either.
+export async function executePreparedTool(registry, prepared, { env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext, policies, userId, hooks, approval, now } = {}) {
   if (!prepared?.ok) {
-    throw prepared?.error ||
+    const error = prepared?.error ||
       new ToolError(400, "unknown_tool", `Unknown tool "${prepared?.name}".`);
+    // After-hooks observe prepare-time refusals too (policy deny,
+    // approval unavailable, validation): an audit hook must see the
+    // calls that never reached a handler. Before-hooks do not run —
+    // there is no validated call to guard yet.
+    try {
+      const hookSet = normalizeToolHooks(hooks);
+      const code = error?.code || "";
+      await runAfterHooks(hookSet, {
+        tool: prepared?.name, level: null, args: prepared?.args,
+        userId: userId || normalizeApprovalContext(approval)?.userId || null,
+        decision: /^(policy_|hook_)/.test(code) ? "deny"
+          : /approval/.test(code) ? "needs_approval" : "error",
+        error, durationMs: 0,
+      });
+    } catch { /* invalid hooks never mask the real refusal */ }
+    throw error;
   }
   const tool = prepared.tool || registry?.get?.(prepared.name);
   if (!tool) throw new ToolError(400, "unknown_tool", `Unknown tool "${prepared.name}".`);
+  const approvalContext = normalizeApprovalContext(approval);
+  // A grant issued to one user must never execute inside another
+  // user's run, even if a caller mixes trusted contexts.
+  if (approvalContext && userId && userId !== approvalContext.userId) {
+    throw new ToolError(403, "approval_mismatch",
+      `${prepared.name} approval was not accepted (mismatch). Nothing was executed.`);
+  }
+  const effectiveUserId = userId || approvalContext?.userId || null;
+  const level = toolPermissionLevel(tool);
+  const started = Date.now();
+  let hookSet;
+  try {
+    hookSet = normalizeToolHooks(hooks);
+  } catch {
+    throw new ToolError(403, "hook_invalid", `${prepared.name} is not allowed.`);
+  }
+  const observe = (fields) => runAfterHooks(hookSet, {
+    tool: prepared.name, level, args: prepared.args,
+    userId: effectiveUserId, durationMs: Date.now() - started, ...fields,
+  });
+  const refuse = async (error, decision) => {
+    await observe({ decision, error });
+    throw error;
+  };
+
+  const gate = evaluateApproval({
+    tool, args: prepared.args, policies, userId: effectiveUserId,
+  });
+  let decision = gate.decision;
+  let reason = gate.reason;
+  if (decision !== "deny") {
+    const hookVerdict = await runBeforeHooks(hookSet, {
+      tool: prepared.name, level, args: prepared.args,
+      userId: effectiveUserId, decision,
+    });
+    if (hookVerdict.decision === "deny") {
+      decision = "deny";
+      reason = hookVerdict.reason;
+    } else if (hookVerdict.decision === "needs_approval" &&
+        decision === "allow") {
+      decision = "needs_approval";
+      reason = hookVerdict.reason;
+    }
+  }
+  if (decision === "deny") {
+    await refuse(
+      new ToolError(403, reason, `${prepared.name} is not allowed.`), "deny");
+  }
+  if (decision === "needs_approval") {
+    if (!approvalContext) {
+      const error = new ToolError(
+        403,
+        gate.decision === "needs_approval" ? gate.reason : "approval_unavailable",
+        `${prepared.name} needs the user's explicit approval of this exact action, which is not available yet. Ask the user to confirm the exact action, and do not claim it was done.`
+      );
+      error.approvalRequest = gate.approvalRequest || {
+        tool: prepared.name, risk: tool.risk || level, level, args: prepared.args,
+      };
+      await refuse(error, "needs_approval");
+    }
+    const consumed = await consumeApprovalGrant(approvalContext.store, {
+      grantId: approvalContext.grantId,
+      nonce: approvalContext.nonce,
+      userId: approvalContext.userId,
+      tool: prepared.name,
+      args: prepared.args,
+      ...(Number.isFinite(now) ? { now } : {}),
+    });
+    if (!consumed.ok) {
+      await refuse(new ToolError(
+        403, `approval_${consumed.reason}`,
+        `${prepared.name} approval was not accepted (${consumed.reason}). Nothing was executed.`
+      ), "needs_approval");
+    }
+  }
   // Re-canonicalize at the handler boundary: exact fields only,
   // frozen, malformed -> null. Model args have no path into this value.
-  return tool.handler(prepared.args, {
-    env, signal, fetchImpl, origin, projectStore,
-    projectContext: normalizeProjectContext(projectContext),
-    connectorContext: normalizeConnectorContext(connectorContext),
-    scheduleContext: normalizeScheduleContext(scheduleContext),
-  });
+  try {
+    const result = await tool.handler(prepared.args, {
+      env, signal, fetchImpl, origin, projectStore,
+      projectContext: normalizeProjectContext(projectContext),
+      connectorContext: normalizeConnectorContext(connectorContext),
+      scheduleContext: normalizeScheduleContext(scheduleContext),
+    });
+    await observe({ decision, result });
+    return result;
+  } catch (error) {
+    await observe({ decision, error });
+    throw error;
+  }
 }
 
-export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext } = {}) {
-  const prepared = prepareToolCall(registry, { name, args, env });
+export async function executeTool(registry, { name, args, env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext, policies, userId, hooks, approval, now } = {}) {
+  const prepared = prepareToolCall(registry, {
+    name, args, env, policies, userId, approval,
+  });
   return executePreparedTool(registry, prepared, {
-    env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext,
+    env, signal, fetchImpl, origin, projectStore, projectContext, connectorContext, scheduleContext, policies, userId, hooks, approval, now,
   });
 }
 

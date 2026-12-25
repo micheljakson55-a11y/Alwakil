@@ -63,3 +63,40 @@ not copied, and nothing unavailable is claimed.
    a time, redeploy, live-test) and add `OWNER_DASHBOARD_TOKEN`.
 3. WhatsApp/Telegram setup per `docs/messaging-connectors-setup.md`
    when ready; Google verification/CASA before public connectors.
+
+## Precise approval, layered tool policies, hooks (component 1)
+
+Above the tool registry (`functions/_tools/policy.js` +
+`approval.js`, wired in `_tools/index.js`, the orchestrator, and
+chat.js):
+
+- **Layered policies, deny-wins.** Server-side layers (system /
+  user / session) of `allow | deny | require_approval` rules matched
+  by tool, permission level, and/or user. Final decision is maximum
+  severity across the built-in level gate, all layers, and
+  before-hooks: `deny > needs_approval > allow`. A deny anywhere
+  wins; an allow never lowers severity; a malformed policy fails
+  closed. Operator lists: `FTEEN_TOOL_DENY` /
+  `FTEEN_TOOL_REQUIRE_APPROVAL` (tool names, `*`, or `level:<level>`).
+- **Precise approval grant.** One grant = one execution of one tool
+  with one exact argument set (canonical-JSON SHA-256) by one user,
+  with expiry (15 min default, 24 h max) and single-use consumption
+  immediately before the handler. Issuance is server-side only from
+  an approval surface (`approval_ui | task_approval |
+  operator_api`); chat text, model args, and client flags can never
+  issue or satisfy a grant. A deny never consumes a grant; a failed
+  binding check does not burn it; a consumed grant never retries.
+- **Before/after hooks.** Before-hooks run in order before grant
+  consumption and may only raise severity (deny / require approval);
+  throwing fails closed. After-hooks observe success, handler error,
+  and refusals (including prepare-time policy/approval refusals);
+  they cannot mask the real result.
+- **Honest limits.** No approval UI/endpoint issues grants yet, so
+  `needs_approval` tools remain unavailable in production exactly as
+  before; the existing background-task approval for sensitive
+  connector actions is unchanged and is the next migration target
+  onto exact grants. The KV grant store is exact sequentially;
+  concurrent consumes across isolates are best-effort because KV has
+  no CAS (memory store is exact within an isolate) — Durable
+  Objects/D1 would be the hard-guarantee upgrade. A grant does not
+  bypass the browser-element gate.

@@ -139,6 +139,9 @@ import { normalizeProjectContext } from "../_security/project-context.js";
 import { normalizeConnectorContext } from "../_connectors/google.js";
 import { normalizeScheduleContext } from "../_schedules.js";
 import {
+  normalizeToolHooks, runAfterHooks,
+} from "../_tools/policy.js";
+import {
   escapeUntrustedDelimiters, guardUntrustedContent,
   inspectUntrustedText, PROMPT_INJECTION_GUARD,
 } from "../_security/prompt-injection.js";
@@ -414,6 +417,21 @@ export async function runAgent(opts = {}) {
   // state, events, logs, manifest, or model payloads.
   const connectorContext = normalizeConnectorContext(opts.connectorContext);
   const scheduleContext = normalizeScheduleContext(opts.scheduleContext);
+  // Layered tool policies (deny-wins), before/after hooks, and an
+  // exact single-use approval grant context: server-side opts only,
+  // set by chat.js / an approval surface, never from the body, model
+  // args, or chat text. Threaded to every prepare/execute below and
+  // deliberately absent from task state, events, logs and manifest —
+  // a recovered invocation must re-present a live grant, and a grant
+  // consumed by an earlier attempt is never reusable on retry.
+  const toolGate = {
+    policies: opts.toolPolicies,
+    hooks: opts.toolHooks,
+    approval: opts.approvalContext,
+    userId: opts.userId || connectorContext?.userId ||
+      projectContext?.ownerId || scheduleContext?.ownerId ||
+      opts.approvalContext?.userId || undefined,
+  };
   // Write-ahead manifest: background context (stable owner/task/step
   // scope) + KV only. Foreground context is owner-only — inspected:
   // no task/step/scopeKey is available — so it gets no manifest.
@@ -728,7 +746,7 @@ export async function runAgent(opts = {}) {
     task.browserUsage.ops += 1;
     try {
       const prepared = preparedOverride ||
-        prepareToolCall(registry, { name, args, env });
+        prepareToolCall(registry, { name, args, env, ...toolGate });
       const result = await executePreparedTool(registry, prepared, {
         env,
         signal: signalOverride || runSignal,
@@ -738,6 +756,7 @@ export async function runAgent(opts = {}) {
         projectContext,
         connectorContext,
         scheduleContext,
+        ...toolGate,
       });
       if (name === "browser_open" && !(typeof result?.sessionId === "string" && result.sessionId)) {
         throw new AgentError(
@@ -1029,6 +1048,18 @@ export async function runAgent(opts = {}) {
     // Prepare error: honest terminal response, handler never ran.
     if (!inv.prepared.ok) {
       const err = inv.prepared.error;
+      // After-hooks observe the refusal (policy deny / approval
+      // unavailable / validation) exactly as in executePreparedTool.
+      try {
+        const code = err?.code || "";
+        await runAfterHooks(normalizeToolHooks(toolGate.hooks), {
+          tool: inv.name, level: null, args: inv.args,
+          userId: toolGate.userId || null,
+          decision: /^(policy_|hook_)/.test(code) ? "deny"
+            : /approval/.test(code) ? "needs_approval" : "error",
+          error: err, durationMs: Date.now() - toolStarted,
+        });
+      } catch { /* invalid hooks never mask the real refusal */ }
       record.attempts = Math.max(1, priorAttempts);
       record.status = "failed";
       record.durationMs = Date.now() - toolStarted;
@@ -1108,6 +1139,7 @@ export async function runAgent(opts = {}) {
               projectContext,
               connectorContext,
               scheduleContext,
+              ...toolGate,
             });
         record.status = "completed";
         delete record.error;
@@ -1219,7 +1251,7 @@ export async function runAgent(opts = {}) {
     for (let ordinal = 0; ordinal < reply.functionCalls.length; ordinal++) {
       const call = reply.functionCalls[ordinal];
       let prepared = prepareToolCall(registry, {
-        name: call.name, args: call.args, env,
+        name: call.name, args: call.args, env, ...toolGate,
       });
       let args = prepared.ok ? prepared.args : (call.args ?? {});
       if (!prepared.ok && call.name.startsWith("browser_") &&
@@ -1233,7 +1265,7 @@ export async function runAgent(opts = {}) {
         const alt = prepareToolCall(registry, {
           name: call.name,
           args: { ...call.args, sessionId: "session-placeholder" },
-          env,
+          env, ...toolGate,
         });
         if (alt.ok) {
           prepared = alt;

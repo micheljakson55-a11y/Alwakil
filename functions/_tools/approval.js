@@ -16,29 +16,50 @@
 //   "disabled" — adapter exists but is not wired up. Denied here and
 //                reported as not configured by executeTool.
 //
-// Side-effect tools need a server-issued, single-use approval bound to
-// user + tool + exact args. A client-sent {approved:true} would be
-// forgeable, so NOTHING satisfies the gate today: approval input is
-// accepted in the signature for the future verifier and is
-// deliberately ignored until that verifier exists. The same applies
-// to a consequential browser click/type: it is refused with
-// approval_required, never silently performed.
+// Side-effect tools need a server-issued, single-use approval grant
+// bound to user + tool + exact args hash + expiry (issue/consume
+// below). A client-sent {approved:true}, model args, or chat text
+// ("yes, send it") can never create or satisfy a grant: issuance is
+// a server-side call from an approval surface (approval UI / task
+// approval / operator API), and consumption happens in
+// executePreparedTool immediately before the handler, exactly once.
+// No approval UI is wired yet, so in production nothing issues
+// grants and needs_approval tools stay honestly unavailable — the
+// same applies to a consequential browser click/type, which the
+// element gate below still refuses (a grant does not bypass it:
+// the target element is not part of the bound args).
+//
+// Layered policies (./policy.js) compose with this gate by maximum
+// severity: deny in any layer wins, require_approval escalates even
+// a read tool, and an allow rule never lowers severity.
 
 // connector_write / connector_sensitive are allowed at this layer
 // only because the handler gate re-checks server-side context the
 // model cannot supply: explicit per-request manage approval, and for
 // sensitive actions the user's approved background-task record.
+import { evaluateToolPolicy, sha256Hex, toolArgsHash } from "./policy.js";
+
 const ALLOWED_LEVELS = new Set(["read", "artifact", "browser", "code", "connector_read", "connector_write", "connector_sensitive", "schedule_write"]);
 
 export function toolPermissionLevel(tool) {
   return tool?.permission?.level || tool?.risk || "external";
 }
 
-export function evaluateApproval({ tool, args, browserElement, pageUrl } = {}) {
+export function evaluateApproval({ tool, args, browserElement, pageUrl, policies, userId } = {}) {
   if (!tool) return { decision: "deny", reason: "unknown_tool" };
   const level = toolPermissionLevel(tool);
   if (level === "disabled") {
     return { decision: "deny", reason: "tool_disabled" };
+  }
+  // Layered policy, deny-wins: a deny in any layer beats every
+  // allow/require_approval and the built-in gate. require_approval
+  // is remembered and applied after the browser-element gate (which
+  // it cannot weaken either).
+  const policy = evaluateToolPolicy({
+    toolName: tool.name, level, userId, policies,
+  });
+  if (policy.decision === "deny") {
+    return { decision: "deny", reason: policy.reason, policy };
   }
   // When the caller already knows the target element (browser.js
   // preflight), a consequential click/type needs approval even
@@ -54,14 +75,23 @@ export function evaluateApproval({ tool, args, browserElement, pageUrl } = {}) {
       };
     }
   }
+  if (policy.decision === "needs_approval") {
+    return {
+      decision: "needs_approval",
+      reason: policy.reason,
+      policy,
+      approvalRequest: { tool: tool.name, risk: tool.risk || level, level, args },
+    };
+  }
   if (ALLOWED_LEVELS.has(level) && !tool.permission?.requiresApproval) {
-    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : level.startsWith("connector_") ? "connector_explicit_request_gate" : level === "schedule_write" ? "schedule_explicit_request_gate" : "artifact_only" };
+    return { decision: "allow", reason: level === "read" ? "read_only" : level === "browser" ? "browser_runtime_gated" : level === "code" ? "sandboxed_code" : level.startsWith("connector_") ? "connector_explicit_request_gate" : level === "schedule_write" ? "schedule_explicit_request_gate" : "artifact_only", ...(policy.decision ? { policy } : {}) };
   }
   return {
     decision: "needs_approval",
     reason: "approval_unavailable",
-    // What a future approval UI would show the user. Args are the
-    // already-validated copy; the UI must display them verbatim.
+    // What an approval UI shows the user. Args are the
+    // already-validated copy; the UI must display them verbatim,
+    // and the grant it issues binds to their exact hash.
     approvalRequest: { tool: tool.name, risk: tool.risk || level, level, args },
   };
 }
@@ -244,4 +274,199 @@ export function classifyBrowserAction(toolName, args = {}, element, pageUrl) {
     return allow("benign_button");
   }
   return deny("unknown_element");
+}
+
+// ------------------------------------------------- approval grants
+//
+// One grant = permission for ONE execution of ONE tool with ONE exact
+// argument set by ONE user, until expiry:
+//
+//   issueApprovalGrant(store, { userId, tool, args, source, ttlMs? })
+//     -> { grantId, nonce, userId, tool, argsHash, expiresAt }
+//   consumeApprovalGrant(store, { grantId, nonce, userId, tool, args })
+//     -> { ok: true, grant } | { ok: false, reason }
+//
+// The stored record keeps only sha256(nonce); the nonce itself is
+// returned once to the issuing surface and must travel back through
+// trusted server-side context (executePreparedTool's `approval`
+// option), never through model args or chat text. `source` is an
+// allowlist of server-side approval surfaces — "chat_text", "model"
+// and client flags are rejected at issuance, so conversational text
+// can never mint a grant. A failed consume (wrong user/tool/args/
+// nonce) does NOT burn the grant; only a successful consume marks it
+// used, before the handler runs, so a handler failure or retry
+// cannot reuse it.
+//
+// Store contract: { save(record), load(id), markConsumed(id, atIso) }
+// markConsumed returns false when the record was already consumed.
+// The memory store is exact within one isolate (check-and-set with
+// no await between). KV has no compare-and-swap, so the KV store is
+// exact sequentially and best-effort under truly concurrent consumes
+// of the same grant across isolates — the same documented limit as
+// the rest of this codebase's KV state; a Durable Object / D1 row
+// would be the hard-guarantee upgrade.
+
+export const APPROVAL_GRANT_SOURCES = new Set([
+  "approval_ui", "task_approval", "operator_api",
+]);
+export const APPROVAL_GRANT_DEFAULT_TTL_MS = 15 * 60 * 1000;
+const APPROVAL_GRANT_MAX_TTL_MS = 24 * 60 * 60 * 1000;
+
+const grantId = () => globalThis.crypto?.randomUUID
+  ? globalThis.crypto.randomUUID()
+  : `grant-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+
+function randomNonce() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Length-safe, non-short-circuiting compare for hash strings.
+function hashesEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function createMemoryApprovalStore() {
+  const records = new Map();
+  return {
+    async save(record) { records.set(record.id, { ...record }); },
+    async load(id) {
+      const record = records.get(id);
+      return record ? { ...record } : null;
+    },
+    // No await between check and set: atomic within the isolate.
+    async markConsumed(id, atIso) {
+      const record = records.get(id);
+      if (!record || record.consumedAt) return false;
+      record.consumedAt = atIso;
+      return true;
+    },
+  };
+}
+
+export function createKvApprovalStore(kv) {
+  if (!kv || typeof kv.get !== "function" || typeof kv.put !== "function") {
+    throw new TypeError("createKvApprovalStore needs a KV binding");
+  }
+  const key = (id) => `approval-grant:${id}`;
+  const load = async (id) => {
+    const raw = await kv.get(key(id));
+    if (raw == null) return null;
+    if (typeof raw === "object") return raw;
+    try { return JSON.parse(raw); } catch { return null; }
+  };
+  return {
+    async save(record) {
+      const ttlSeconds = Math.max(60, Math.ceil(
+        (Date.parse(record.expiresAt) - Date.now()) / 1000) + 60);
+      await kv.put(key(record.id), JSON.stringify(record),
+        { expirationTtl: ttlSeconds });
+    },
+    load,
+    async markConsumed(id, atIso) {
+      const record = await load(id);
+      if (!record || record.consumedAt) return false;
+      await kv.put(key(id),
+        JSON.stringify({ ...record, consumedAt: atIso }),
+        { expirationTtl: 3600 });
+      return true;
+    },
+  };
+}
+
+export async function issueApprovalGrant(store, {
+  userId, tool, args, source, ttlMs, now = Date.now(),
+} = {}) {
+  if (!store || typeof store.save !== "function") {
+    throw new TypeError("issueApprovalGrant needs an approval store");
+  }
+  if (typeof userId !== "string" || !userId || userId.length > 200) {
+    throw new TypeError("approval grant needs a userId");
+  }
+  if (typeof tool !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(tool)) {
+    throw new TypeError("approval grant needs a valid tool name");
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    throw new TypeError("approval grant needs exact args object");
+  }
+  if (!APPROVAL_GRANT_SOURCES.has(source)) {
+    // Chat text / model output / client flags are not approval.
+    throw new TypeError(
+      `approval grant source must be one of: ${[...APPROVAL_GRANT_SOURCES].join(", ")}`);
+  }
+  const ttl = Math.min(APPROVAL_GRANT_MAX_TTL_MS, Math.max(1000,
+    Number.isFinite(ttlMs) ? Math.floor(ttlMs)
+      : APPROVAL_GRANT_DEFAULT_TTL_MS));
+  const nonce = randomNonce();
+  const record = {
+    id: grantId(),
+    userId,
+    tool,
+    argsHash: await toolArgsHash(args),
+    nonceHash: await sha256Hex(nonce),
+    source,
+    issuedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + ttl).toISOString(),
+    consumedAt: null,
+  };
+  await store.save(record);
+  return {
+    grantId: record.id, nonce, userId, tool,
+    argsHash: record.argsHash, expiresAt: record.expiresAt,
+  };
+}
+
+export async function consumeApprovalGrant(store, {
+  grantId: id, nonce, userId, tool, args, now = Date.now(),
+} = {}) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (!store || typeof store.load !== "function" ||
+      typeof store.markConsumed !== "function") return fail("invalid");
+  if (typeof id !== "string" || !id ||
+      typeof nonce !== "string" || !nonce) return fail("invalid");
+  let record;
+  try {
+    record = await store.load(id);
+  } catch {
+    return fail("store_unavailable");
+  }
+  if (!record) return fail("not_found");
+  if (record.consumedAt) return fail("reused");
+  if (!record.expiresAt || Date.parse(record.expiresAt) <= now) {
+    return fail("expired");
+  }
+  // Binding: exact user + tool + args hash + nonce. Any mismatch is
+  // one opaque reason — do not leak which field differed.
+  let argsHash;
+  try {
+    argsHash = await toolArgsHash(args ?? {});
+  } catch {
+    return fail("mismatch");
+  }
+  const nonceHash = await sha256Hex(nonce);
+  if (record.userId !== userId || record.tool !== tool ||
+      !hashesEqual(record.argsHash, argsHash) ||
+      !hashesEqual(record.nonceHash, nonceHash)) {
+    return fail("mismatch");
+  }
+  let marked;
+  try {
+    marked = await store.markConsumed(id, new Date(now).toISOString());
+  } catch {
+    return fail("store_unavailable");
+  }
+  if (!marked) return fail("reused");
+  return {
+    ok: true,
+    grant: {
+      grantId: record.id, userId: record.userId, tool: record.tool,
+      argsHash: record.argsHash, expiresAt: record.expiresAt,
+    },
+  };
 }

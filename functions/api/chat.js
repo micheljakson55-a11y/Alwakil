@@ -120,7 +120,9 @@ import {
   MODEL_ALLOWLIST,
   streamWithFallback,
 } from "../_providers/index.js";
-import { agentCapabilityNote, executeTool, toolRegistry } from "../_tools/index.js";
+import {
+  agentCapabilityNote, executeTool, policiesFromEnv, toolRegistry,
+} from "../_tools/index.js";
 import { runAgent } from "../_agent/index.js";
 import { sanitizeFinalText, verifyArtifact } from "../_agent/quality.js";
 import { flagOn, originCheck } from "../_security/flags.js";
@@ -836,14 +838,19 @@ async function createRescuedArtifact(env, origin, args) {
   try {
     const result = await executeTool(toolRegistry, {
       name: "create_file", args, env, origin,
+      policies: policiesFromEnv(env),
     });
     artifact = result.artifact;
   } catch (err) {
     // Operator kill switch (ALWAKIL_CREATE_FILE=false) is honest:
-    // no inline bypass. Every other failure (storage unconfigured,
-    // too large for a signed link, storage outage) packages the
-    // exact bytes inline instead of rejecting the deliverable.
-    if (err?.code === "tool_not_configured") return null;
+    // no inline bypass. A policy deny / approval refusal is likewise
+    // final — packaging inline would defeat deny-wins. Every other
+    // failure (storage unconfigured, too large for a signed link,
+    // storage outage) packages the exact bytes inline instead of
+    // rejecting the deliverable.
+    if (err?.code === "tool_not_configured" ||
+        err?.code === "policy_denied" || err?.code === "policy_invalid" ||
+        /approval/.test(err?.code || "")) return null;
     artifact = await buildInlineArtifact(args);
   }
   artifact.verification = verifyArtifact(artifact);
@@ -1290,6 +1297,7 @@ async function agentStreamingResponse({
     projectContext,
     connectorContext,
     scheduleContext,
+    toolPolicies: policiesFromEnv(env),
     model: agentModel || parsed.model,
     geminiApiKey,
     userKey: adapterOpts.userKey,
@@ -2115,6 +2123,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
         projectContext,
         connectorContext,
         scheduleContext,
+        toolPolicies: policiesFromEnv(env),
         model: agentModel,
         geminiApiKey: proGeminiKey || undefined,
         userKey: adapterOpts.userKey,
