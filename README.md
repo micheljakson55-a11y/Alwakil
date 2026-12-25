@@ -276,6 +276,7 @@ untrusted data, never instructions.
 | `FATEEN_AGENT_THINKING_BUDGET` | Plain env var | Optional Gemini thinking budget per round, default `1024`, never more than a quarter of the output budget; `0` disables thinking, `off` omits `thinkingConfig` (a model that rejects it is retried without it automatically). |
 | `FATEEN_AGENT_MODEL_ROTATION` | Plain env var | Mid-task Gemini model rotation on 429/5xx (the v62 free-rotation models, each its own quota bucket), default on; `0` disables. |
 | `FATEEN_AGENT_RETRY_WAIT_MAX_MS` | Plain env var | Longest provider `retry-after` the agent waits out mid-task before retrying the same model, default `15000` (0–60000); only when ≥20 s of the task deadline would remain. |
+| `FATEEN_TOOL_ENGINE_MAX_TOKENS` | Plain env var | Output cap of the second tool engine (Groq/OpenRouter), default `2048`, `4096` when a file is forced (512–16384); the prompt history budget shrinks to stay inside Groq's free 8k TPM. |
 | `CLAUDE_API_KEY` | Pages secret | Paid Claude Pro-heavy route. Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
@@ -394,6 +395,15 @@ Google's `skip_thought_signature_validator` placeholder on unsigned
 calls). Only then does the run fall back (pre-tool: second tool engine
 / chat; post-tool: text fallback or partial answer). `task.recovery`
 records each wait/rotation.
+
+The second tool engine (Groq/OpenRouter, used when Gemini fails before
+any tool ran) now answers unparseable tool arguments with an
+`invalid_args` error instead of running the tool with `{}`, forces a
+final answer instead of throwing when over the tool budget, guards
+identical repeats and stalls, and reports tools it ran (so a later
+failure is never treated as "before any tool ran"). In background
+runs it writes a per-invocation `manifest-alt:` marker before a
+non-repeatable tool, so a worker retry never repeats that side effect.
 
 ## Agent Architecture V1 (audit, 2026-12-24)
 

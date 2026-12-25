@@ -2079,6 +2079,45 @@ export async function runAgent(opts = {}) {
     return synthesizeFromRun(reason);
   }
 
+  // Second tool engine (openai-tool-engine.js) results -> task state:
+  // artifacts, sources and one step record for the tools it ran, so
+  // budgets, verification, the partial answer and preToolFailure all
+  // see them. Works on a result or on a thrown error (same fields).
+  function absorbAltRun(alt) {
+    if (!alt || typeof alt !== "object") return;
+    for (const a of alt.artifacts || []) if (!artifacts.some((x) => x.id === a.id)) artifacts.push(a);
+    if (Array.isArray(alt.sources) && alt.sources.length) task.sources = mergeSources(task.sources, alt.sources);
+    if (Array.isArray(alt.toolsUsed) && alt.toolsUsed.length) toolsUsed = true;
+    if (Array.isArray(alt.toolRecords) && alt.toolRecords.length) {
+      task.steps.push({ step: task.steps.length + 1, status: "completed", phase: "openai-compat",
+        tools: alt.toolRecords.map((r) => ({ ...r, attempts: 1 })) });
+    }
+    save();
+  }
+  // Background safety record for the second engine: it has no
+  // write-ahead manifest, so before a non-repeatable tool (send,
+  // click, code run…) runs, a per-invocation marker key is written
+  // (distinct keys: no same-key KV write limit). A worker retry that
+  // reaches the same call finds the marker and gets recoverable_unknown
+  // instead of repeating the side effect. Foreground: no marker.
+  const altSideEffectGuard = manifestStore && env?.FATEEN_KV && projectContext?.scopeKey
+    ? async (name, args) => {
+        const tool = registry.get(name);
+        if (unknownOutcomePolicy(name, tool) !== "recoverable_unknown") return null;
+        const argsHash = await argsHashOf(args ?? {});
+        const id = await deriveInvocationId({ scope: projectContext.scopeKey, round: 0, ordinal: 0, name: `alt:${name}`, argsHash });
+        const key = `manifest-alt:${projectContext.ownerId}:${id}`;
+        if (await env.FATEEN_KV.get(key)) {
+          return {
+            code: "recoverable_unknown", status: 503,
+            message: `${name} may already have run in an earlier attempt; it was not repeated and its outcome is unknown. Do not claim it succeeded.`,
+          };
+        }
+        await env.FATEEN_KV.put(key, JSON.stringify({ name, at: new Date().toISOString() }), { expirationTtl: 86_400 });
+        return null;
+      }
+    : null;
+
   // Outcome is captured, not returned/thrown, until the finally
   // below has closed any open browser session — so task state,
   // events and the returned snapshot all include the cleanup.
@@ -2391,15 +2430,29 @@ export async function runAgent(opts = {}) {
         if (err instanceof ManifestError) throw err;
         if (!toolsUsed && err?.code!=="content_blocked" && !attachments.length &&  !runSignal.aborted) {
           try {
-            const alt = await runOpenAiToolLoop({env,systemPrompt:agentSystemPrompt,messages:historyMessages,declarations,registry,sensitive:Boolean(opts.sensitive||connectorContext),signal:runSignal,fetchImpl,toolFetchImpl,origin,maxSteps:Math.min(4,maxSteps),maxToolCalls,forceTool:fileDeliverable&&createFileDeclared?"create_file":null,fairnessKey:opts.userKey,onEvent:emit,toolContext:{...toolGate,projectContext,connectorContext,scheduleContext}});
+            const alt = await runOpenAiToolLoop({env,systemPrompt:agentSystemPrompt,messages:historyMessages,declarations,registry,sensitive:Boolean(opts.sensitive||connectorContext),signal:runSignal,fetchImpl,toolFetchImpl,origin,maxSteps:Math.min(4,maxSteps),maxToolCalls,forceTool:fileDeliverable&&createFileDeclared?"create_file":null,fairnessKey:opts.userKey,onEvent:emit,toolContext:{...toolGate,projectContext,connectorContext,scheduleContext},errorHint:toolErrorHint,sideEffectGuard:altSideEffectGuard});
             finalText=alt.text; task.provider=alt.provider; task.model=alt.model; task.toolEngine="openai-compat";
-            for(const a of alt.artifacts||[]) if(!artifacts.some(x=>x.id===a.id)) artifacts.push(a);
-            toolsUsed = alt.toolsUsed.length>0;
+            absorbAltRun(alt);
+            if (alt.stopReason) stopReason = alt.stopReason;
           } catch (altErr) {
-            const fallbackText = await finishWithFallback(err, contents);
-            if (fallbackText === null) throw err;
-            finalText = fallbackText;
-            stopReason = "provider_fallback";
+            if (altErr instanceof ManifestError) throw altErr;
+            // Tools the second engine ran are real: they count for the
+            // failure report (preToolFailure stays false, so chat.js
+            // never re-runs the request through plain providers after
+            // side effects) and for the partial answer.
+            absorbAltRun(altErr);
+            if (toolsUsed) {
+              task.toolEngine = "openai-compat";
+              if (manifestStore || runSignal.aborted) throw altErr;
+              finalText = synthesizeFromRun(STOP_REASONS.PARTIAL_QUOTA);
+              stopReason = "quota";
+              task.fallback = { provider: "none", model: null, reason: altErr?.code || err.code || "provider_error" };
+            } else {
+              const fallbackText = await finishWithFallback(err, contents);
+              if (fallbackText === null) throw err;
+              finalText = fallbackText;
+              stopReason = "provider_fallback";
+            }
           }
         } else {
           const fallbackText = await finishWithFallback(err, contents);

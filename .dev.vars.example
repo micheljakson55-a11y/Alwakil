@@ -24,6 +24,7 @@ FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS= # optional, output tokens for file-delivera
 FATEEN_AGENT_THINKING_BUDGET=    # optional, thinking tokens per round (default 1024; 0 = off; "off" = omit thinkingConfig)
 FATEEN_AGENT_MODEL_ROTATION=     # optional, "0" disables mid-task Gemini model rotation on 429/5xx (default on)
 FATEEN_AGENT_RETRY_WAIT_MAX_MS=  # optional, longest retry-after waited mid-task (default 15000, max 60000)
+FATEEN_TOOL_ENGINE_MAX_TOKENS=   # optional, second tool engine output cap (default 2048; 4096 for forced files)
 ALWAKIL_WEB_SEARCH=              # "false" disables web_search
 TAVILY_API_KEY=                  # optional: Tavily search API (tried first)
 BRAVE_API_KEY=                   # optional: Brave Search API
