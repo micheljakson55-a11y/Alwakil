@@ -6,6 +6,9 @@ compatibility_date = "2025-09-17"
 # Background task runner: one cron tick per minute. Each tick claims at
 # most MAX_TASKS_PER_TICK tasks (default 1) and executes ONE plan step
 # per claimed task via POST https://alwakil.pages.dev/api/chat.
+# KV list budget: with TASK_QUEUE bound the full task scan only runs
+# every TASK_SWEEP_MINUTES (default 15) and the schedule scan every
+# SCHEDULE_SWEEP_MINUTES (default 10); other ticks touch no KV.
 [triggers]
 crons = ["*/1 * * * *"]
 

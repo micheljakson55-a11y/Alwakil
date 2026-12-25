@@ -652,8 +652,8 @@ test("V4 task center + memory sync + guestId in chat", async () => {
   assert.match(app, /id === "tasksPanel"\) startServerTaskPolling\(\);/);
   assert.match(app, /else stopServerTaskPolling\(\);/);
   assert.match(app, /function closePanels\(keepFocus, viaPopstate\) \{[\s\S]*?stopServerTaskPolling\(\);/);
-  assert.match(app, /openPanelId === "tasksPanel" \|\| hasNonterminalServerTask\(\)\)\s*fetchServerTasks\(\);/);
-  assert.match(app, /setInterval\(function \(\) \{[\s\S]*?\}, 5000\)/);
+  assert.match(app, /var wanted = openPanelId === "tasksPanel" \|\| hasNonterminalServerTask\(\);[\s\S]{0,400}fetchServerTasks\(\)/);
+  assert.match(app, /serverTaskPollTimer = setTimeout\(function serverTaskPollTick\(\) \{/);
   // create + cancel/resume/approve actions, status-driven
   assert.match(app, /body: \{ guestId: guest\.id, prompt: prompt, lang: prefs\.lang,/);
   assert.match(app, /action: action, taskId: task\.id/);
@@ -731,8 +731,8 @@ test("V5 main conversation central: background tasks inline", async () => {
   assert.match(fetchBody, /syncBackgroundTasksToConversation\(\);/);
   // restore on reopen: cache sync before first render, then fetch+poll
   assert.match(app, /syncBackgroundTasksToConversation\(\{ skipRender: true \}\); \/\* cache restore \*\//);
-  assert.match(app, /startServerTaskPolling\(\); \/\* fetch \+ 5s poll while nonterminal, panel or not \*\//);
-  assert.match(app, /function ensureServerTaskPolling\(\) \{[\s\S]*?\}, 5000\);/);
+  assert.match(app, /startServerTaskPolling\(\); \/\* fetch \+ 5s→30s backoff poll while nonterminal, panel or not \*\//);
+  assert.match(app, /function ensureServerTaskPolling\(\) \{[\s\S]*?\}, serverTaskPollDelay\);/);
   assert.match(app, /hasNonterminalServerTask\(\)/);
   // interrupted streaming with a background task: never error/cancelled
   assert.match(app, /if \(assistant\.backgroundTaskId\) return;\s*if \(!assistant\.task\) return;/);
