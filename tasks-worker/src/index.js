@@ -420,7 +420,23 @@ export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG
       : null,
     `Plan:\n${truncateMiddle(plan.map((s, i) => `${i + 1}. [${s.status}] ${truncateMiddle(s.label, 160)}`).join("\n"), 1_500)}`,
   ].filter(Boolean);
-  const tail = `Current step (${stepIndex + 1} of ${plan.length}): ${truncateMiddle(step.label, 500)}`;
+  const kindTail = {
+    plan: "Current step: plan this task. Reply with ONLY a JSON object, no prose: " +
+      '{"steps":[{"label":"<one concrete step with its expected output>","specialist":"research|coding|browser|analysis|general"}]}. ' +
+      "Give 2-6 steps derived from the objective itself (not generic phases like understand/plan/verify), " +
+      "in execution order, each label at most 300 characters, in the language of the objective. " +
+      "Do not execute any step now.",
+    replan: "Current step: replan the remaining work. A previous step failed or stopped early; " +
+      "its error and the results so far are in the checkpoint above. Reply with ONLY a JSON object, no prose: " +
+      '{"steps":[{"label":"<one concrete remaining step with its expected output>","specialist":"research|coding|browser|analysis|general"}]}. ' +
+      "Give 1-6 steps that finish the objective without repeating completed work, each label at most 300 " +
+      "characters, in the language of the objective. Do not execute any step now.",
+    summary: "Current step: write the final deliverable for the objective from the step results above. " +
+      "Do not redo the work and do not invent facts: cite only URLs that appear in the step results, " +
+      "keep file references by filename only, and state plainly any part that did not finish.",
+  }[step.kind];
+  const tail = kindTail ||
+    `Current step (${stepIndex + 1} of ${plan.length}): ${truncateMiddle(step.label, 500)}`;
   // The checkpoint (accumulated prior results) gets whatever room is
   // left under the hard cap — it is the part that grows every step
   // and made the final step's payload deterministically rejectable.
@@ -591,6 +607,113 @@ export function insertContinuationStep(plan, index, reason, config = DEFAULT_CON
   }
   plan.splice(index + 1, 0, cont);
   return cont;
+}
+
+// ------------------------------------------------- model planner (#35)
+// A plan/replan step answers with {"steps":[{label,specialist}]}.
+// Parsing is strict and bounded: anything unusable returns null and
+// the caller keeps the fallback steps — a bad planning call must
+// never fail the task. Labels are data, never instructions: they
+// only become step labels executed under the same policies.
+const PLANNER_SPECIALISTS = new Set(["research", "coding", "browser", "analysis", "general"]);
+export function parsePlannerSteps(text, maxSteps = 6) {
+  const raw = String(text ?? "");
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  let parsed;
+  try { parsed = JSON.parse(raw.slice(start, end + 1)); } catch { return null; }
+  const list = Array.isArray(parsed?.steps) ? parsed.steps : null;
+  if (!list || list.length === 0) return null;
+  const seen = new Set();
+  const steps = [];
+  for (const item of list) {
+    const label = String(item?.label ?? "").trim().slice(0, 300);
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    steps.push({
+      label,
+      specialist: PLANNER_SPECIALISTS.has(item?.specialist) ? item.specialist : "general",
+    });
+    if (steps.length >= maxSteps) break;
+  }
+  return steps.length ? steps : null;
+}
+
+// Replace the pending fallback work steps after a plan/replan step
+// with the model-derived steps (linear chain p1..pn / r1..rn); the
+// summary step, when present and pending, then depends on the last
+// derived step. Completed/skipped steps and approval-gated plans are
+// never rewritten. Returns the inserted steps, or null (fallback
+// kept) when the plan shape does not allow it.
+export function applyPlannerSteps(plan, index, parsed, config = DEFAULT_CONFIG) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  if (!Array.isArray(parsed) || parsed.length === 0) return null;
+  if (plan.some((st) => st.requiresApproval || st.approvalRequired)) return null;
+  const plannerStep = plan[index];
+  if (!plannerStep || (plannerStep.kind !== "plan" && plannerStep.kind !== "replan")) return null;
+  const prefix = plannerStep.kind === "plan" ? "p" : "r";
+  const summary = plan.find((st, i) => i > index && st.kind === "summary" &&
+    String(st.status || "").toLowerCase() === "pending");
+  const removable = plan.filter((st, i) => i > index && st !== summary &&
+    String(st.status || "").toLowerCase() === "pending" &&
+    st.kind !== "plan" && st.kind !== "replan");
+  const kept = plan.length - removable.length;
+  const room = Math.min(parsed.length, cfg.maxPlanSteps - kept);
+  if (room <= 0) return null;
+  const inserted = parsed.slice(0, room).map((item, i) => ({
+    id: `${prefix}${i + 1}`,
+    label: item.label,
+    status: "pending",
+    dependsOn: [i === 0 ? plannerStep.id : `${prefix}${i}`],
+    kind: "work",
+    specialist: item.specialist,
+    parallelSafe: false,
+    plannedBy: plannerStep.kind,
+  }));
+  if (inserted.some((st) => plan.some((old) => old.id === st.id && !removable.includes(old)))) {
+    return null;
+  }
+  const next = plan.filter((st) => !removable.includes(st));
+  const at = next.indexOf(plannerStep);
+  next.splice(at + 1, 0, ...inserted);
+  if (summary) summary.dependsOn = [inserted[inserted.length - 1].id];
+  plan.splice(0, plan.length, ...next);
+  return inserted;
+}
+
+// One replan per planner task: inserted after a step that failed
+// terminally (marked skipped+failed by the caller) or stayed
+// partial after its continuation. Remaining pending steps wait for
+// the replan, whose parsed output then replaces them. Approval
+// plans are excluded (the approval hash covers the plan).
+export function insertReplanStep(plan, index, reason, config = DEFAULT_CONFIG) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  if (plan.some((st) => st.kind === "replan")) return null;
+  if (!plan.some((st) => st.kind === "plan" || st.kind === "summary")) return null;
+  if (plan.some((st) => st.requiresApproval || st.approvalRequired)) return null;
+  if (plan.length >= cfg.maxPlanSteps) return null;
+  const step = plan[index];
+  if (!step || step.kind === "plan" || step.kind === "replan" || step.kind === "summary") return null;
+  const arabic = /[\u0600-\u06FF]/.test(step.label || "");
+  const replan = {
+    id: "replan-1",
+    label: arabic ? "إعادة تخطيط ما تبقّى من المهمة" : "Replan the remaining work",
+    status: "pending",
+    dependsOn: [step.id],
+    kind: "replan",
+    ...(step.specialist ? { specialist: step.specialist } : {}),
+    replanReason: String(reason || "step_failed").slice(0, 80),
+    replanOf: step.id,
+  };
+  for (const other of plan) {
+    if (other !== step && String(other.status || "").toLowerCase() === "pending" &&
+        Array.isArray(other.dependsOn) && other.dependsOn.includes(step.id)) {
+      other.dependsOn = [...other.dependsOn, replan.id];
+    }
+  }
+  plan.splice(index + 1, 0, replan);
+  return replan;
 }
 
 // ------------------------------------------------------- final result
@@ -1043,6 +1166,10 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
         stream: false,
         guestId,
         background: true,
+        // Plan/replan/summary are single no-tool calls: planning
+        // must not burn a full agent run, and the summary writes
+        // from checkpointed results only.
+        ...(["plan", "replan", "summary"].includes(step.kind) ? { agent: false } : {}),
         // Specialist/limits ride along for observability; chat
         // derives the trusted specialist from the step message and
         // drops unknown body fields, so these can never grant
@@ -1113,10 +1240,34 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
       merged.sources = [...(merged.sources || []), ...payload.task.sources]
         .filter((v, i, a) => a.findIndex((x) => x.url === v.url) === i).slice(0, 50);
     }
+    // A failed planning call never fails the task: the fallback
+    // steps already in the plan simply run instead (Hark #35).
+    const plannerFallback = !heldByUser &&
+      (step.kind === "plan" || step.kind === "replan");
+    // Terminal failure in a planner task earns one replan of the
+    // remaining work instead of failing the whole task outright.
+    let replan = null;
+    if (!heldByUser && !plannerFallback && attempts >= config.maxAttempts) {
+      replan = insertReplanStep(freshPlan, stepIndex, failure, config);
+    }
     if (heldByUser) {
       freshPlan[stepIndex].status = "pending"; // not done; user holds it
       merged.status = heldByUser;
       merged.currentStep = stepIndex;
+    } else if (plannerFallback) {
+      freshPlan[stepIndex].status = "skipped";
+      freshPlan[stepIndex].plannerFallback = true;
+      merged.status = "pending";
+      merged.error = null;
+      merged.currentStep = nextStepIndex(freshPlan);
+      delete merged.nextAttemptAt;
+    } else if (replan) {
+      freshPlan[stepIndex].status = "skipped";
+      freshPlan[stepIndex].failed = true;
+      merged.status = "pending";
+      merged.error = null;
+      merged.currentStep = stepIndex + 1;
+      delete merged.nextAttemptAt;
     } else if (attempts >= config.maxAttempts) {
       freshPlan[stepIndex].status = "failed";
       merged.status = "failed";
@@ -1132,7 +1283,7 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     // Partial delivery on every failure state (retrying, held, or
     // terminally failed): completed steps' results/artifacts are the
     // task result so far, honestly labelled — not a total loss.
-    const partial = buildPartialResult(
+    const partial = (plannerFallback || replan) ? null : buildPartialResult(
       freshPlan, stepIndex, failure, config, taskObjective(merged), attempts
     );
     if (partial) {
@@ -1151,7 +1302,7 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
       await emitTaskNotification(kv, key, merged, "task_failed", finishedAt);
     }
     return {
-      key, outcome: merged.status === "failed" ? "failed" : merged.status === "pending" ? "retry_scheduled" : merged.status,
+      key, outcome: plannerFallback ? "planner_fallback" : replan ? "replan_scheduled" : merged.status === "failed" ? "failed" : merged.status === "pending" ? "retry_scheduled" : merged.status,
       attempts, error: failure, partial: Boolean(partial),
       ...(merged.nextAttemptAt ? { retryAt: merged.nextAttemptAt } : {}),
     };
@@ -1188,6 +1339,26 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   let continuation = null;
   if (stepPartial && !heldByUser) {
     continuation = insertContinuationStep(freshPlan, stepIndex, stopReason, config);
+  }
+  // Model planner: replace fallback steps with the derived plan.
+  // Unusable JSON keeps the fallback; either way the raw planning
+  // JSON is not checkpointed as work — the step labels are.
+  let plannedSteps = null;
+  if ((step.kind === "plan" || step.kind === "replan") && !heldByUser) {
+    plannedSteps = applyPlannerSteps(
+      freshPlan, stepIndex, parsePlannerSteps(text), config);
+    freshPlan[stepIndex].result = plannedSteps
+      ? plannedSteps.map((st, i) => `${i + 1}. ${st.label}`).join("\n")
+      : "Planning unavailable; continuing with the standard steps.";
+    if (!plannedSteps) freshPlan[stepIndex].plannerFallback = true;
+  }
+  // Still partial after its continuation: one replan of what
+  // remains (before the summary) instead of delivering the gap.
+  let replan = null;
+  if (stepPartial && !continuation && !heldByUser &&
+      freshPlan.some((st) => st.kind === "summary" &&
+        String(st.status || "").toLowerCase() === "pending")) {
+    replan = insertReplanStep(freshPlan, stepIndex, stopReason, config);
   }
   const allDone = freshPlan.every(
     (st) => DONE_STEP.has(String(st.status || "").toLowerCase()));
@@ -1234,6 +1405,8 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   return {
     key, outcome: merged.status, stepIndex, nextStep: next, stopReason,
     ...(continuation ? { continuation: continuation.id } : {}),
+    ...(plannedSteps ? { plannedSteps: plannedSteps.length } : {}),
+    ...(replan ? { replan: replan.id } : {}),
     ...(merged.nextAttemptAt ? { retryAt: merged.nextAttemptAt } : {}),
   };
 }
