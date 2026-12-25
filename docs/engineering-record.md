@@ -1,6 +1,12 @@
 # Fteen — Engineering Record (single authoritative record)
 
-Last updated: 2026-12-25 (v63 live; text-attachment fix cycle, Hark #38:
+Last updated: 2026-12-25 (v63 live; autonomous cycle: web search fixed —
+DuckDuckGo verified returning HTTP 202 block pages from datacenter IPs
+(root cause of Hark #37), chain now keyed→DuckDuckGo→Bing web/news RSS→
+Wikipedia under one 18s deadline (Hark #29), `/api/config` exposes
+`search.providers`; live `/api/config` also now shows Cloudflare Workers
+AI `binding:true, configured:true` — the owner dashboard step is done.
+Earlier: text-attachment fix cycle, Hark #38:
 `text/plain` attachments are now inlined into the last user message in
 `functions/_providers/router.js` before any provider route runs, capped at
 100k chars with labelled truncation, non-UTF-8 rejected honestly; binary
@@ -24,7 +30,8 @@ Update this file after meaningful changes; keep it concise and evidence-based.
 - Providers (live `/api/config` 2026-12-25): Gemini rotation
   (flash-lite-latest, 3.1-flash-lite, 2.5-flash), Groq (gpt-oss-120b/20b),
   OpenRouter 11-model `:free` allowlist (zdr, data_collection deny, $0 cap);
-  Cloudflare Workers AI **not bound**; Claude/Gemini Pro/Meta dormant;
+  Cloudflare Workers AI **bound + configured** (live config 2026-12-25
+  23:35 +03, 5 models); Claude/Gemini Pro/Meta dormant;
   Cerebras/Mistral/NVIDIA/SambaNova adapters dormant, `productionFree:false`
   (free terms don't permit production use — verified 2026-12-25).
   Privacy routing: sensitive never to Gemini Free/OpenRouter; personal
@@ -114,7 +121,7 @@ fastcompany Hark Pro (secondary summaries flagged; vendor counts unverified).
 | # | Pri | Task | Evidence | Outcome / acceptance | Cost/risk |
 |---|---|---|---|---|---|
 | 1 | P1 | Merge Hark PRs #23/#24/#27/#32 (worker reliability, backup engine, prompting, SSE keep-alive) | Open PRs, issues #31 | 674/674 tests, deployed v63, Hark retests | $0; merge conflicts resolved by Glint |
-| 2 | P1 | Workers AI `AI` binding | Live config `binding:false` | 4th privacy-safe route, 10k neurons/day | $0; **owner dashboard step** |
+| 2 | ~~P1~~ done | Workers AI `AI` binding | Live config `binding:true` 2026-12-25 | 4th privacy-safe route live | Verify route actually serves + neuron burn |
 | 3 | P1 | Verify Cloudflare plan/CPU/subrequests (Hark #36) | KV-limit alert implies Free | Dashboard evidence; mitigation or owner spend decision | $0 check; Paid $5/mo = owner |
 | 4 | P1 | Continuation/resume for partial runs + «كمّل» UI (Hark #28/#33) | 8 rounds/16 tools/90s caps | Partial run resumable in same chat, stopReason shown | $0; UI screenshots req. |
 | 5 | P1 | Task-specific background planning + summary step (Hark #35) | Fixed 4-step plan in unified.js | Plan from request, replan on failure, final summary | Model calls; points-priced |
@@ -141,7 +148,7 @@ protocol + labels + HARK STATUS #25 + Glint mission #26.
 
 ## Blockers / next actions
 
-Blockers: Workers AI binding (owner), Cloudflare plan evidence (owner
+Blockers: Cloudflare plan evidence (owner
 dashboard), live tap-through (owner device/Hark), Google CASA before public
 launch. Next: deploy v63, comment Hark retest steps on #25/#31, then
 backlog #4 (continuation) unless Hark severity reorders it.

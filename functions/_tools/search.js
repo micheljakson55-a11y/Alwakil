@@ -10,11 +10,19 @@
 //
 // Primary: DuckDuckGo's HTML endpoints (html.duckduckgo.com, then
 // lite.duckduckgo.com), parsed for result title/url/snippet.
-// Fallback: Wikipedia full-text search API (Arabic Wikipedia when the
-// query contains Arabic, English otherwise) — used when DuckDuckGo
-// returns nothing or blocks the request (it sometimes rate-limits
-// datacenter IPs with a captcha page; that is exactly what the
-// fallback is for). No key, no account, no cost on either path.
+// Verified 2026-12-25 (Hark #37): DuckDuckGo answers datacenter IPs
+// with an HTTP 202 block page and zero results, so on Cloudflare the
+// primary is effectively dead. The chain therefore continues to Bing
+// web RSS then Bing News RSS (keyless; Cloudflare egress verified not
+// blocked for the news feed 2026-10-09, both feeds re-probed live
+// 2026-12-25 with Arabic queries), and finally Wikipedia full-text
+// search (Arabic Wikipedia when the query contains Arabic, English
+// otherwise). No key, no account, no cost on any path.
+//
+// One overall deadline (Hark #29) bounds the whole chain: each
+// attempt gets min(its own cap, time left), and no new attempt
+// starts with under MIN_ATTEMPT_MS left, so a slow provider can
+// never stack 8s timeouts into a minute-long tool call.
 //
 // Honest limits: DuckDuckGo HTML is an unofficial surface and can
 // change or block at any time; results are snippets, not verified
@@ -30,6 +38,20 @@ export { ToolError };
 
 const SEARCH_TIMEOUT_MS = 8_000;
 const SEARCH_MAX_BYTES = 800_000;
+export const SEARCH_DEADLINE_MS = 18_000;
+const MIN_ATTEMPT_MS = 1_200;
+
+// Remaining overall budget for this search, or Infinity when the
+// caller set no deadline (runWebSearch always sets one).
+function remainingMs(ctx) {
+  if (!ctx?.deadlineAt) return Infinity;
+  return ctx.deadlineAt - Date.now();
+}
+function attemptTimeoutMs(ctx, cap) {
+  const left = remainingMs(ctx);
+  if (left < MIN_ATTEMPT_MS) return 0;
+  return Math.max(1, Math.min(cap, left));
+}
 
 function resolveResultUrl(href) {
   if (!href) return null;
@@ -97,23 +119,28 @@ async function searchDuckDuckGo(query, maxResults, ctx) {
   ];
   let lastError = null;
   for (const endpoint of endpoints) {
+    const timeoutMs = attemptTimeoutMs(ctx, SEARCH_TIMEOUT_MS);
+    if (!timeoutMs) break;
     try {
       const page = await safeFetchText(endpoint, {
         fetchImpl: ctx.fetchImpl,
         signal: ctx.signal,
-        timeoutMs: SEARCH_TIMEOUT_MS,
+        timeoutMs,
         maxBytes: SEARCH_MAX_BYTES,
       });
       const results = parseDuckDuckGoHtml(page.text, maxResults);
-      if (results.length > 0) return results;
-      // Empty/blocked page: try the next surface, then Wikipedia.
+      if (results.length > 0) return { results, blocked: false };
+      // 202 = datacenter block page (verified 2026-12-25): the lite
+      // surface is blocked identically, so don't burn budget on it.
+      if (page.status === 202) return { results: [], blocked: true };
+      // Empty page: try the next surface, then Bing/Wikipedia.
     } catch (err) {
       if (ctx.signal?.aborted) throw err;
       lastError = err;
     }
   }
   if (lastError) throw lastError;
-  return [];
+  return { results: [], blocked: false };
 }
 
 async function searchWikipedia(query, maxResults, ctx) {
@@ -122,10 +149,12 @@ async function searchWikipedia(query, maxResults, ctx) {
     `https://${lang}.wikipedia.org/w/api.php?action=query&list=search` +
     `&srsearch=${encodeURIComponent(query)}&srlimit=${maxResults}` +
     `&format=json&formatversion=2`;
+  const timeoutMs = attemptTimeoutMs(ctx, SEARCH_TIMEOUT_MS);
+  if (!timeoutMs) return [];
   const page = await safeFetchText(url, {
     fetchImpl: ctx.fetchImpl,
     signal: ctx.signal,
-    timeoutMs: SEARCH_TIMEOUT_MS,
+    timeoutMs,
     maxBytes: SEARCH_MAX_BYTES,
     accept: "application/json",
   });
@@ -136,6 +165,76 @@ async function searchWikipedia(query, maxResults, ctx) {
     return [];
   }
   return parseWikipediaSearch(json, lang, maxResults);
+}
+
+// ------------------------------------------------- Bing RSS (keyless)
+// Bing's web and news search both answer format=rss with a plain RSS
+// 2.0 feed. News items wrap the article URL in an apiclick redirect
+// (url= param); web items link directly. Undocumented surface, like
+// DuckDuckGo HTML: parse defensively, treat empty as "try next".
+export function parseBingRss(xml, maxResults = 5) {
+  const source = String(xml ?? "");
+  const field = (item, tag) => {
+    const m = item.match(new RegExp(`<${tag}>(?:<!\\[CDATA\\[)?([\\s\\S]*?)(?:\\]\\]>)?</${tag}>`, "i"));
+    return m ? decodeEntities(m[1]).trim() : "";
+  };
+  const results = [];
+  const seen = new Set();
+  for (const match of source.matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    if (results.length >= maxResults) break;
+    const item = match[1];
+    let url = field(item, "link");
+    try {
+      const parsed = new URL(url);
+      const wrapped = parsed.searchParams.get("url");
+      if (wrapped && /bing\.com$/i.test(parsed.hostname)) url = wrapped;
+    } catch { /* keep raw; httpUrl filter below drops junk */ }
+    url = httpUrl(url);
+    const title = cleanSnippet(field(item, "title"), 300);
+    if (!url || !title || seen.has(url)) continue;
+    if (/bing\.com$/i.test(new URL(url).hostname)) continue; // internal/ad
+    seen.add(url);
+    results.push({ title, url, snippet: cleanSnippet(field(item, "description")) });
+  }
+  return results;
+}
+
+async function searchBing(query, maxResults, ctx) {
+  const lang = /[\u0600-\u06FF]/.test(query) ? "ar-SA" : "en-US";
+  const endpoints = [
+    `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&setlang=${lang}`,
+    `https://www.bing.com/news/search?q=${encodeURIComponent(query)}&format=rss&setlang=${lang}`,
+  ];
+  let lastError = null;
+  for (const endpoint of endpoints) {
+    const timeoutMs = attemptTimeoutMs(ctx, SEARCH_TIMEOUT_MS);
+    if (!timeoutMs) break;
+    try {
+      const page = await safeFetchText(endpoint, {
+        fetchImpl: ctx.fetchImpl,
+        signal: ctx.signal,
+        timeoutMs,
+        maxBytes: SEARCH_MAX_BYTES,
+        accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.5",
+      });
+      const results = parseBingRss(page.text, maxResults);
+      if (results.length > 0) return results;
+    } catch (err) {
+      if (ctx.signal?.aborted) throw err;
+      lastError = err;
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
+export function publicSearchConfig(env = {}) {
+  const keyed = keyedSearchProviders(env).map((p) => p.name);
+  return {
+    enabled: env?.ALWAKIL_WEB_SEARCH !== "false",
+    providers: [...keyed, "duckduckgo", "bing", "wikipedia"],
+    deadlineMs: SEARCH_DEADLINE_MS,
+  };
 }
 
 // ------------------------------------------------- keyed search APIs
@@ -190,7 +289,8 @@ export function parseBraveResponse(json, maxResults = 5) {
 async function fetchApiJson(url, init, ctx) {
   const fetchImpl = ctx.fetchImpl || globalThis.fetch;
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), API_TIMEOUT_MS);
+  const timer = setTimeout(() => timeout.abort(),
+    attemptTimeoutMs(ctx, API_TIMEOUT_MS) || 1);
   const onAbort = () => timeout.abort();
   ctx.signal?.addEventListener?.("abort", onAbort, { once: true });
   try {
@@ -239,52 +339,58 @@ export function keyedSearchProviders(env = {}) {
   return list;
 }
 
+const SEARCH_FAILED_MESSAGE =
+  "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.";
+
 export async function runWebSearch({ query, maxResults = 5 }, ctx = {}) {
-  for (const provider of keyedSearchProviders(ctx.env)) {
+  const deadlineMs = Number.isFinite(ctx.deadlineMs) && ctx.deadlineMs > 0
+    ? ctx.deadlineMs : SEARCH_DEADLINE_MS;
+  const bounded = { ...ctx, deadlineAt: ctx.deadlineAt || Date.now() + deadlineMs };
+  // Bing jumps ahead of Wikipedia only when DuckDuckGo is blocked or
+  // failing (the live 202 case): a merely-empty DuckDuckGo keeps the
+  // old Wikipedia-next order, with Bing still tried last.
+  let duckBlockedOrFailed = false;
+  let bingTried = false;
+  const bing = {
+    name: "bing",
+    run: () => { bingTried = true; return searchBing(query, maxResults, bounded); },
+  };
+  const chain = [
+    ...keyedSearchProviders(bounded.env).map((p) => ({
+      name: p.name, run: () => p.run(query, maxResults, bounded, p.key),
+    })),
+    { name: "duckduckgo", run: async () => {
+        try {
+          const out = await searchDuckDuckGo(query, maxResults, bounded);
+          duckBlockedOrFailed = out.blocked;
+          return out.results;
+        } catch (err) { duckBlockedOrFailed = true; throw err; }
+      } },
+    { ...bing, when: () => duckBlockedOrFailed },
+    { name: "wikipedia", run: () => searchWikipedia(query, maxResults, bounded) },
+    { ...bing, when: () => !bingTried },
+  ];
+  let anyError = null;
+  let attempted = false;
+  for (const provider of chain) {
+    if (provider.when && !provider.when()) continue;
+    if (attemptTimeoutMs(bounded, SEARCH_TIMEOUT_MS) === 0) break;
+    attempted = true;
     try {
-      const results = await provider.run(query, maxResults, ctx, provider.key);
+      const results = await provider.run();
       if (results.length > 0) {
         return { query, source: provider.name, results, untrusted: true };
       }
     } catch (err) {
-      if (ctx.signal?.aborted) throw err;
-      // Fall through to the next provider; never surface the key/error body.
+      if (bounded.signal?.aborted) throw err;
+      anyError = err; // fall through; never surface keys/error bodies
     }
   }
-  let duckError = null;
-  try {
-    const results = await searchDuckDuckGo(query, maxResults, ctx);
-    if (results.length > 0) {
-      return { query, source: "duckduckgo", results, untrusted: true };
-    }
-  } catch (err) {
-    if (ctx.signal?.aborted) throw err;
-    duckError = err;
+  if (anyError || !attempted) {
+    throw new ToolError(502, "search_unavailable", SEARCH_FAILED_MESSAGE,
+      { retryable: true });
   }
-  try {
-    const results = await searchWikipedia(query, maxResults, ctx);
-    if (results.length > 0) {
-      return { query, source: "wikipedia", results, untrusted: true };
-    }
-  } catch (err) {
-    if (ctx.signal?.aborted) throw err;
-    // Both sources failed: report one honest, retryable failure.
-    throw new ToolError(
-      502,
-      "search_unavailable",
-      "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.",
-      { retryable: true }
-    );
-  }
-  if (duckError) {
-    throw new ToolError(
-      502,
-      "search_unavailable",
-      "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.",
-      { retryable: true }
-    );
-  }
-  return { query, source: "duckduckgo", results: [], untrusted: true };
+  return { query, source: "none", results: [], untrusted: true };
 }
 
 export const webSearchTool = {

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   runWebSearch, parseTavilyResponse, parseBraveResponse, keyedSearchProviders, cleanSnippet,
+  parseBingRss, publicSearchConfig,
 } from "../functions/_tools/search.js";
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
@@ -102,4 +103,82 @@ test("parsers tolerate junk", () => {
   assert.deepEqual(parseTavilyResponse(null), []);
   assert.deepEqual(parseBraveResponse({ web: { results: "x" } }), []);
   assert.equal(cleanSnippet("a".repeat(900)).length, 600);
+});
+
+const BING_WEB = `<?xml version="1.0"?><rss version="2.0"><channel>
+<item><title>سعر الذهب &amp; اليوم</title><link>https://gold.example/today</link>
+<description><![CDATA[تحديث <b>يومي</b> للأسعار]]></description></item>
+<item><title>dup</title><link>https://gold.example/today</link><description>x</description></item>
+</channel></rss>`;
+const BING_NEWS = `<?xml version="1.0"?><rss version="2.0"><channel>
+<item><title>خبر موسم الرياض</title>
+<link>http://www.bing.com/news/apiclick.aspx?ref=FexRss&amp;url=https%3a%2f%2fnews.example%2fseason</link>
+<description>تفاصيل الخبر</description></item></channel></rss>`;
+
+test("DuckDuckGo 202 block page falls through to Bing web RSS (Hark #37)", async () => {
+  const { calls, fetchImpl } = router([
+    ["https://html.duckduckgo.com", () => new Response("<html>captcha</html>", { status: 202 })],
+    ["https://lite.duckduckgo.com", () => new Response("<html>captcha</html>", { status: 202 })],
+    ["https://www.bing.com/search", () => new Response(BING_WEB,
+      { headers: { "content-type": "application/rss+xml" } })],
+  ]);
+  const out = await runWebSearch({ query: "سعر الذهب اليوم السعودية" }, { fetchImpl, env: {} });
+  assert.equal(out.source, "bing");
+  assert.deepEqual(out.results, [{ title: "سعر الذهب & اليوم",
+    url: "https://gold.example/today", snippet: "تحديث يومي للأسعار" }]);
+  assert.match(calls.at(-1).url, /setlang=ar-SA/);
+  assert.ok(!calls.some((c) => c.url.includes("lite.duckduckgo")),
+    "202 block must skip the identically-blocked lite surface");
+});
+
+test("Bing news RSS unwraps apiclick redirect to the article URL", async () => {
+  const { fetchImpl } = router([
+    ["https://html.duckduckgo.com", () => new Response("", { status: 202 })],
+    ["https://lite.duckduckgo.com", () => new Response("", { status: 202 })],
+    ["https://www.bing.com/search", () => new Response("<rss><channel></channel></rss>")],
+    ["https://www.bing.com/news/search", () => new Response(BING_NEWS)],
+  ]);
+  const out = await runWebSearch({ query: "موسم الرياض 2026" }, { fetchImpl, env: {} });
+  assert.equal(out.source, "bing");
+  assert.equal(out.results[0].url, "https://news.example/season");
+  assert.deepEqual(parseBingRss("junk"), []);
+  assert.deepEqual(parseBingRss(BING_NEWS, 0), []);
+});
+
+test("overall deadline bounds the chain: slow providers cannot stack (Hark #29)", async () => {
+  let attempts = 0;
+  const fetchImpl = async (url, init = {}) => {
+    attempts++;
+    return new Promise((_, reject) => {
+      const t = setTimeout(() => reject(new Error("late")), 60_000);
+      init.signal?.addEventListener("abort", () => { clearTimeout(t); reject(new Error("aborted")); });
+    });
+  };
+  const started = Date.now();
+  await assert.rejects(
+    runWebSearch({ query: "q" }, { fetchImpl, env: {}, deadlineMs: 1_500 }),
+    (err) => err.code === "search_unavailable");
+  assert.ok(Date.now() - started < 4_000, "deadline must cut the chain");
+  assert.ok(attempts <= 2, `expected <=2 attempts, got ${attempts}`);
+});
+
+test("all sources empty (no errors) returns honest empty, not a failure", async () => {
+  const { fetchImpl } = router([
+    ["https://html.duckduckgo.com", () => new Response("", { status: 202 })],
+    ["https://lite.duckduckgo.com", () => new Response("", { status: 202 })],
+    ["https://www.bing.com/", () => new Response("<rss><channel></channel></rss>")],
+    ["https://ar.wikipedia.org/", () => json({ query: { search: [] } })],
+  ]);
+  const out = await runWebSearch({ query: "شيء غير موجود إطلاقا" }, { fetchImpl, env: {} });
+  assert.deepEqual(out.results, []);
+  assert.equal(out.source, "none");
+});
+
+test("publicSearchConfig names providers, never keys", () => {
+  assert.deepEqual(publicSearchConfig({}).providers,
+    ["duckduckgo", "bing", "wikipedia"]);
+  const cfg = publicSearchConfig({ TAVILY_API_KEY: "secret-value" });
+  assert.equal(cfg.providers[0], "tavily");
+  assert.ok(!JSON.stringify(cfg).includes("secret-value"));
+  assert.equal(publicSearchConfig({ ALWAKIL_WEB_SEARCH: "false" }).enabled, false);
 });
