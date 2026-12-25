@@ -728,3 +728,35 @@ test("v5.1.1 rotation: previous secret accepted, new secret issues", async () =>
     assert.equal(wrong.status, 401);
   });
 });
+
+test("session regression: valid cookie renews/rebinds without fresh Turnstile; forged does not", async () => {
+  const secret = "s".repeat(40);
+  const env = { SESSION_SECRET: secret, TURNSTILE_SECRET_KEY: "ts-secret" };
+  let verifyCalls = 0;
+  await withFetch(async () => { verifyCalls += 1; return jsonResponse({ success: false }); }, async () => {
+    const old = await sessionCookie(secret, newSessionPayload(Date.now(), { gid: "guest-old-000001" }));
+    const rebound = await sessionEndpoint({
+      request: sessionReq({ guestId: "guest-new-000001" }, { cookie: old }), env,
+    });
+    assert.equal(rebound.status, 200, "valid existing session rebinds after identity change");
+    const cookie = rebound.headers.get("set-cookie").split(";")[0];
+    const payload = JSON.parse(Buffer.from(cookie.split("=")[1].split(".")[0], "base64url").toString());
+    assert.equal(payload.gid, "guest-new-000001");
+    assert.equal(verifyCalls, 0, "no fresh Turnstile challenge for a valid session");
+
+    const forged = await sessionCookie("wrong-secret", newSessionPayload(Date.now(), { gid: "guest-old-000001" }));
+    const refused = await sessionEndpoint({
+      request: sessionReq({ guestId: "guest-new-000001" }, { cookie: forged }), env,
+    });
+    assert.equal(refused.status, 403, "forged cookie gets no exemption");
+  });
+});
+
+test("chat client regression: auth refusal renews once and resends same payload", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /code !== "session_required" && code !== "guest_mismatch"/);
+  assert.match(app, /sessionRenewalPromise/, "renewal is single-flight");
+  assert.match(app, /return ensureSession\(true, signal\)\.then\(send\)/,
+    "exact payload is resent once after renewal");
+});

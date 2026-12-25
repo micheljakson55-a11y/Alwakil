@@ -803,7 +803,8 @@
   function apiJson(path, opts) {
     return apiJsonOnce(path, opts).catch(function (err) {
       var code = err && err.data && err.data.error && err.data.error.code;
-      if (!err || err.status !== 401 || code !== "session_required" ||
+      if (!err || !((err.status === 401 && code === "session_required") ||
+          (err.status === 403 && code === "guest_mismatch")) ||
           (opts && opts._sessionRetried) || typeof ensureSession !== "function") throw err;
       try { localStorage.removeItem("fateen_session_exp_v1"); } catch (e) { /* ignore */ }
       return ensureSession(true).then(function () {
@@ -3614,8 +3615,12 @@
         box.className = "turnstile-box";
         document.body.appendChild(box);
         var widgetId = null, settled = false;
+        var timer = setTimeout(function () {
+          var e = new Error("turnstile timeout"); e.turnstile = true;
+          done(reject, e);
+        }, 25000);
         function done(fn, value) {
-          if (settled) return; settled = true;
+          if (settled) return; settled = true; clearTimeout(timer);
           try { if (widgetId != null) ts.remove(widgetId); } catch (e) { /* ignore */ }
           if (box.parentNode) box.parentNode.removeChild(box);
           fn(value);
@@ -3626,9 +3631,9 @@
             appearance: "interaction-only",
             language: prefs.lang === "en" ? "en" : "ar",
             callback: function (token) { done(resolve, token); },
-            "error-callback": function () { done(reject, new Error("turnstile")); },
-            "expired-callback": function () { done(reject, new Error("turnstile")); },
-            "timeout-callback": function () { done(reject, new Error("turnstile")); }
+            "error-callback": function () { var e = new Error("turnstile"); e.turnstile = true; done(reject, e); },
+            "expired-callback": function () { var e = new Error("turnstile"); e.turnstile = true; done(reject, e); },
+            "timeout-callback": function () { var e = new Error("turnstile"); e.turnstile = true; done(reject, e); }
           });
         } catch (e) { done(reject, e); }
       });
@@ -3643,10 +3648,14 @@
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
         body: JSON.stringify({ turnstileToken: token, guestId: guest.id }),
         credentials: "same-origin",
-        signal: signal
+        signal: withTimeoutSignal(signal, 15000)
       });
     }).then(function (res) {
-      if (!res.ok) throw new Error("session " + res.status);
+      if (!res.ok) {
+        var e = new Error("session " + res.status);
+        e.sessionStatus = res.status;
+        throw e;
+      }
       return res.json();
     }).then(function (data) {
       var exp = Date.parse(data && data.expiresAt);
@@ -3656,18 +3665,55 @@
   }
   /* Resolves when chat may be posted. Only rejects (with a user-facing
      message) when a session is required and could not be obtained. */
+  var sessionRenewalPromise = null, sessionRenewalForced = false;
   function ensureSession(force, signal) {
-    var cfgStep = (appConfig && !force) ? Promise.resolve(appConfig) : loadAppConfig(force);
-    return cfgStep.then(function (cfg) {
-      if (!force && !(cfg && cfg.sessionRequired)) return;
-      if (!force && sessionStampValid()) return;
-      return startSession(cfg, signal).catch(function (err) {
-        if (err && err.name === "AbortError") throw err;
+    /* Single-flight: chat, task sync and memory sync can all discover
+       a stale/mismatched cookie at once. Parallel renewals spawned
+       parallel Turnstile widgets and raced Set-Cookie writes, so the
+       retry could still carry the old binding. Everyone shares one
+       renewal; it is deliberately not tied to one caller's abort
+       signal (a stopped chat must not cancel renewal for the rest).
+       A forced caller joining a non-forced in-flight check chains a
+       real renewal after it instead of inheriting its early return. */
+    function present(promise) {
+      return promise.catch(function (err) {
+        if (signal && signal.aborted) throw err;
         var e = new Error("session failed");
         e.userMessage = t("verifyFailed");
         throw e;
       });
+    }
+    if (sessionRenewalPromise) {
+      if (!force || sessionRenewalForced) return present(sessionRenewalPromise);
+      return present(sessionRenewalPromise.catch(function () {}).then(function () {
+        return ensureSession(true, null);
+      }));
+    }
+    var cfgStep = (appConfig && !force) ? Promise.resolve(appConfig) : loadAppConfig(force);
+    var renewal = cfgStep.then(function (cfg) {
+      if (!force && !(cfg && cfg.sessionRequired)) return;
+      if (!force && sessionStampValid()) return;
+      function attempt(n) {
+        return startSession(cfg, null).catch(function (err) {
+          var transient = !err || (!err.turnstile &&
+            (typeof err.sessionStatus !== "number" ||
+             err.sessionStatus === 429 || err.sessionStatus >= 500));
+          if (n < 1 && transient) {
+            return new Promise(function (resolve) { setTimeout(resolve, 600); })
+              .then(function () { return attempt(n + 1); });
+          }
+          throw err;
+        });
+      }
+      return attempt(0);
     });
+    sessionRenewalForced = !!force;
+    sessionRenewalPromise = renewal.then(function (v) {
+      sessionRenewalPromise = null; sessionRenewalForced = false; return v;
+    }, function (err) {
+      sessionRenewalPromise = null; sessionRenewalForced = false; throw err;
+    });
+    return present(sessionRenewalPromise);
   }
   function withTimeoutSignal(signal, ms) {
     if (typeof AbortController === "undefined") return signal;
@@ -3701,10 +3747,15 @@
       });
     }
     return ensureSession(false, signal).then(send).then(function (res) {
-      if (res.status !== 401) return res;
+      if (res.status !== 401 && res.status !== 403) return res;
       return res.clone().json().catch(function () { return null; }).then(function (data) {
         var code = data && data.error && data.error.code;
-        if (code !== "session_required") return res;
+        /* guest_mismatch: the cookie is bound to a previous guestId
+           (account adoption / identity reset). Rebind it to the
+           current guest and resend the exact same payload once —
+           the first attempt was refused before execution, so no
+           duplicate work or double points charge can occur. */
+        if (code !== "session_required" && code !== "guest_mismatch") return res;
         try { localStorage.removeItem(SESSION_STAMP_KEY); } catch (e) { /* ignore */ }
         return ensureSession(true, signal).then(send);
       });

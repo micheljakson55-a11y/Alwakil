@@ -4,26 +4,26 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v54";
+var VERSION = "alwakil-shell-v55";
 var SHELL = [
   "/",
   "/index.html",
   "/privacy.html",
   "/terms.html",
-  "/styles.css?v=53",
-  "/theme-init.js?v=53",
-  "/app.js?v=53",
-  "/i18n.js?v=53",
-  "/core-ui.js?v=53",
-  "/account-sync.js?v=53",
-  "/schedule-ui.js?v=53",
-  "/manifest.webmanifest?v=53",
-  "/icons/icon-192.png?v=53",
-  "/icons/icon-512.png?v=53",
-  "/icons/icon-maskable-512.png?v=53",
-  "/icons/apple-touch-icon.png?v=53",
-  "/icons/favicon-32.png?v=53",
-  "/icons/favicon-16.png?v=53",
+  "/styles.css?v=55",
+  "/theme-init.js?v=55",
+  "/app.js?v=55",
+  "/i18n.js?v=55",
+  "/core-ui.js?v=55",
+  "/account-sync.js?v=55",
+  "/schedule-ui.js?v=55",
+  "/manifest.webmanifest?v=55",
+  "/icons/icon-192.png?v=55",
+  "/icons/icon-512.png?v=55",
+  "/icons/icon-maskable-512.png?v=55",
+  "/icons/apple-touch-icon.png?v=55",
+  "/icons/favicon-32.png?v=55",
+  "/icons/favicon-16.png?v=55",
   "/character.png"
 ];
 
@@ -32,7 +32,7 @@ self.addEventListener("install", function (event) {
     caches.open(VERSION)
       .then(function (cache) {
         /* addAll is atomic: one failure would kill install. Add individually.
-           cache:"reload" bypasses the HTTP cache, so ?v=53 icons are fetched
+           cache:"reload" bypasses the HTTP cache, so ?v=55 icons are fetched
            fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
           return cache.add(new Request(url, { cache: "reload" }))
@@ -103,7 +103,7 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  /* Exact match, NOT ignoreSearch: ?v=53 icon/manifest URLs must miss any
+  /* Exact match, NOT ignoreSearch: ?v=55 icon/manifest URLs must miss any
      old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
     caches.match(req).then(function (cached) {

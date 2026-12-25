@@ -61,8 +61,15 @@ export async function onRequest({ request, env }) {
     return errorResponse(400, "invalid_request", "Request body must be valid JSON.");
   }
 
+  // A still-valid signed cookie is already proof this browser passed
+  // Turnstile when it was issued. Renewing/rebinding it must not demand
+  // a fresh challenge: intermittent Turnstile failures after a working
+  // reply were surfacing as "session expired" on the next message.
+  // Origin + throttle above still apply; an absent/expired/forged
+  // cookie gets no exemption.
+  const existing = await sessionFromRequest(request, env);
   const turnstileSecret = envString(env, "TURNSTILE_SECRET_KEY");
-  if (turnstileSecret) {
+  if (turnstileSecret && !existing) {
     const result = await verifyTurnstile({
       secret: turnstileSecret,
       token: body?.turnstileToken,
@@ -79,7 +86,6 @@ export async function onRequest({ request, env }) {
   }
   // Renewal keeps the same sid (stable daily-quota identity) and gid
   // when the presented cookie is still valid for the same guest.
-  const existing = await sessionFromRequest(request, env);
   const payload = newSessionPayload(Date.now(), {
     gid: gid || existing?.gid,
     sid: existing && (!gid || !existing.gid || existing.gid === gid) ? existing.sid : undefined,
