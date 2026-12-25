@@ -172,6 +172,13 @@ import { runOpenAiToolLoop } from "./openai-tool-engine.js";
 import { createApprovalRequest } from "../_tools/approval-requests.js";
 import { createDecisionCard } from "../_tools/decision-cards.js";
 import { describeApproval } from "../_tools/approval-summary.js";
+import {
+  CEILING_MAX_STEPS, CEILING_MAX_TOOL_CALLS,
+  remainingTaskBudget, resolveCaps,
+} from "./continuation.js";
+import {
+  continuationEnabled, saveCheckpoint,
+} from "./continuation-store.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -545,11 +552,43 @@ export async function runAgent(opts = {}) {
   // explicit opts win, hard caps always apply.
   const planLimits = opts.limits && typeof opts.limits === "object"
     ? opts.limits : {};
-  let maxSteps = clampInt(
-    opts.maxSteps ?? planLimits.maxModelStepsPerRun, MAX_STEPS, 1, MAX_STEPS);
-  let maxToolCalls = clampInt(
-    opts.maxToolCalls ?? planLimits.maxToolCallsPerRun,
-    MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
+  // Caps (#28): owner env (FATEEN_AGENT_MAX_STEPS/_TOOL_CALLS) may
+  // raise the 8/16 defaults up to the 24/48 ceilings; plan/client
+  // requests may only lower the owner's setting, never raise it.
+  const resolvedCaps = resolveCaps({
+    env,
+    requested: {
+      maxSteps: opts.maxSteps ?? planLimits.maxModelStepsPerRun,
+      maxToolCalls: opts.maxToolCalls ?? planLimits.maxToolCallsPerRun,
+    },
+  });
+  let maxSteps = resolvedCaps.maxSteps;
+  let maxToolCalls = resolvedCaps.maxToolCalls;
+  // Continuation (#28), server-only opts set by chat.js from the
+  // verified session: { ownerId, resume? }. Foreground only — a
+  // background (manifest) run ignores resume entirely, since its
+  // write-ahead manifest already owns recovery. A resumed run
+  // inherits the per-task budget: this request's caps are narrowed
+  // to what remains, never reset.
+  const continuationOwnerId =
+    typeof opts.continuation?.ownerId === "string" && opts.continuation.ownerId
+      ? opts.continuation.ownerId : null;
+  const resumeState =
+    !manifestStore && continuationOwnerId && continuationEnabled(env) &&
+    opts.continuation?.resume &&
+    Array.isArray(opts.continuation.resume.contents) &&
+    opts.continuation.resume.contents.length > 0
+      ? opts.continuation.resume : null;
+  const priorUsed = {
+    rounds: clampInt(resumeState?.used?.rounds, 0, 0, 10_000),
+    toolCalls: clampInt(resumeState?.used?.toolCalls, 0, 0, 10_000),
+    wallMs: clampInt(resumeState?.used?.wallMs, 0, 0, 10_000_000),
+  };
+  if (resumeState) {
+    const remaining = remainingTaskBudget(priorUsed);
+    maxSteps = Math.min(maxSteps, remaining.rounds);
+    maxToolCalls = Math.min(maxToolCalls, remaining.toolCalls);
+  }
   // V6 limits/cost. Token/cost caps are opt-in (opts win over env)
   // so existing runs keep exactly the V5 budgets; when set, hitting
   // one stops tool use and forces an honest final answer. Rates
@@ -696,6 +735,12 @@ export async function runAgent(opts = {}) {
   let browserSessionEverOpened = false;
   let finalText = "";
   let rescueSteps = 0; // server rescue rounds (step-budget check)
+  // #28 checkpoint capture: the exact contents after the last
+  // completed tool round (pre forced-final-nudge), plus how many
+  // tool rounds this run executed. Updated in the main loop; read
+  // once at the final outcome. Foreground partial runs only.
+  let checkpointContents = null;
+  let toolRoundsExecuted = 0;
 
   const emit = (event) => {
     task.updatedAt = new Date().toISOString();
@@ -1220,6 +1265,21 @@ export async function runAgent(opts = {}) {
   // execute_code after a fresh write_code is never mistaken for a loop.
   const seenCalls = new Map(); // signature -> { epoch, ok, response }
   let stateEpoch = 0;
+  // #28 resume: restore the completed-call ledger into the duplicate
+  // guard so finished work is not re-executed. Entries may lack a
+  // stored response (oversized responses are shed at save time);
+  // the duplicate path below guards for that.
+  if (resumeState && Array.isArray(resumeState.ledger)) {
+    for (const entry of resumeState.ledger) {
+      if (entry && typeof entry.signature === "string" && entry.signature) {
+        seenCalls.set(entry.signature, {
+          epoch: 0, ok: entry.ok === true,
+          ...(entry.response && typeof entry.response === "object"
+            ? { response: entry.response } : {}),
+        });
+      }
+    }
+  }
 
   // Runtime invocation: { round, ordinal, name, providerCallId,
   // invocationId, prepared, args (prepared clean, or raw on prepare
@@ -1299,7 +1359,8 @@ export async function runAgent(opts = {}) {
         task.loopGuard.duplicateCalls += 1;
         emit({ event: "tool", status: "started", step: stepRecord.step, tool: inv.name, argsPreview: record.argsPreview, ...toolEventFields(inv) });
         let response;
-        if (seen.ok && readOnly) {
+        if (seen.ok && readOnly && seen.response &&
+            typeof seen.response === "object") {
           record.summary = "duplicate call: reused the earlier result";
           response = {
             ...seen.response,
@@ -2187,6 +2248,22 @@ export async function runAgent(opts = {}) {
       functionDeclarations: declarations,
     }).contents;
 
+    checkpointContents = contents;
+    if (resumeState && !manifestStore) {
+      // #28 resume: seed from the checkpoint's exact contents (tool
+      // results included) plus one continue turn. The fresh history
+      // built above is discarded — the checkpoint already carries
+      // the original request and every completed round.
+      contents = [
+        ...cloneJson(resumeState.contents),
+        { role: "user", parts: [{ text:
+          "كمّل المهمة من حيث توقفت، ولا تكرر أي استدعاءات مكتملة. " +
+          "Continue the task from where you stopped; do not repeat completed calls." }] },
+      ];
+      toolsUsed = true; // prior rounds ran: no pre-tool fallback
+      checkpointContents = contents;
+    }
+
     let stopReason = null; // "exhausted" | "stalled" | null
     let stalledSteps = 0;
     let finalChecks = [];
@@ -2213,11 +2290,11 @@ export async function runAgent(opts = {}) {
         // Recovery: genesis budgets/model win so rounds, invocation
         // ids and budget notes stay exact across attempts.
         if (Number.isInteger(manifest.genesis.maxSteps)) {
-          maxSteps = clampInt(manifest.genesis.maxSteps, MAX_STEPS, 1, MAX_STEPS);
+          maxSteps = clampInt(manifest.genesis.maxSteps, MAX_STEPS, 1, CEILING_MAX_STEPS);
           task.maxSteps = maxSteps;
         }
         if (Number.isInteger(manifest.genesis.maxToolCalls)) {
-          maxToolCalls = clampInt(manifest.genesis.maxToolCalls, MAX_TOOL_CALLS, 1, MAX_TOOL_CALLS);
+          maxToolCalls = clampInt(manifest.genesis.maxToolCalls, MAX_TOOL_CALLS, 1, CEILING_MAX_TOOL_CALLS);
         }
         if (Number.isInteger(manifest.genesis.maxParallelTools)) {
           maxParallelTools = clampInt(manifest.genesis.maxParallelTools, 3, 1, 4);
@@ -2322,7 +2399,7 @@ export async function runAgent(opts = {}) {
         // user already has the code, they asked for the file. Under
         // provider pressure this also means no provider is needed.
         let rescuedFollowup = false;
-        if (fileDeliverable?.followup && artifacts.length === 0) {
+        if (!resumeState && fileDeliverable?.followup && artifacts.length === 0) {
           const previous = findPreviousDeliverable(messages, fileDeliverable);
           if (previous) {
             const artifact = await rescueCreateFile(previous.args, "rescue");
@@ -2351,7 +2428,7 @@ export async function runAgent(opts = {}) {
             // packages its text) the loop returns to AUTO.
             const createFileAttempted = task.steps.some((s) =>
               (s.tools || []).some((t) => t.name === "create_file"));
-            const forceCreateFile = Boolean(fileDeliverable) &&
+            const forceCreateFile = !resumeState && Boolean(fileDeliverable) &&
               createFileDeclared && artifacts.length === 0 &&
               !createFileAttempted;
             // Browser wording forces a browser tool on step 1 — only
@@ -2398,6 +2475,11 @@ export async function runAgent(opts = {}) {
               : reply.modelContent;
             if (modelContent) contents = [...contents, modelContent];
             contents = [...contents, { role: "user", parts: responseParts }];
+            // #28: checkpoint capture point — exact contents incl.
+            // this round's tool results, before any forced-final
+            // nudge can pollute them.
+            checkpointContents = contents;
+            toolRoundsExecuted += 1;
 
             // Capacity: a presented decision card IS the result.
             // When present_decision is the only tool that ran, the
@@ -2710,9 +2792,47 @@ export async function runAgent(opts = {}) {
   // partial_budget | partial_quota (| error on throw). `detail` keeps
   // the internal cause. A fallback-provider finish is partial, never
   // "completed" (it used to be labelled completed).
-  task.outcome = buildOutcome({
-    detail: task.stopReason || (task.truncated ? "max_tokens" : null),
-  });
+  // #28: a foreground partial_budget run with a budget detail
+  // (exhausted|stalled|timeout|budget) saves a single-use KV
+  // checkpoint so «كمّل» resumes instead of restarting. Never for
+  // approval/decision-blocked runs (the card owns the next step),
+  // quota/completed runs, background (manifest) runs, or the alt
+  // tool engine (its calls are not in contents/ledger, so a resume
+  // could repeat them). Save failure never fails the run: the
+  // partial answer returns without a token.
+  let continuation = null;
+  const outcomeDetail = task.stopReason || (task.truncated ? "max_tokens" : null);
+  if (!manifestStore && continuationOwnerId && continuationEnabled(env) &&
+      ["exhausted", "stalled", "timeout", "budget"].includes(outcomeDetail) &&
+      !task.approvalRequest && !(task.decisionCards?.length) &&
+      task.toolEngine !== "openai-compat" && checkpointContents?.length) {
+    const used = {
+      rounds: priorUsed.rounds + toolRoundsExecuted,
+      toolCalls: priorUsed.toolCalls +
+        task.steps.reduce((n, st) => n + (st.tools?.length || 0), 0),
+      wallMs: priorUsed.wallMs + (Date.now() - startedAt),
+    };
+    const saved = await saveCheckpoint({
+      env,
+      ownerId: continuationOwnerId,
+      taskId: resumeState?.taskId || task.id,
+      stopReason: outcomeDetail,
+      used,
+      contents: checkpointContents,
+      ledger: [...seenCalls.entries()].map(([signature, seen]) => ({
+        signature, ok: seen.ok === true,
+        ...(seen.response ? { response: seen.response } : {}),
+      })),
+    }).catch(() => null);
+    if (saved?.token) {
+      continuation = {
+        v: 1, resumable: true, reason: outcomeDetail,
+        roundsUsed: used.rounds, toolCallsUsed: used.toolCalls,
+        token: saved.token,
+      };
+    }
+  }
+  task.outcome = buildOutcome({ detail: outcomeDetail, continuation });
   task.structuredResult = structuredSpecialistResult({
     specialist,
     status: task.outcome.partial ? "partial" : "completed",
