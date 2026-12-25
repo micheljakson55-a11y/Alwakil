@@ -130,3 +130,18 @@ snapshot when the Durable Object binding exists — see
 cap for Pro primary, `FTEEN_PAID_CAPACITY_FALLBACK=1` when free
 exhaustion should spend rather than shed). Verify points pricing
 covers the paid tail's cost per request before enabling the latter.
+
+## v61 incident fix (2026-12-25 providers-busy round 2)
+
+Saved memory classifies a request "personal", excluding OpenRouter
+from the chain (Gemini + Groq only). Groq free TPM is 8,000/min, so
+a long main-chat history plus a 4,096 output reserve exceeded it on
+every fallback while Gemini's free quota was exhausted. Fixes:
+per-route payload budgets in the router (Groq: 9,000-char history,
+1,024 output reserve; OpenRouter/Cloudflare: 20,000/1,536), the
+same budget in the OpenAI-compat tool engine, honest quota
+labelling from the coordinator circuit, and a privacy-stripped
+rescue route: when the main chain is exhausted and OpenRouter was
+never tried, only the current user message (no memory, no history,
+minimal system prompt) goes to OpenRouter/Groq. Never for
+sensitive content, attachments, or after a content block.

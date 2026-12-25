@@ -830,6 +830,58 @@ function agentFallbackGenerate(chain, plainOpts) {
     });
 }
 
+
+// Privacy-stripped rescue route. Root cause of the recurring
+// providers-busy error: saved memory makes the request "personal",
+// which excludes OpenRouter from the chain, leaving Gemini + Groq.
+// When Gemini's free quota is exhausted and Groq's 8k TPM rejects
+// the long main-chat payload, every route failed while OpenRouter
+// sat unused. The rescue sends ONLY the current user message with
+// a minimal system prompt — no memory, no history — so it is
+// standard-class by construction and OpenRouter may serve it.
+// Never for sensitive content or attachments; the current message
+// itself must classify standard.
+export function strippedRescueChain(env) {
+  const chain = buildProviderChain(env, {
+    primaryModel: DEFAULT_MODEL, tier: "free",
+    privacy: { dataClass: "standard", geminiFreeAllowed: true },
+  }).filter((e) => e.provider.id === "openrouter" ||
+    e.provider.id === "groq");
+  // OpenRouter first: it was excluded from the main chain, so its
+  // daily free budget is the freshest; Groq last with a tiny payload.
+  return chain.sort((a, b) =>
+    (a.provider.id === "openrouter" ? 0 : 1) -
+    (b.provider.id === "openrouter" ? 0 : 1));
+}
+export async function tryStrippedRescue(env, parsed, privacy, opts = {}) {
+  if (!env || privacy?.dataClass === "sensitive") return null;
+  // Never evade a safety block, and never re-burn OpenRouter's
+  // 50/day free budget when the main chain already tried it.
+  if (opts.err?.code === "content_blocked") return null;
+  if (opts.chain?.some((e) => e.provider.id === "openrouter")) return null;
+  if (parsed.attachments?.length) return null;
+  const last = lastUserMessage(parsed.messages);
+  if (!last) return null;
+  const alone = classifyPrivacy({ messages: [{ role: "user", content: last }] });
+  if (alone.dataClass !== "standard") return null;
+  const chain = strippedRescueChain(env);
+  if (!chain.length) return null;
+  try {
+    const result = await generateWithFallback(chain, {
+      env,
+      systemPrompt: "You are Fteen (فطين), a helpful Arabic-first assistant. Answer the user's current message directly and concisely in their language. You do not have access to earlier conversation, memory, files, or tools in this reply; do not claim otherwise. If they asked for prepared options, present them clearly as a short numbered list with what happens if each is chosen.",
+      messages: [{ role: "user", content: last.slice(0, 6000) }],
+      attachments: [],
+      maxTokens: 1024,
+      signal: opts.signal,
+      userKey: opts.userKey,
+    });
+    return { ...result, rescued: true };
+  } catch {
+    return null;
+  }
+}
+
 // ------------------------------------------------- file deliverables
 // A make/save game/site/app/file/report request must land as a
 // downloadable artifact on every route — agent, plain fallback, or
@@ -1304,6 +1356,7 @@ async function agentStreamingResponse({
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
   billing = null, agentModel = null, geminiApiKey = undefined,
   classification = null, fileDeliverable = null, approvalContext = null, userId = null,
+  privacy = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1451,10 +1504,21 @@ async function agentStreamingResponse({
         if (billing) await billing.settle(1);
         return sseFromBufferedAndIterator(events, started.firstChunk, started.iterator, log);
       } catch (fallbackErr) {
-        if (billing) await billing.settle(0);
         if (adapterOpts.signal?.aborted) {
+          if (billing) await billing.settle(0);
           return errorResponse(499, "client_disconnected", "The client disconnected.");
         }
+        const rescued = await tryStrippedRescue(env, parsed, privacy, {
+          signal: adapterOpts.signal, userKey: adapterOpts.userKey,
+          chain, err: fallbackErr });
+        if (rescued) {
+          log?.clearError();
+          log?.set({ provider: rescued.providerId, model: rescued.model, fallback: true });
+          const billingInfo = billing ? await billing.settle(1) : null;
+          return sseFromBuffered(buffered,
+            sanitizeFinalText(rescued.text), null, billingInfo);
+        }
+        if (billing) await billing.settle(0);
         return mapFailure(fallbackErr);
       }
     }
@@ -2180,6 +2244,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       classification,
       fileDeliverable,
       approvalContext,
+      privacy,
       userId: verifiedUserId,
       onAgentSuccess: (result) =>
         persistAgentSuccess(env, parsed, result, classification),
@@ -2276,6 +2341,18 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
               });
               if (queued) return queued;
             }
+            const stripped = await tryStrippedRescue(env, parsed, privacy, {
+              signal: request.signal, userKey: adapterOpts.userKey, chain, err: fallbackErr });
+            if (stripped) {
+              log.clearError();
+              const billingInfo = billing ? await billing.settle(1) : null;
+              return jsonResponse({
+                text: sanitizeFinalText(stripped.text),
+                model: stripped.model, provider: stripped.providerId,
+                fallback: true,
+                ...(billingInfo ? { billing: billingInfo } : {}),
+              });
+            }
             if (billing) await billing.settle(0);
             return mapFailure(fallbackErr);
           }
@@ -2339,6 +2416,18 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
           env, parsed, classification, billing, log, err,
         });
         if (queued) return queued;
+      }
+      const stripped = await tryStrippedRescue(env, parsed, privacy, {
+        signal: request.signal, userKey: adapterOpts.userKey, chain, err });
+      if (stripped) {
+        log.clearError();
+        const billingInfo = billing ? await billing.settle(1) : null;
+        return jsonResponse({
+          text: sanitizeFinalText(stripped.text),
+          model: stripped.model, provider: stripped.providerId,
+          fallback: true,
+          ...(billingInfo ? { billing: billingInfo } : {}),
+        });
       }
       if (billing) await billing.settle(0);
       return mapFailure(err);
@@ -2422,6 +2511,15 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         return mapFailure(genErr);
       }
     }
+    const stripped = await tryStrippedRescue(env, parsed, privacy, {
+      signal: request.signal, userKey: adapterOpts.userKey, chain, err });
+    if (stripped) {
+      log.clearError();
+      const billingInfo = billing ? await billing.settle(1) : null;
+      return sseFromBuffered([], sanitizeFinalText(stripped.text),
+        null, billingInfo);
+    }
+    if (billing) await billing.settle(0);
     return mapFailure(err);
   }
 }

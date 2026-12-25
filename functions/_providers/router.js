@@ -515,6 +515,32 @@ function trimmedRetryPlan(messages, opts, hasNext, alreadyRetried) {
   return null;
 }
 
+
+// Per-route payload budgets for free fallbacks. Groq free TPM is
+// 8,000 tokens/min: system prompt + history + the requested output
+// reserve must fit inside it, so Groq gets a small history slice
+// and a 1,024 output reserve. Sending it a 32-48k-char main-chat
+// history with a 4,096 reserve failed every fallback identically
+// (413/429) while Gemini was quota-exhausted — the recurring
+// providers-busy error. Arabic averages ~2-3 chars/token, so
+// 9,000 chars of history + system prompt stays within budget.
+export function routePayloadBudget(providerId) {
+  if (providerId === "groq") return { budgetChars: 9_000, maxTokens: 1024 };
+  if (providerId === "openrouter") return { budgetChars: 20_000, maxTokens: 1536 };
+  if (providerId === "cloudflare-ai" || providerId === "cloudflare") {
+    return { budgetChars: 20_000, maxTokens: 1536 };
+  }
+  return null;
+}
+function budgetedOpts(opts, entry, messages) {
+  const budget = routePayloadBudget(entry.provider.id);
+  if (!budget) return { messages, maxTokens: opts.maxTokens };
+  return {
+    messages: trimMessagesForRetry(messages, { budgetChars: budget.budgetChars }),
+    maxTokens: Math.min(opts.maxTokens || budget.maxTokens, budget.maxTokens),
+  };
+}
+
 // Non-streaming: try each provider in order until one answers.
 // Returns { text, providerId, model }. Throws the last error, or a
 // non-retryable error immediately. Client aborts propagate as-is.
@@ -552,9 +578,11 @@ export async function generateWithFallback(chain, opts) {
     try {
       release = await acquireProviderSlot(
         provider.id, resolvedModel, queueOpts(opts, entry, attempt.signal));
+      const budgeted = budgetedOpts(opts, entry, messages);
       const { text } = await provider.generate({
         ...opts,
-        messages,
+        messages: budgeted.messages,
+        maxTokens: budgeted.maxTokens,
         model,
         apiKeyOverride,
         signal: attempt.signal,
@@ -658,8 +686,11 @@ export async function streamWithFallback(chain, opts) {
     const releaseSlot = (outcome) => {
       if (slotHeld) { slotHeld = false; release?.(outcome); }
     };
+    const budgeted = budgetedOpts(opts, entry, messages);
     const iterator = provider
-      .stream({ ...opts, messages, model, apiKeyOverride, signal: attempt.signal })
+      .stream({ ...opts, messages: budgeted.messages,
+        maxTokens: budgeted.maxTokens, model, apiKeyOverride,
+        signal: attempt.signal })
       [Symbol.asyncIterator]();
 
     let timer = null;

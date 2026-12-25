@@ -26,7 +26,7 @@ import {
   sseEvents,
 } from "./shared.js";
 
-export function buildCompatPayload({ model, systemPrompt, messages, stream, maxTokensField, extraPayload }) {
+export function buildCompatPayload({ model, systemPrompt, messages, stream, maxTokensField, extraPayload, maxTokens }) {
   const payload = {
     model,
     messages: [
@@ -38,7 +38,14 @@ export function buildCompatPayload({ model, systemPrompt, messages, stream, maxT
     stream: Boolean(stream),
     temperature: 0.7,
   };
-  payload[maxTokensField || "max_tokens"] = 4096;
+  // Free-tier TPM budgets (Groq: 8,000 tokens/min) count the
+  // requested output reserve: a 4,096 reserve plus a long main-chat
+  // history structurally exceeds TPM and every fallback fails.
+  // Callers on fallback routes pass a smaller maxTokens.
+  const reserve = Number(maxTokens);
+  payload[maxTokensField || "max_tokens"] =
+    Number.isFinite(reserve) && reserve > 0
+      ? Math.min(4096, Math.max(256, Math.floor(reserve))) : 4096;
   if (extraPayload && typeof extraPayload === "object") Object.assign(payload, extraPayload);
   return payload;
 }
@@ -137,7 +144,7 @@ export function createOpenAiCompatProvider({
     return defaultModel;
   }
 
-  async function call({ env, model, systemPrompt, messages, attachments, stream, signal, fetchImpl }) {
+  async function call({ env, model, systemPrompt, messages, attachments, stream, signal, fetchImpl, maxTokens }) {
     if (attachments && attachments.length > 0) {
       throw new ProviderError(
         422,
@@ -164,6 +171,7 @@ export function createOpenAiCompatProvider({
       messages,
       stream,
       maxTokensField,
+      maxTokens,
       extraPayload: typeof extraPayload === "function"
         ? extraPayload({ env, model: resolvedModel }) : extraPayload,
     });

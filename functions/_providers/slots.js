@@ -103,6 +103,17 @@ export async function acquireProviderSlot(providerId, model, opts = {}) {
     throw busy(providerId, model, opts);
   }
   if (result.status === "circuit_open") {
+    // Honest labelling: a quota-parked route is quota, not generic
+    // busy; the UI message and retry guidance differ.
+    if (result.code === "provider_quota_exceeded") {
+      throw new ProviderError(429, "provider_quota_exceeded",
+        "Fateen is handling a lot of requests right now. Please try again in a moment.",
+        undefined, {
+          providerId, model, freeTier: opts.freeTier,
+          retryAfterSeconds: result.retryAfterSeconds,
+          limitKind: result.limitKind || "quota",
+        });
+    }
     throw busy(providerId, model, opts, {
       retryAfterSeconds: result.retryAfterSeconds,
       limitKind: result.limitKind || "rate_limit",
@@ -143,6 +154,6 @@ export async function acquireProviderSlot(providerId, model, opts = {}) {
 export async function coordinatedRouteSnapshot(env, providerId, model, credentialSlot) {
   const binding = coordinatorBinding(env);
   if (!binding) return null;
-  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model, opts.credentialSlot)));
+  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model, credentialSlot)));
   return coordinatorCall(stub, "/snapshot", {});
 }

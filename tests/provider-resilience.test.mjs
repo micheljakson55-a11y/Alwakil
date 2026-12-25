@@ -134,3 +134,60 @@ test("frontend: single error card + specific providers-busy message + retry rese
   assert.ok(app.includes("chat.messages.pop();"));
   assert.ok(app.includes("performRequest(chat, attachments, retryKey);"));
 });
+
+// --- Round 2 (2026-12-25 21:36): providers-busy again. Memory made
+// the request "personal", excluding OpenRouter; Gemini quota +
+// Groq 8k-TPM rejection of the long history killed every route.
+import { routePayloadBudget, buildProviderChain } from "../functions/_providers/router.js";
+import { buildCompatPayload } from "../functions/_providers/openai-compat.js";
+import { strippedRescueChain, tryStrippedRescue } from "../functions/api/chat.js";
+
+test("groq fallback payload fits free TPM budget", async () => {
+  resetCircuitsForTests(); resetProviderQueuesForTests();
+  assert.deepEqual(routePayloadBudget("groq"),
+    { budgetChars: 9_000, maxTokens: 1024 });
+  let seen = null;
+  const groq = fakeProvider("groq", async (opts) => {
+    seen = opts; return { text: "ok" };
+  });
+  const history = Array.from({ length: 40 }, (_, i) =>
+    ({ role: i % 2 ? "assistant" : "user", content: "x".repeat(1500) }));
+  const out = await generateWithFallback(
+    [{ provider: groq, model: "openai/gpt-oss-120b", free: true }],
+    { env: {}, systemPrompt: "s", messages: history, attachments: [] });
+  assert.equal(out.text, "ok");
+  const chars = seen.messages.reduce((n, m) => n + m.content.length, 0);
+  assert.ok(chars <= 9_500, `history chars ${chars}`);
+  assert.equal(seen.maxTokens, 1024);
+  const payload = buildCompatPayload({
+    model: "openai/gpt-oss-120b", systemPrompt: "s",
+    messages: seen.messages, stream: false,
+    maxTokensField: "max_completion_tokens", maxTokens: seen.maxTokens });
+  assert.equal(payload.max_completion_tokens, 1024);
+});
+
+test("personal chain excludes OpenRouter; stripped rescue re-adds it first", () => {
+  const env = { GEMINI_API_KEY: "g", GROQ_API_KEY: "q",
+    OPENROUTER_API_KEY: "o" };
+  const personal = buildProviderChain(env, {
+    primaryModel: "gemini-flash-lite-latest", tier: "free",
+    privacy: { dataClass: "personal", geminiFreeAllowed: true } });
+  assert.ok(!personal.some((e) => e.provider.id === "openrouter"));
+  const rescue = strippedRescueChain(env);
+  assert.equal(rescue[0].provider.id, "openrouter");
+  assert.ok(rescue.some((e) => e.provider.id === "groq"));
+  assert.ok(!rescue.some((e) => e.provider.id === "gemini"));
+});
+
+test("stripped rescue never runs for sensitive content or attachments", async () => {
+  const env = { OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q" };
+  const parsed = { messages: [msg("وش راتبي؟")], attachments: [] };
+  assert.equal(await tryStrippedRescue(env, parsed,
+    { dataClass: "sensitive" }), null);
+  assert.equal(await tryStrippedRescue(env, parsed,
+    { dataClass: "personal" }), null); // message itself sensitive
+  const withFile = { messages: [msg("hello")],
+    attachments: [{ name: "a.pdf" }] };
+  assert.equal(await tryStrippedRescue(env, withFile,
+    { dataClass: "personal" }), null);
+});
