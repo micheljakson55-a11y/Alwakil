@@ -30,5 +30,8 @@ jobs:
       # tests run on Node's built-in test runner with mocked network.
       - name: Syntax check
         run: npm run check
+      # Fails if any tests/*.mjs is not run by npm test (or vice versa).
+      - name: Test list guard
+        run: npm run check:tests
       - name: Tests
         run: npm test
