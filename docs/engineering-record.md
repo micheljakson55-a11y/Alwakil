@@ -1,6 +1,11 @@
 # Fteen — Engineering Record (single authoritative record)
 
-Last updated: 2026-12-25 (v63 cycle). Owner: Abdulrahman. Glint (the owner's
+Last updated: 2026-12-25 (v63 live; text-attachment fix cycle, Hark #38:
+`text/plain` attachments are now inlined into the last user message in
+`functions/_providers/router.js` before any provider route runs, capped at
+100k chars with labelled truncation, non-UTF-8 rejected honestly; binary
+attachments unchanged. Hark PR #46 reviewed: stamp logic safe but stamped
+v62 while v63 is live — restamp requested before merge, #44 stays open). Owner: Abdulrahman. Glint (the owner's
 name for his Muse agent — same agent) = builder/fixer/foster, final
 merger/deployer. Hark = independent QA/red-team/researcher, limited fixes.
 Protocol: [glint-hark-collaboration.md](glint-hark-collaboration.md) §8.
