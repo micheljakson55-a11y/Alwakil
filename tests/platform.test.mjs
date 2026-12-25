@@ -54,13 +54,27 @@ test("quota: configured KV with no identity is not daily-enforced", async () => 
   assert.equal(r.code, "quota_identity_missing");
 });
 
-test("quota: FTEEN_POINTS_DISABLED suspends legacy daily ceiling without writes", async () => {
+test("quota: FTEEN_POINTS_DISABLED does not lift the daily cap", async () => {
   const kv = quotaKv();
-  const env = { RATE_LIMIT: kv, DAILY_LIMIT: "1", DAILY_IP_LIMIT: "1",
+  const env = { RATE_LIMIT: kv, DAILY_LIMIT: "1", DAILY_IP_LIMIT: "10",
     FTEEN_POINTS_DISABLED: "1" };
-  const r = await checkDailyQuota(env, { ip: "9.9.9.9", sid: "a" });
-  assert.deepEqual(r, { enforced: false, allowed: true, disabled: true });
-  assert.equal(kv.map.size, 0);
+  const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+  const first = await checkDailyQuota(env, { ip: "9.9.9.9", sid: "a" }, now);
+  assert.equal(first.enforced, true);
+  assert.equal(first.allowed, true);
+  assert.equal(first.disabled, undefined);
+  const second = await checkDailyQuota(env, { ip: "9.9.9.9", sid: "a" }, now);
+  assert.equal(second.allowed, false);
+  assert.equal(second.scope, "session");
+  assert.ok(kv.map.size > 0);
+});
+
+test("quota: config dailyLimit stays set while points are disabled", async () => {
+  const { publicConfig } = await import("../functions/api/config.js");
+  const cfg = publicConfig({ RATE_LIMIT: quotaKv(), DAILY_LIMIT: "50",
+    FTEEN_POINTS_DISABLED: "1" });
+  assert.equal(cfg.dailyLimit, 50);
+  assert.equal(cfg.billing.pointsDisabled, true);
 });
 
 test("quota: normal counting still allows under the limit, blocks at it", async () => {

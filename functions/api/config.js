@@ -31,8 +31,8 @@ export function publicConfig(env) {
     sessionRequired: flagOn(env, "REQUIRE_SESSION"),
     // Legacy field kept for old clients; points below are the real
     // user-facing allowance (30/day free, Pro 6000/month).
-    dailyLimit: !pointsDisabled(env) && (env?.RATE_LIMIT || env?.FATEEN_KV)
-      ? quotaLimits(env).session : null,
+    // Independent of pointsDisabled: the daily cap stays enforced.
+    dailyLimit: (env?.RATE_LIMIT || env?.FATEEN_KV) ? quotaLimits(env).session : null,
     billing: {
       pointsDisabled: pointsDisabled(env),
       plans: PLANS,
