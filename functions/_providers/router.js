@@ -959,12 +959,78 @@ async function withWaitRetry(run, opts) {
   }
   return run();
 }
+// Text attachments are inlined into the last user message before
+// any route runs (Hark #38: a .txt sent as Gemini inlineData never
+// reached the model, and text-only providers silently dropped it,
+// so the model claimed nothing was attached). Every provider can
+// read plain text in the message; binary attachments (images, PDF)
+// stay as attachments for file-capable routes. Inlining is capped
+// and truncation is labelled in-band — never a silent drop. A text
+// attachment that is not valid UTF-8 fails honestly instead of
+// being forwarded as bytes no provider can read.
+export const MAX_INLINE_TEXT_CHARS = 100_000;
+export function inlineTextAttachments(messages, attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  const textFiles = list.filter((a) => a?.mimeType === "text/plain");
+  if (!textFiles.length) return { messages, attachments: list, inlined: [] };
+  const blocks = [];
+  const inlined = [];
+  for (const file of textFiles) {
+    let text;
+    try {
+      const bytes = Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0));
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new ProviderError(
+        400,
+        "attachment_unreadable",
+        "The attached text file could not be read as UTF-8 text. Please re-save it as UTF-8 and try again."
+      );
+    }
+    const name = typeof file.name === "string" && file.name
+      ? file.name.slice(0, 120) : "attached.txt";
+    const truncated = text.length > MAX_INLINE_TEXT_CHARS;
+    const shown = truncated ? text.slice(0, MAX_INLINE_TEXT_CHARS) : text;
+    blocks.push(
+      `[Attached file: ${name}]\n${shown}` +
+      (truncated
+        ? `\n[Truncated: only the first ${MAX_INLINE_TEXT_CHARS} characters of ${name} are shown.]`
+        : "") +
+      `\n[/Attached file: ${name}]`
+    );
+    inlined.push(name);
+  }
+  const next = (messages || []).map((m) => ({ ...m }));
+  for (let i = next.length - 1; i >= 0; i--) {
+    if (next[i].role === "user") {
+      next[i] = {
+        ...next[i],
+        content: `${next[i].content}\n\n${blocks.join("\n\n")}`,
+      };
+      break;
+    }
+  }
+  return {
+    messages: next,
+    attachments: list.filter((a) => a?.mimeType !== "text/plain"),
+    inlined,
+  };
+}
+function withInlinedText(opts) {
+  if (!opts?.attachments?.length) return opts;
+  const { messages, attachments } =
+    inlineTextAttachments(opts.messages, opts.attachments);
+  return { ...opts, messages, attachments };
+}
+
 export async function generateWithFallback(chain, opts) {
-  return withWaitRetry(() => generateOnce(chain, opts), opts);
+  const prepared = withInlinedText(opts);
+  return withWaitRetry(() => generateOnce(chain, prepared), prepared);
 }
 export async function streamWithFallback(chain, opts) {
   // Safe: streamOnce resolves at the first chunk; a failure before
   // that has produced no visible text, so waiting/retrying cannot
   // corrupt a partial answer.
-  return withWaitRetry(() => streamOnce(chain, opts), opts);
+  const prepared = withInlinedText(opts);
+  return withWaitRetry(() => streamOnce(chain, prepared), prepared);
 }
