@@ -913,8 +913,12 @@ test("browser cleanup: success without model close still closes, records usage",
 });
 
 test("browser cleanup: task failure after open still closes", async () => {
+  // A non-recoverable failure (safety block) after the browser opened.
+  // (A provider 5xx here no longer fails the run: since the
+  // reliability pass it ends as a labelled partial answer, see
+  // tests/agent-completion.test.mjs.)
   const h = browserHarness(
-    [openReply(), jsonResponse({ error: {} }, 500)],
+    [openReply(), jsonResponse({ promptFeedback: { blockReason: "SAFETY" } })],
     (url) =>
       url.endsWith("/sessions")
         ? jsonResponse({ sessionId: "sess-fail-123", url: "https://example.com/", text: "hi" })
@@ -963,13 +967,14 @@ test("browser cleanup: task timeout closes with a fresh, unaborted signal", asyn
       ? jsonResponse({ sessionId: "sess-timeout-1", url: "https://example.com/", text: "hi" })
       : jsonResponse({ closed: true })
   );
-  await assert.rejects(
-    () => runAgent({ ...h.opts, timeoutMs: 1000 }),
-    (e) =>
-      e.code === "agent_timeout" &&
-      e.task.browserCleanup.status === "completed" &&
-      e.task.browserCleanup.reason === "task_timed_out"
-  );
+  // Since the reliability pass a foreground timeout after tools ran
+  // returns the gathered work as a partial answer instead of
+  // throwing; cleanup is unchanged.
+  const result = await runAgent({ ...h.opts, timeoutMs: 1000 });
+  assert.equal(result.stopReason, "partial_budget");
+  assert.equal(result.outcome.detail, "timeout");
+  assert.equal(result.task.browserCleanup.status, "completed");
+  assert.equal(result.task.browserCleanup.reason, "task_timed_out");
   const closeCall = h.runtimeCalls.at(-1);
   assert.ok(closeCall.url.endsWith("/close"));
   assert.equal(closeCall.signal.aborted, false);
@@ -1431,15 +1436,21 @@ test("brain v2: Gemini failing after tools falls back to text provider with tool
   assert.equal(result.task.fallback.provider, "groq");
   assert.equal(result.task.fallback.reason, "provider_quota_exceeded");
 
-  // Without a fallback the honest Gemini error still surfaces.
+  // A fallback finish is partial (it used to be labelled completed).
+  assert.equal(result.stopReason, "partial_quota");
+  assert.equal(result.structuredResult.status, "partial");
+
+  // Without a fallback the gathered work is no longer thrown away:
+  // a labelled partial answer from the recorded results.
   modelCalls = 0;
-  await assert.rejects(
-    () => runAgent({
-      env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
-      messages: [{ role: "user", content: "weather?" }], fetchImpl,
-    }),
-    (e) => e.code === "provider_quota_exceeded" && e.preToolFailure === false && e.toolsUsed === true
-  );
+  const partial = await runAgent({
+    env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "weather?" }], fetchImpl,
+  });
+  assert.equal(partial.stopReason, "partial_quota");
+  assert.equal(partial.outcome.detail, "quota");
+  assert.match(partial.text, /example\.com\/riyadh/);
+  assert.equal(partial.toolsUsed, true);
 });
 
 test("brain v2: non-retryable mid-run failure never uses the fallback", async () => {

@@ -19,6 +19,9 @@ ALWAKIL_FIRST_CHUNK_TIMEOUT_MS=  # optional streaming first-chunk timeout
 
 # --- Agent + tools ----------------------------------------------------
 ALWAKIL_AGENT_TIMEOUT_MS=        # optional, 5000..180000 (default 90000)
+FATEEN_AGENT_MAX_OUTPUT_TOKENS=  # optional, Gemini output tokens per agent round (default 8192)
+FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS= # optional, output tokens for file-deliverable rounds (default 32768)
+FATEEN_AGENT_THINKING_BUDGET=    # optional, thinking tokens per round (default 1024; 0 = off; "off" = omit thinkingConfig)
 ALWAKIL_WEB_SEARCH=              # "false" disables web_search
 TAVILY_API_KEY=                  # optional: Tavily search API (tried first)
 BRAVE_API_KEY=                   # optional: Brave Search API

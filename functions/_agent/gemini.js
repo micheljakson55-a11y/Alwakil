@@ -22,6 +22,57 @@ export { ProviderError };
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const MODEL_CALL_TIMEOUT_MS = 60_000;
 
+// Output budget (2026-12-25 reliability pass). 4096 output tokens
+// also had to cover Gemini "thinking" on 2.5/3.x models, so long
+// answers and large create_file arguments were cut off (MAX_TOKENS).
+// Normal rounds now get 8192 and file rounds 32768 by default, and
+// thinking gets its own bounded budget so it cannot eat the whole
+// output allowance. All three are operator-tunable:
+//   FATEEN_AGENT_MAX_OUTPUT_TOKENS       (default 8192,  1024..65536)
+//   FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS  (default 32768, 1024..65536)
+//   FATEEN_AGENT_THINKING_BUDGET         (default 1024, 0 disables
+//                                         thinking, "off" omits the
+//                                         thinkingConfig entirely)
+export const DEFAULT_AGENT_MAX_OUTPUT_TOKENS = 8192;
+export const DEFAULT_FILE_MAX_OUTPUT_TOKENS = 32768;
+export const DEFAULT_THINKING_BUDGET = 1024;
+
+function envInt(env, name, fallback, min, max) {
+  const raw = env?.[name];
+  if (raw === undefined || raw === null || String(raw).trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+// Generation settings for one agent round. `file` selects the larger
+// file-deliverable budget. Returns { maxOutputTokens, thinkingBudget }
+// where thinkingBudget null means "send no thinkingConfig".
+export function agentGenerationConfig(env, { file = false } = {}) {
+  const maxOutputTokens = file
+    ? envInt(env, "FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS", DEFAULT_FILE_MAX_OUTPUT_TOKENS, 1024, 65536)
+    : envInt(env, "FATEEN_AGENT_MAX_OUTPUT_TOKENS", DEFAULT_AGENT_MAX_OUTPUT_TOKENS, 1024, 65536);
+  const rawThinking = String(env?.FATEEN_AGENT_THINKING_BUDGET ?? "").trim().toLowerCase();
+  let thinkingBudget;
+  if (["off", "none", "omit"].includes(rawThinking)) thinkingBudget = null;
+  else thinkingBudget = envInt(env, "FATEEN_AGENT_THINKING_BUDGET", DEFAULT_THINKING_BUDGET, 0, 32768);
+  // Thinking never takes more than a quarter of the output budget.
+  if (thinkingBudget !== null) {
+    thinkingBudget = Math.min(thinkingBudget, Math.floor(maxOutputTokens / 4));
+  }
+  return { maxOutputTokens, thinkingBudget };
+}
+
+// Finish reasons the orchestrator acts on (see orchestrator.js
+// callModelChecked): MAX_TOKENS -> continue / retry bigger;
+// MALFORMED_FUNCTION_CALL / UNEXPECTED_TOOL_CALL -> one corrective
+// retry instead of reading the empty reply as "no tools wanted".
+export const FINISH_MAX_TOKENS = "MAX_TOKENS";
+export const MALFORMED_CALL_FINISH_REASONS = new Set([
+  "MALFORMED_FUNCTION_CALL",
+  "UNEXPECTED_TOOL_CALL",
+]);
+
 // Build one generateContent payload. Pass `contents` to continue a
 // tool loop; otherwise contents are built from messages/attachments.
 export function buildAgentPayload({
@@ -32,18 +83,23 @@ export function buildAgentPayload({
   functionDeclarations = [],
   toolMode = "AUTO",
   allowedFunctionNames = null,
+  maxOutputTokens = DEFAULT_AGENT_MAX_OUTPUT_TOKENS,
+  thinkingBudget = null,
 }) {
   const payload = contents
     ? {
         // Alternating turns, paired function calls/responses, no
         // empty parts — invalid shapes are a deterministic 400.
         contents: sanitizeContents(contents),
-        generationConfig: { temperature: 0.7, maxOutputTokens: 4096 },
+        generationConfig: { temperature: 0.7, maxOutputTokens },
         ...(systemPrompt
           ? { systemInstruction: { parts: [{ text: systemPrompt }] } }
           : {}),
       }
     : buildGeminiPayload({ systemPrompt, messages, attachments });
+  if (contents && Number.isInteger(thinkingBudget) && thinkingBudget >= 0) {
+    payload.generationConfig.thinkingConfig = { thinkingBudget };
+  }
 
   if (functionDeclarations.length > 0) {
     payload.tools = [{ functionDeclarations }];
@@ -158,13 +214,23 @@ async function callGeminiAgentUpstream({
   }
 
   if (!response.ok) {
+    // A model without thinking support rejects thinkingConfig with a
+    // 400 that names it: flag that (only that) so the orchestrator can
+    // drop thinkingConfig and retry. The body is still never forwarded.
+    let thinkingRejected = false;
+    if (response.status === 400 && payload?.generationConfig?.thinkingConfig) {
+      try { thinkingRejected = /thinking/i.test(await response.clone().text()); }
+      catch { thinkingRejected = false; }
+    }
     // Retry-After/reset headers (or Google RetryInfo in the body)
     // become retryAfterSeconds; the body itself is never forwarded.
-    throw await providerErrorFromResponse(response, {
+    const err = await providerErrorFromResponse(response, {
       providerId: "gemini",
       model: resolveGeminiModel(model, env),
       freeTier: !apiKeyOverride,
     });
+    if (thinkingRejected) err.thinkingRejected = true;
+    throw err;
   }
 
   let json;

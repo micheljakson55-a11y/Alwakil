@@ -1,0 +1,303 @@
+// Task-completion suite (2026-12-25 reliability pass).
+//
+// Mocked-model scenarios reproducing the agency review's simulations
+// (/workspace/work/fateen-sim/*.mjs at review time): each one must end
+// with a USEFUL answer and the correct public stop reason
+// (completed | partial_budget | partial_quota | error) instead of a
+// thrown error that discards gathered work. No network, no keys.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { runAgent } from "../functions/_agent/index.js";
+import {
+  agentGenerationConfig, buildAgentPayload, callGeminiAgent,
+  DEFAULT_AGENT_MAX_OUTPUT_TOKENS, DEFAULT_FILE_MAX_OUTPUT_TOKENS,
+} from "../functions/_agent/gemini.js";
+import {
+  STOP_REASONS, stopReasonFor, buildOutcome, synthesizePartialAnswer,
+} from "../functions/_agent/outcome.js";
+import { createToolRegistry } from "../functions/_tools/index.js";
+
+const ENV = { GEMINI_API_KEY: "test-key" };
+
+const json = (body, status = 200, headers = {}) => new Response(JSON.stringify(body), {
+  status, headers: { "content-type": "application/json", ...headers },
+});
+const reply = (parts, finishReason = "STOP") =>
+  json({ candidates: [{ content: { role: "model", parts }, finishReason }] });
+const text = (t, finishReason = "STOP") => reply([{ text: t }], finishReason);
+const call = (name, args) => reply([{ functionCall: { name, args } }]);
+const quota = (headers = {}) => json({ error: { code: 429, status: "RESOURCE_EXHAUSTED" } }, 429, headers);
+
+const DDG = (q) => `<div class="result"><a class="result__a" href="https://example.com/${encodeURIComponent(q)}">Result ${q}</a><a class="result__snippet">snippet about ${q}</a></div>`;
+
+// Scripted model + tool network. Model calls consume `script` in
+// order (the last entry repeats); tool fetches get DDG/page HTML.
+function harness(script) {
+  const bodies = [];
+  let i = 0;
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes("duckduckgo")) {
+      const q = new URL(u).searchParams.get("q") || "q";
+      return new Response(DDG(q), { headers: { "content-type": "text/html" } });
+    }
+    if (!u.includes("generativelanguage.googleapis.com")) {
+      return new Response("<html><body><p>page body</p></body></html>", { headers: { "content-type": "text/html" } });
+    }
+    bodies.push({ url: u, body: JSON.parse(init.body) });
+    const step = script[Math.min(i, script.length - 1)];
+    i += 1;
+    return typeof step === "function" ? step(u, init, i) : step.clone();
+  };
+  return { fetchImpl, bodies, get calls() { return i; } };
+}
+
+const run = (h, extra = {}) => runAgent({
+  env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+  messages: [{ role: "user", content: extra.prompt || "ابحث عن سعر الذهب اليوم" }],
+  fetchImpl: h.fetchImpl, ...extra.opts,
+});
+
+// ------------------------------------------------------------ outcome
+
+test("outcome: stop reasons map from internal details", () => {
+  assert.equal(stopReasonFor(null), "completed");
+  for (const d of ["exhausted", "stalled", "budget", "timeout", "empty_final", "max_tokens"]) {
+    assert.equal(stopReasonFor(d), "partial_budget", d);
+  }
+  for (const d of ["provider_fallback", "quota"]) assert.equal(stopReasonFor(d), "partial_quota", d);
+  assert.equal(stopReasonFor("error"), "error");
+  assert.deepEqual(Object.values(STOP_REASONS).sort(),
+    ["completed", "error", "partial_budget", "partial_quota"]);
+  assert.deepEqual(buildOutcome({ detail: "quota" }),
+    { stopReason: "partial_quota", detail: "quota", partial: true });
+});
+
+test("outcome: synthesized partial answer lists real sources and how to continue", () => {
+  const ar = synthesizePartialAnswer({
+    sources: [{ url: "https://example.com/a", title: "A", extract: "gold 300" }],
+    arabic: true, reason: "partial_quota",
+  });
+  assert.match(ar, /مشغولة/);
+  assert.match(ar, /\[A\]\(https:\/\/example\.com\/a\) — gold 300/);
+  assert.match(ar, /كمّل/);
+  const en = synthesizePartialAnswer({ arabic: false });
+  assert.match(en, /No usable results yet/);
+  assert.match(en, /continue/);
+});
+
+test("completion: normal run is completed", async () => {
+  const h = harness([call("web_search", { query: "gold" }), text("Gold is 300 SAR.")]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.outcome.partial, false);
+  assert.equal(r.task.outcome.stopReason, "completed");
+  assert.equal(r.structuredResult.status, "completed");
+});
+
+// ------------------------------------------------------ output budget
+
+test("gemini: output budget raised, file rounds larger, thinking bounded", () => {
+  assert.deepEqual(agentGenerationConfig({}), { maxOutputTokens: DEFAULT_AGENT_MAX_OUTPUT_TOKENS, thinkingBudget: 1024 });
+  assert.equal(agentGenerationConfig({}, { file: true }).maxOutputTokens, DEFAULT_FILE_MAX_OUTPUT_TOKENS);
+  assert.ok(DEFAULT_AGENT_MAX_OUTPUT_TOKENS >= 8192);
+  assert.deepEqual(agentGenerationConfig({ FATEEN_AGENT_MAX_OUTPUT_TOKENS: "2048", FATEEN_AGENT_THINKING_BUDGET: "4096" }),
+    { maxOutputTokens: 2048, thinkingBudget: 512 }, "thinking capped at a quarter of output");
+  assert.equal(agentGenerationConfig({ FATEEN_AGENT_THINKING_BUDGET: "off" }).thinkingBudget, null);
+  assert.equal(agentGenerationConfig({ FATEEN_AGENT_THINKING_BUDGET: "0" }).thinkingBudget, 0);
+  const p = buildAgentPayload({ contents: [{ role: "user", parts: [{ text: "hi" }] }], maxOutputTokens: 8192, thinkingBudget: 512 });
+  assert.equal(p.generationConfig.maxOutputTokens, 8192);
+  assert.deepEqual(p.generationConfig.thinkingConfig, { thinkingBudget: 512 });
+  const q = buildAgentPayload({ contents: [{ role: "user", parts: [{ text: "hi" }] }], thinkingBudget: null });
+  assert.equal(q.generationConfig.thinkingConfig, undefined);
+});
+
+test("gemini: agent payloads carry the new budgets; file requests get the file budget", async () => {
+  const h = harness([text("hello")]);
+  await run(h, { prompt: "hello" });
+  assert.equal(h.bodies[0].body.generationConfig.maxOutputTokens, DEFAULT_AGENT_MAX_OUTPUT_TOKENS);
+  const f = harness([call("create_file", { filename: "game.html", format: "html", content: "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>x</body></html>" }), text("Created game.html")]);
+  await run(f, { prompt: "اصنع لي لعبة html" });
+  assert.equal(f.bodies[0].body.generationConfig.maxOutputTokens, DEFAULT_FILE_MAX_OUTPUT_TOKENS);
+});
+
+test("gemini: a thinkingConfig 400 is flagged so the run retries without it", async () => {
+  let n = 0;
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    if (++n === 1) return json({ error: { code: 400, message: "Thinking is not supported for this model.", status: "INVALID_ARGUMENT" } }, 400);
+    return text("ok");
+  };
+  await assert.rejects(() => callGeminiAgent({ env: ENV, model: "gemini-flash-lite-latest", payload: buildAgentPayload({ contents: [{ role: "user", parts: [{ text: "x" }] }], thinkingBudget: 10 }), fetchImpl }),
+    (e) => e.code === "provider_rejected_request" && e.thinkingRejected === true);
+  n = 0; bodies.length = 0;
+  const r = await runAgent({ env: ENV, model: "gemini-flash-lite-latest", systemPrompt: "s", messages: [{ role: "user", content: "hi" }], fetchImpl });
+  assert.equal(r.text, "ok");
+  assert.ok(bodies[0].generationConfig.thinkingConfig);
+  assert.equal(bodies[1].generationConfig.thinkingConfig, undefined);
+});
+
+// ------------------------------------------------- finishReason cases
+
+test("completion: MAX_TOKENS answer is continued and joined", async () => {
+  const h = harness([text("الجزء الأول ", "MAX_TOKENS"), text("والجزء الثاني.")]);
+  const r = await run(h, { prompt: "اكتب تقرير" });
+  assert.equal(r.text, "الجزء الأول والجزء الثاني.");
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.task.answerContinuations, 1);
+  const cont = h.bodies[1].body;
+  assert.equal(cont.contents.at(-2).role, "model");
+  assert.match(cont.contents.at(-1).parts[0].text, /Continue exactly where you stopped/);
+});
+
+test("completion: answer still cut off after continuations is partial_budget, text kept", async () => {
+  const h = harness([text("a ", "MAX_TOKENS"), text("b ", "MAX_TOKENS"), text("c ", "MAX_TOKENS")]);
+  const r = await run(h, { prompt: "long report please" });
+  assert.equal(r.text.trim(), "a b c");
+  assert.equal(r.stopReason, "partial_budget");
+  assert.equal(r.outcome.detail, "max_tokens");
+  assert.equal(r.structuredResult.status, "partial");
+});
+
+test("completion: MAX_TOKENS with nothing usable retries with a bigger budget", async () => {
+  const h = harness([reply([], "MAX_TOKENS"), text("done")]);
+  const r = await run(h, { prompt: "hello there" });
+  assert.equal(r.text, "done");
+  assert.ok(h.bodies[1].body.generationConfig.maxOutputTokens > h.bodies[0].body.generationConfig.maxOutputTokens);
+  assert.deepEqual(r.task.finishIssues, [{ finishReason: "MAX_TOKENS", action: "retry_bigger" }]);
+});
+
+test("completion: malformed function call gets one corrective retry and the action runs", async () => {
+  const h = harness([
+    json({ candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL" }] }),
+    call("web_search", { query: "gold riyadh" }),
+    text("Gold today: see https://example.com/gold%20riyadh"),
+  ]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.task.toolCalls, 1);
+  assert.match(h.bodies[1].body.contents.at(-1).parts.at(-1).text, /malformed/);
+  assert.equal(h.bodies[1].body.toolConfig.functionCallingConfig.mode, "AUTO");
+});
+
+// ------------------------------------------------------- empty final
+
+test("completion: empty forced final is retried once, then synthesized from results (never thrown)", async () => {
+  let q = 0;
+  // 8 rounds of new searches, then the forced final returns only a
+  // function call twice (tools are off): previously provider_empty_response.
+  const h = harness([
+    ...Array.from({ length: 8 }, () => () => call("web_search", { query: `gold ${q++}` })),
+    call("web_search", { query: "again" }),
+    call("web_search", { query: "again2" }),
+  ]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "partial_budget");
+  assert.equal(r.task.toolCalls, 8);
+  assert.match(r.text, /example\.com\/gold/);
+  assert.match(r.text, /كمّل/);
+  assert.equal(h.calls, 10, "8 rounds + forced final + one retry");
+});
+
+test("completion: empty final with a text fallback provider uses the digest", async () => {
+  const h = harness([call("web_search", { query: "gold" }), reply([]), reply([]), reply([])]);
+  const r = await run(h, { opts: { fallbackGenerate: async () => ({ text: "Gold per https://example.com/gold", providerId: "groq", model: "m" }) } });
+  assert.match(r.text, /^Gold per/);
+  assert.equal(r.stopReason, "partial_budget");
+  assert.equal(r.outcome.detail, "empty_final");
+});
+
+// ---------------------------------------------- quota mid-task (429)
+
+test("completion: 429 mid-task with no fallback ends partial_quota with gathered results", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota()]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "partial_quota");
+  assert.match(r.text, /example\.com\/gold/);
+  assert.match(r.text, /مشغولة/);
+});
+
+test("completion: 429 mid-task with a text fallback is partial_quota, not completed", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota()]);
+  const r = await run(h, { opts: { fallbackGenerate: async () => ({ text: "answer from digest", providerId: "groq", model: "m" }) } });
+  assert.equal(r.text.startsWith("answer from digest"), true);
+  assert.equal(r.stopReason, "partial_quota");
+  assert.equal(r.structuredResult.status, "partial");
+  assert.equal(r.outcome.detail, "provider_fallback");
+});
+
+test("completion: errors before any tool still throw with stopReason error (chat fallback)", async () => {
+  const h = harness([quota()]);
+  await assert.rejects(() => run(h), (e) => e.preToolFailure === true && e.stopReason === "error" && e.outcome.stopReason === "error");
+});
+
+// ------------------------------------------------- loop / no progress
+
+test("completion: failing calls with different args stall after 2 rounds (failures are not progress)", async () => {
+  let z = 0;
+  const h = harness([
+    ...Array.from({ length: 10 }, () => () => call("fetch_page", { url: `not-a-url-${z++}` })),
+  ]);
+  const r = await run(h);
+  assert.equal(r.task.stopReason, "stalled");
+  assert.equal(r.stopReason, "partial_budget");
+  assert.equal(r.task.toolCalls, 2, "stopped after 2 failed rounds instead of 8");
+  assert.ok(r.text.trim().length > 0);
+  // The first failed round carries the loop-guard nudge.
+  const round1 = h.bodies[1].body.contents.at(-1).parts.at(-1).functionResponse.response;
+  assert.equal(round1.loopGuard.noProgress, true);
+});
+
+test("completion: identical repeated call stalls with partial and a useful answer", async () => {
+  const h = harness([
+    call("web_search", { query: "same" }),
+    call("web_search", { query: "same" }),
+    call("web_search", { query: "same" }),
+    text("Here is what I found: https://example.com/same"),
+  ]);
+  const r = await run(h);
+  assert.equal(r.task.stopReason, "stalled");
+  assert.equal(r.stopReason, "partial_budget");
+  assert.match(r.text, /example\.com\/same/);
+});
+
+test("completion: a failure then a success is progress (no early stop)", async () => {
+  const h = harness([
+    call("fetch_page", { url: "bad" }),
+    call("web_search", { query: "gold" }),
+    call("web_search", { query: "gold 2" }),
+    text("done https://example.com/gold"),
+  ]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.task.toolCalls, 3);
+});
+
+// ------------------------------------------------- browser forcing
+
+test("completion: browser wording never forces a tool that is not declared", async () => {
+  const h = harness([text("I can't open a browser here, but here is the info.")]);
+  const r = await run(h, { prompt: "open this in the browser and take a screenshot" });
+  assert.equal(r.stopReason, "completed");
+  assert.equal(h.bodies[0].body.toolConfig.functionCallingConfig.mode, "AUTO");
+});
+
+test("completion: browser wording forces only browser_open when it is declared", async () => {
+  const def = (name, props, handler) => ({
+    name, description: name, risk: "read",
+    permission: { level: "read", requiresApproval: false }, untrustedOutput: false,
+    inputSchema: { type: "object", properties: props, required: Object.keys(props), additionalProperties: false },
+    isConfigured: () => true, handler,
+  });
+  const registry = createToolRegistry([
+    def("browser_open", { url: { type: "string" } }, async () => ({ sessionId: "s-1", url: "https://example.com/" })),
+    def("web_search", { query: { type: "string" } }, async () => ({ results: [] })),
+  ]);
+  const h = harness([text("ok")]);
+  await run(h, { prompt: "افتح المتصفح على example.com", opts: { registry } });
+  const cfg = h.bodies[0].body.toolConfig.functionCallingConfig;
+  assert.equal(cfg.mode, "ANY");
+  assert.deepEqual(cfg.allowedFunctionNames, ["browser_open"]);
+});
