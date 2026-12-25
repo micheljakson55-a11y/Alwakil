@@ -254,6 +254,11 @@ test("search: Wikipedia fallback when DuckDuckGo yields nothing", async () => {
         headers: { "content-type": "text/html" },
       });
     }
+    if (String(url).includes("bing.com")) {
+      return new Response("<html>no results</html>", {
+        headers: { "content-type": "text/html" },
+      });
+    }
     assert.match(String(url), /ar\.wikipedia\.org/); // Arabic query -> ar wiki
     return jsonResponse({
       query: { search: [{ title: "الرياض", snippet: "عاصمة <b>السعودية</b>" }] },
@@ -264,7 +269,7 @@ test("search: Wikipedia fallback when DuckDuckGo yields nothing", async () => {
   assert.equal(out.untrusted, true);
   assert.equal(out.results[0].snippet, "عاصمة السعودية");
   assert.match(out.results[0].url, /ar\.wikipedia\.org\/wiki\//);
-  assert.equal(seen.length, 3); // html, lite, wikipedia
+  assert.equal(seen.length, 4); // bing, html, lite, wikipedia
 
   const parsed = parseWikipediaSearch(
     { query: { search: [{ title: "Riyadh City", snippet: "s" }] } },
@@ -1409,6 +1414,9 @@ test("brain v2: Gemini failing after tools falls back to text provider with tool
   let modelCalls = 0;
   const fetchImpl = async (url) => {
     const u = String(url);
+    if (u.includes("bing.com")) {
+      return new Response("<html>no results</html>", { headers: { "content-type": "text/html" } });
+    }
     if (u.includes("duckduckgo.com")) {
       return new Response(DDG_HTML, { headers: { "content-type": "text/html" } });
     }
