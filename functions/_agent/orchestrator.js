@@ -658,6 +658,7 @@ export async function runAgent(opts = {}) {
         ? opts.geminiApiKey : undefined,
       model: effectiveModel,
       payload,
+      userKey: opts.userKey,
       signal: runSignal,
       fetchImpl,
       timeoutMs: Math.min(60_000, remainingMs()),

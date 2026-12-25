@@ -8,6 +8,7 @@
 import { envString, flagOn } from "./_security/flags.js";
 import { googleConfig } from "./_connectors/google.js";
 import { supabaseConfig } from "./_security/supabase.js";
+import { buildProviderChain, providerCapacitySnapshot } from "./_providers/router.js";
 
 const PROVIDERS = ["gemini", "cloudflare-ai", "groq", "openrouter", "meta", "claude", "openai"];
 const dayKey = (date = new Date()) => date.toISOString().slice(0, 10);
@@ -135,6 +136,14 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
       browserConfigured: Boolean(envString(env, "BROWSER_RUNTIME_URL") && envString(env, "BROWSER_RUNTIME_TOKEN")),
       queueConfigured: Boolean(env?.TASK_QUEUE),
     },
+    // Live in-isolate pressure/headroom (circuit, queue, outcomes);
+    // owner-only summary, no secrets or user keys.
+    capacity: (() => {
+      try {
+        return providerCapacitySnapshot(
+          buildProviderChain(env, { tier: "pro", heavy: true }), now);
+      } catch { return null; }
+    })(),
     providers: PROVIDERS.map((provider) => ({
       provider, configured: providersConfigured[provider],
       registered: provider !== "openai",

@@ -1292,6 +1292,7 @@ async function agentStreamingResponse({
     scheduleContext,
     model: agentModel || parsed.model,
     geminiApiKey,
+    userKey: adapterOpts.userKey,
     systemPrompt: adapterOpts.systemPrompt,
     messages: parsed.messages,
     attachments: parsed.attachments,
@@ -2018,6 +2019,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     messages: parsed.messages,
     attachments: parsed.attachments,
     signal: request.signal,
+    // Fair-queue identity: hashed inside the provider gate, never
+    // logged or exposed; one user cannot monopolise a route.
+    userKey: session?.gid || parsed.guestId || undefined,
   };
   // Plain-chat options for fallback: the prompt must not claim tools
   // the fallback provider does not have.
@@ -2106,6 +2110,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
         scheduleContext,
         model: agentModel,
         geminiApiKey: proGeminiKey || undefined,
+        userKey: adapterOpts.userKey,
         systemPrompt: adapterOpts.systemPrompt,
         messages: parsed.messages,
         attachments: parsed.attachments,
