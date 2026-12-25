@@ -17,6 +17,31 @@ merger/deployer. Hark = independent QA/red-team/researcher, limited fixes.
 Protocol: [glint-hark-collaboration.md](glint-hark-collaboration.md) §8.
 Update this file after meaningful changes; keep it concise and evidence-based.
 
+
+## Search reliability cycle (2026-12-25 late, Hark #37/#29, v64)
+
+- Root cause verified from a datacenter IP: DuckDuckGo HTML+lite
+  answer HTTP 202 "anomaly" bot page (zero results) — search never
+  returned sources live. Wikipedia fallback then masked the failure
+  with weak matches (مهد الذهب for a gold-price query).
+- Adopted: Bing HTML as first no-key surface (cc=SA/setlang for
+  Arabic, Mozilla-compatible FteenBot UA; English queries stable
+  and relevant live, Arabic intermittently junk), relevance guard
+  on all no-key surfaces (strict title match for Wikipedia), DDG
+  second, 20s overall chain deadline (Hark #29), empty chain =
+  honest `search_unavailable` with English-retry hint, prompt:
+  retry Arabic searches in English, never mention tool names.
+- Research (2026-12-25): Tavily 1,000 credits/mo no card (adapter
+  already wired; owner key would make Arabic search reliable),
+  Brave $5/mo credit but card required, Exa ~$10/mo no card
+  (no adapter yet), Gemini grounding free only on 2.5 Flash-Lite
+  (500/day, routing away Dec 2026) / paid-tier for Gemini 3+.
+  Decision: adopt Bing+guard now ($0, no account); defer Exa
+  adapter; recommend owner Tavily key as the durable fix.
+  Sources: crawlfolio.com/free-web-search-api (8 Dec 2026),
+  exa.ai/blog/best-free-web-search-apis (23 Nov 2026),
+  fastcrw.com/blog/tavily-vs-brave-search-api (24 Nov 2026).
+
 ## Verified architecture (code + live config, 2026-12-25)
 
 - Cloudflare Pages + Functions (`functions/api/*`), static PWA shell
