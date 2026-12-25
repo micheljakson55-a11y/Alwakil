@@ -41,6 +41,12 @@ const CONNECTOR_PATTERNS = {
   maps: /\b(?:maps?|directions?|nearby|restaurant|cafe|route|distance|location|address|open now|rating|place)\b|(?:خرائط|خريطة|اتجاهات|قريب|بالقرب|مطعم|مقهى|طريق|مسافة|موقع|عنوان|مفتوح الآن|تقييم|مكان|قوقل ماب|جوجل ماب)/i,
 };
 
+const PUBLIC_DATA_PATTERNS = {
+  get_weather: /\b(?:weather|forecast|temperature|rain|humidity|hot|cold)\b|(?:طقس|الجو|حرارة|مطر|رطوبة|توقعات الطقس|درجة الحرارة)/i,
+  convert_currency: /\b(?:convert|exchange rate|currency|usd|sar|eur|dollar|riyal)\b|(?:حوّل|حول|سعر الصرف|عملة|دولار|ريال|يورو|جنيه)/i,
+  lookup_reference: /\b(?:paper|arxiv|doi|citation|academic|book|novel|author|hacker news)\b|(?:ورقة بحثية|بحث علمي|كتاب|رواية|مؤلف|مرجع|دراسة منشورة)/i,
+};
+
 const CODE_TOOLS = new Set([
   "create_project",
   "write_code",
@@ -164,6 +170,8 @@ export function selectToolDeclarations(declarations, {
       keep = wantCode;
     } else if (name.startsWith("schedule_")) {
       keep = wantSchedule;
+    } else if (PUBLIC_DATA_PATTERNS[name]) {
+      keep = PUBLIC_DATA_PATTERNS[name].test(combinedText);
     } else {
       const svc = connectorServiceOf(name);
       // Unknown / custom / MCP tools default to kept so new capabilities remain visible.
