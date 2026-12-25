@@ -1,12 +1,16 @@
-# Fteen background tasks worker — Cloudflare Worker (cron)
+# Fteen background tasks worker — Cloudflare Worker (queue + cron)
 
-Runs long Fteen tasks in the background, **one plan step per cron tick**
-(every minute), checkpointing after each step so progress is durable and
-inspectable in KV. It never runs a whole plan in one invocation.
+Runs long Fteen tasks in the background, checkpointing after each step so
+progress is durable and inspectable in KV. Queue deliveries wake specific
+tasks promptly; the one-minute cron tick remains the recovery scan. It
+never runs a whole plan in one invocation.
 
-> Status: code + tests only. **Not deployed.** The KV namespace id in
-> `wrangler.toml` is a placeholder; fill it (same namespace the Pages
-> backend binds as `FATEEN_KV`) before deploying.
+> Status: **deployed** as `fateen-tasks` and Git-connected to `main`
+> (root directory `tasks-worker/`, deploy command
+> `npx wrangler deploy --keep-vars`, so dashboard variables and secrets
+> are preserved). It consumes `fateen-tasks-q` (batch 5, 5 retries,
+> max concurrency 2) with `fateen-tasks-dlq` as the dead-letter queue,
+> and shares the Pages backend's `FATEEN_KV` namespace.
 
 ## How a tick works
 
@@ -99,13 +103,16 @@ first attempt timed out after actually running.
   ideally verify `FATEEN_BACKGROUND_TOKEN` so anonymous callers can't
   forge background calls.
 
-## Deploy (when ready — not done yet)
+## Deploy
+
+Pushes to `main` deploy automatically through Cloudflare Workers Builds
+(root directory `tasks-worker/`). The deploy command is
+`npx wrangler deploy --keep-vars`: `--keep-vars` is required so a deploy
+never wipes dashboard-set variables or secrets. Manual equivalent:
 
 ```bash
 cd tasks-worker
-npx wrangler kv namespace create FATEEN_KV   # or reuse backend's; paste id into wrangler.toml
-npx wrangler secret put FATEEN_BACKGROUND_TOKEN   # optional, recommended
-npx wrangler deploy
+npx wrangler deploy --keep-vars
 curl https://fateen-tasks.<account>.workers.dev/health
 ```
 
