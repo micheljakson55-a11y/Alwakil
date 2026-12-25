@@ -114,8 +114,7 @@ async function handleTasks(context, meta = {}) {
       if (body.action !== "resume") return null;
       const existing = await getTask(env, guestId, taskId).catch(() => null);
       if (!existing || !["failed", "cancelled", "completed"].includes(existing.status)) return null;
-      const identity = (await billingIdentity(env, request, gate.session)) ||
-        { ownerId: `guest:${guestId}`, guestId, accountId: "" };
+      const identity = await billingIdentity(env, request, gate.session);
       const reserved = await reservePoints(env, identity, {
         points: 10, category: "long",
         chargeId: `resume-${taskId}-${Date.now().toString(36)}`,
@@ -144,8 +143,7 @@ async function handleTasks(context, meta = {}) {
       // Long-task points, charged once at creation (worker steps are
       // exempt). clientRequestId makes a retried create idempotent
       // for both the task and the charge.
-      const identity = (await billingIdentity(env, request, gate.session)) ||
-        { ownerId: `guest:${guestId}`, guestId, accountId: "" };
+      const identity = await billingIdentity(env, request, gate.session);
       const estimate = estimatePoints({
         text: String(body.prompt || body.goal || body.title || ""),
       });

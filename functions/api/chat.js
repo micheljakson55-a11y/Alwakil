@@ -1859,6 +1859,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     );
   }
   let billing = null;
+  let fairnessIdentity = null;
   let tier = "free";
   if (worker && parsed.guestId) {
     // Background step: already charged at creation; entitlement only
@@ -1870,10 +1871,11 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     } catch { tier = "free"; }
   }
   if (!worker) {
-    const identity = (await billingIdentity(env, request, session)) ||
-      (parsed.guestId
-        ? { ownerId: `guest:${parsed.guestId}`, guestId: parsed.guestId, accountId: "" }
-        : null);
+    // Server-verified identity only: body guestId must never mint a
+    // points owner (production REQUIRE_SESSION makes this reachable
+    // only with a signed bound session or verified account).
+    const identity = await billingIdentity(env, request, session);
+    fairnessIdentity = identity?.ownerId || null;
     const estimate = estimatePoints({
       text: lastUserMessage(parsed.messages),
       classification,
@@ -2019,9 +2021,14 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     messages: parsed.messages,
     attachments: parsed.attachments,
     signal: request.signal,
-    // Fair-queue identity: hashed inside the provider gate, never
-    // logged or exposed; one user cannot monopolise a route.
-    userKey: session?.gid || parsed.guestId || undefined,
+    // Fair-queue identity: server-verified only (signed session for
+    // foreground, verified task owner for background), hashed inside
+    // the provider gate and never logged/exposed. The body's guestId
+    // is client-supplied and must not let a caller mint fairness
+    // buckets to monopolise a route.
+    userKey: fairnessIdentity ||
+      (session?.gid ? `guest:${session.gid}` : session?.sid ? `sid:${session.sid}` : undefined) ||
+      (parsed.background && worker ? projectContext?.ownerId : undefined),
   };
   // Plain-chat options for fallback: the prompt must not claim tools
   // the fallback provider does not have.

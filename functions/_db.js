@@ -212,10 +212,14 @@ async function indexRemove(kv, indexKey, id) {
 async function listByIndex(kv, indexKey, recordKeyFor, limit) {
   const ids = await readIndex(kv, indexKey);
   const records = [];
-  for (const id of ids) {
-    if (records.length >= limit) break;
-    const record = await kvGetJson(kv, recordKeyFor(id));
-    if (record) records.push(record); // stale index entries are skipped
+  // Bounded-parallel record reads (order preserved): a 200-memory chat
+  // previously paid ~200 sequential KV round trips before the model call.
+  for (let i = 0; i < ids.length && records.length < limit; i += 32) {
+    const chunk = await Promise.all(ids.slice(i, i + 32)
+      .map((id) => kvGetJson(kv, recordKeyFor(id))));
+    for (const record of chunk) {
+      if (record && records.length < limit) records.push(record);
+    }
   }
   return records;
 }

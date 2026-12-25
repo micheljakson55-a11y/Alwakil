@@ -441,21 +441,21 @@ export const PROVIDER_QUEUE_MAX_PER_USER_DEFAULT = 4;
 const PROVIDER_QUEUES = new Map();
 let anonBucketCounter = 0;
 
-export function providerQueueKey(providerId, model) {
-  return `${providerId}:${model || "default"}`;
+export function providerQueueKey(providerId, model, credentialSlot) {
+  return `${providerId}:${credentialSlot || "primary"}:${model || "default"}`;
 }
 
 // FNV-1a hash: fairness buckets need stability, not the raw user id.
-function fairnessBucket(fairnessKey) {
+export function fairnessBucket(fairnessKey) {
   if (fairnessKey == null || fairnessKey === "") {
-    anonBucketCounter += 1;
-    return `anon:${anonBucketCounter}`;
+    // Globally unique: a per-isolate counter collides in the DO.
+    return `anon:${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${++anonBucketCounter}-${Math.random().toString(36).slice(2)}`}`;
   }
   const text = String(fairnessKey);
-  let hash = 0x811c9dc5;
+  let hash = 0xcbf29ce484222325n;
   for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
+    hash ^= BigInt(text.charCodeAt(i));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
   }
   return `u:${hash.toString(36)}`;
 }
@@ -515,13 +515,13 @@ function abortReason(signal) {
 // timeout / full queue (global or per-user).
 export function acquireProviderSlot(providerId, model, {
   signal, env, maxConcurrent, maxConcurrentPerUser, queueTimeoutMs,
-  maxQueue, maxQueuePerUser, freeTier, paid, fairnessKey, userKey,
+  maxQueue, maxQueuePerUser, freeTier, paid, fairnessKey, userKey, credentialSlot,
 } = {}) {
   const limits = providerPressureLimits(env, {
     maxConcurrent, maxConcurrentPerUser, queueTimeoutMs, maxQueue,
     maxQueuePerUser, freeTier, paid,
   });
-  const key = providerQueueKey(providerId, model);
+  const key = providerQueueKey(providerId, model, credentialSlot);
   const bucket = fairnessBucket(fairnessKey ?? userKey);
   let entry = PROVIDER_QUEUES.get(key);
   if (!entry) {
@@ -541,7 +541,7 @@ export function acquireProviderSlot(providerId, model, {
     entry.active += 1;
     entry.activeByUser.set(b, activeOf(b) + 1);
     let released = false;
-    return () => {
+    const release = () => {
       if (released) return;
       released = true;
       // A test reset may have detached this entry; never drive a
@@ -554,6 +554,9 @@ export function acquireProviderSlot(providerId, model, {
       pump();
       cleanupEntry();
     };
+    release.report = () => {};
+    release.coordinated = false;
+    return release;
   };
   const pump = () => {
     while (entry.active < entry.maxConcurrent && entry.waiters.length) {
@@ -619,8 +622,10 @@ export function acquireProviderSlot(providerId, model, {
       waiter.timer = setTimeout(
         () => settle(reject, busyError(providerId, model, { freeTier })),
         limits.queueTimeoutMs);
-      // Never keep a Node process (tests) alive for a queue wait.
-      waiter.timer.unref?.();
+      // Deliberately ref'd: this timer is the only thing that can
+      // settle the queued promise. unref() lets Node's event loop
+      // drain first, cancelling the waiter (and, under node --test,
+      // the rest of the file) instead of shedding it as busy.
     }
     entry.waiters.push(waiter);
     // A slot may be free while this user was over their per-user
@@ -640,8 +645,8 @@ export async function withProviderSlot(providerId, model, opts, fn) {
 }
 
 // Monitoring shape: counts only, never user keys or secrets.
-export function providerQueueStats(providerId, model) {
-  const entry = PROVIDER_QUEUES.get(providerQueueKey(providerId, model));
+export function providerQueueStats(providerId, model, credentialSlot) {
+  const entry = PROVIDER_QUEUES.get(providerQueueKey(providerId, model, credentialSlot));
   if (!entry) return { active: 0, queued: 0, users: 0, maxConcurrent: null };
   const queuedUsers = new Set(
     entry.waiters.filter((w) => !w.settled).map((w) => w.bucket));

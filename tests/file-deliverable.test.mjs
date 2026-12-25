@@ -17,6 +17,7 @@ import { buildAgentPayload } from "../functions/_agent/gemini.js";
 import { agentReasoningGuide } from "../functions/_agent/prompt.js";
 import { runAgent } from "../functions/_agent/index.js";
 import { onRequest } from "../functions/api/chat.js";
+import { SESSION_COOKIE, signSessionToken, newSessionPayload } from "../functions/_security/session.js";
 
 const ENV = { GEMINI_API_KEY: "test-key" };
 const GAME_HTML =
@@ -396,14 +397,22 @@ test("chat: provider pressure queues the game, points charged once", async () =>
     }
     throw new Error(`unexpected fetch ${u}`);
   }, async () => {
-    const res = await chatRequest({
-      stream: false,
-      guestId: "guest-12345678-abcd",
-      clientRequestId: "req-queue-game-1",
-      messages: [{ role: "user", content: "اصنع لي لعبة ثعبان" }],
-    }, {
+    const cookie = `${SESSION_COOKIE}=${await signSessionToken("test-session-secret", newSessionPayload(Date.now(), { gid: "guest-12345678-abcd" }))}`;
+    const res = await onRequest({
+      request: new Request("https://alwakil.pages.dev/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({
+          stream: false,
+          guestId: "guest-12345678-abcd",
+          clientRequestId: "req-queue-game-1",
+          messages: [{ role: "user", content: "اصنع لي لعبة ثعبان" }],
+        }),
+      }),
+      env: { SESSION_SECRET: "test-session-secret",
       GEMINI_API_KEY: "k", GROQ_API_KEY: "g",
       FATEEN_KV: kv, TASK_QUEUE: queue,
+      },
     });
     // Queued ack, not a provider-quota rejection.
     assert.equal(res.status, 200);

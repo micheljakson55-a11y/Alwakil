@@ -42,7 +42,7 @@
 //   owner also sets FTEEN_PAID_CAPACITY_FALLBACK=1 (explicit spend
 //   decision; zero-spend still wins). See docs/provider-capacity.md.
 
-import { geminiProvider, geminiProApiKey, resolveGeminiProModel } from "./gemini.js";
+import { geminiProvider, geminiProApiKey, resolveGeminiModel, resolveGeminiProModel } from "./gemini.js";
 import { claudeProvider } from "./claude.js";
 import { groqProvider } from "./groq.js";
 import { openRouterProvider } from "./openrouter.js";
@@ -56,10 +56,11 @@ import {
 } from "./catalog.js";
 
 import {
-  ProviderError, acquireProviderSlot, isAbortError,
+  ProviderError, isAbortError,
   isProviderRejectedError, providerQueueStats,
   sanitiseRetryAfterSeconds, trimMessagesForRetry,
 } from "./shared.js";
+import { acquireProviderSlot, coordinatedRouteSnapshot } from "./slots.js";
 export { isProviderRejectedError };
 export const PRIMARY_PROVIDER = geminiProvider;
 export const FALLBACK_PROVIDERS = [
@@ -115,20 +116,27 @@ const CIRCUIT = new Map();
 const CIRCUIT_FAILURES = 3;
 const CIRCUIT_OPEN_MS = 60_000;
 export const CIRCUIT_MAX_OPEN_MS = 6 * 3600_000;
-export function circuitOpen(providerId, model, now = Date.now()) {
-  const entry = CIRCUIT.get(`${providerId}:${model}`);
+export function credentialSlotOf(entry) { return entry?.apiKeyOverride ? "pro" : "primary"; }
+export function resolvedModelOf(entry, env) {
+  return entry?.provider?.id === "gemini" ? resolveGeminiModel(entry.model, env) : entry?.model;
+}
+export function routeKeyOf(entry, env) {
+  return `${entry.provider.id}:${credentialSlotOf(entry)}:${resolvedModelOf(entry, env) || "default"}`;
+}
+export function circuitOpen(providerId, model, now = Date.now(), credentialSlot) {
+  const entry = CIRCUIT.get(`${providerId}:${credentialSlot || "primary"}:${model}`);
   return Boolean(entry && entry.openUntil > now);
 }
-export function circuitRemainingMs(providerId, model, now = Date.now()) {
-  const entry = CIRCUIT.get(`${providerId}:${model}`);
+export function circuitRemainingMs(providerId, model, now = Date.now(), credentialSlot) {
+  const entry = CIRCUIT.get(`${providerId}:${credentialSlot || "primary"}:${model}`);
   return entry ? Math.max(0, entry.openUntil - now) : 0;
 }
-export function circuitRetryAfterSeconds(providerId, model, now = Date.now()) {
-  const ms = circuitRemainingMs(providerId, model, now);
+export function circuitRetryAfterSeconds(providerId, model, now = Date.now(), credentialSlot) {
+  const ms = circuitRemainingMs(providerId, model, now, credentialSlot);
   return ms > 0 ? Math.ceil(ms / 1000) : undefined;
 }
-export function recordCircuit(providerId, model, ok, now = Date.now(), err) {
-  const key = `${providerId}:${model}`;
+export function recordCircuit(providerId, model, ok, now = Date.now(), err, credentialSlot) {
+  const key = `${providerId}:${credentialSlot || "primary"}:${model}`;
   if (ok) { CIRCUIT.delete(key); return; }
   const entry = CIRCUIT.get(key) || { failures: 0, openUntil: 0 };
   const retryAfterSeconds = sanitiseRetryAfterSeconds(err?.retryAfterSeconds);
@@ -154,7 +162,7 @@ export function recordCircuit(providerId, model, ok, now = Date.now(), err) {
 // Counts and timestamps only — no user keys, prompts, or secrets.
 const OUTCOMES = new Map();
 function recordOutcome(entry, kind, err) {
-  const key = `${entry.provider.id}:${entry.model}`;
+  const key = routeKeyOf(entry);
   const o = OUTCOMES.get(key) || {
     attempts: 0, successes: 0, failures: 0, quotaFailures: 0,
     busySheds: 0, circuitSkips: 0, lastSuccessAt: null,
@@ -201,7 +209,7 @@ function enrichRouteMetadata(err, entry) {
 // wait and limit kind ride the metadata for internal handling.
 function circuitOpenError(entry, now = Date.now()) {
   const { provider, model } = entry;
-  const circuit = CIRCUIT.get(`${provider.id}:${model}`);
+  const circuit = CIRCUIT.get(routeKeyOf(entry));
   const quota = circuit?.code === "provider_quota_exceeded";
   return new ProviderError(
     quota ? 429 : 503,
@@ -209,9 +217,11 @@ function circuitOpenError(entry, now = Date.now()) {
     "Fateen is handling a lot of requests right now. Please try again in a moment.",
     undefined,
     {
-      retryAfterSeconds: circuitRetryAfterSeconds(provider.id, model, now),
+      retryAfterSeconds: circuitRetryAfterSeconds(provider.id, resolvedModelOf(entry), now, credentialSlotOf(entry)),
       providerId: provider.id,
       model,
+      resolvedModel: resolvedModelOf(entry),
+      credentialSlot: credentialSlotOf(entry),
       freeTier: entryFreeTier(entry),
       limitKind: circuit?.limitKind,
     }
@@ -226,13 +236,13 @@ function circuitOpenError(entry, now = Date.now()) {
 function finalProviderError(lastError, skipped) {
   if (!lastError && skipped.length) {
     const soonest = skipped.reduce((a, e) =>
-      circuitRemainingMs(e.provider.id, e.model) <
-        circuitRemainingMs(a.provider.id, a.model) ? e : a);
+      circuitRemainingMs(e.provider.id, resolvedModelOf(e), Date.now(), credentialSlotOf(e)) <
+        circuitRemainingMs(a.provider.id, resolvedModelOf(a), Date.now(), credentialSlotOf(a)) ? e : a);
     return circuitOpenError(soonest);
   }
   if (lastError && lastError.retryAfterSeconds === undefined && skipped.length) {
     const waits = skipped
-      .map((e) => circuitRetryAfterSeconds(e.provider.id, e.model))
+      .map((e) => circuitRetryAfterSeconds(e.provider.id, resolvedModelOf(e), Date.now(), credentialSlotOf(e)))
       .filter((v) => v > 0);
     if (waits.length) lastError.retryAfterSeconds = Math.min(...waits);
   }
@@ -277,7 +287,9 @@ async function sleepBeforeFallback(ms, signal, sleepImpl) {
       signal?.removeEventListener?.("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
+    // Ref'd for the same reason as the queue timer in shared.js:
+    // an unref'd sleep can let the event loop drain before the
+    // fallback promise settles.
     signal?.addEventListener?.("abort", onAbort, { once: true });
   });
 }
@@ -296,6 +308,7 @@ function queueOpts(opts, entry, signal) {
     // Opaque per-user fairness bucket (hashed in shared.js). The
     // caller wires the signed-in/guest identity through opts.
     fairnessKey: opts.fairnessKey ?? opts.userKey,
+    credentialSlot: credentialSlotOf(entry),
   };
 }
 
@@ -305,9 +318,9 @@ function queueOpts(opts, entry, signal) {
 export function providerCapacitySnapshot(chain = [], now = Date.now()) {
   const routes = (Array.isArray(chain) ? chain : []).map((entry) => {
     const { provider, model } = entry;
-    const open = circuitOpen(provider.id, model, now);
-    const queue = providerQueueStats(provider.id, model);
-    const outcomes = OUTCOMES.get(`${provider.id}:${model}`) || {
+    const open = circuitOpen(provider.id, resolvedModelOf(entry), now, credentialSlotOf(entry));
+    const queue = providerQueueStats(provider.id, resolvedModelOf(entry), credentialSlotOf(entry));
+    const outcomes = OUTCOMES.get(routeKeyOf(entry)) || {
       attempts: 0, successes: 0, failures: 0, quotaFailures: 0,
       busySheds: 0, circuitSkips: 0, lastSuccessAt: null,
       lastFailureAt: null, lastRetryAfterSeconds: null,
@@ -317,11 +330,13 @@ export function providerCapacitySnapshot(chain = [], now = Date.now()) {
     return {
       providerId: provider.id,
       model,
+      resolvedModel: resolvedModelOf(entry),
+      credentialSlot: credentialSlotOf(entry),
       freeTier: entryFreeTier(entry) ?? null,
       premium: entry.premium === true,
       circuitOpen: open,
       retryAfterSeconds: open
-        ? circuitRetryAfterSeconds(provider.id, model, now) : null,
+        ? circuitRetryAfterSeconds(provider.id, resolvedModelOf(entry), now, credentialSlotOf(entry)) : null,
       queue,
       outcomes: { ...outcomes },
       headroom: open ? "circuit_open"
@@ -515,10 +530,10 @@ export async function generateWithFallback(chain, opts) {
   for (let i = 0; i < chain.length; i++) {
     const entry = chain[i];
     const { provider, model, apiKeyOverride } = entry;
-    const routeKey = `${provider.id}:${model}`;
+    const routeKey = routeKeyOf(entry, opts.env); const resolvedModel = resolvedModelOf(entry, opts.env); const slot = credentialSlotOf(entry);
     // Never send the same provider+model twice in one request.
     if (attempted.has(routeKey)) continue;
-    if (circuitOpen(provider.id, model)) {
+    if (circuitOpen(provider.id, resolvedModel, Date.now(), slot)) {
       recordOutcome(entry, "circuit_skip");
       skipped.push(entry);
       continue;
@@ -536,7 +551,7 @@ export async function generateWithFallback(chain, opts) {
     let release = null;
     try {
       release = await acquireProviderSlot(
-        provider.id, model, queueOpts(opts, entry, attempt.signal));
+        provider.id, resolvedModel, queueOpts(opts, entry, attempt.signal));
       const { text } = await provider.generate({
         ...opts,
         messages,
@@ -544,8 +559,9 @@ export async function generateWithFallback(chain, opts) {
         apiKeyOverride,
         signal: attempt.signal,
       });
-      recordCircuit(provider.id, model, true);
+      recordCircuit(provider.id, resolvedModel, true, Date.now(), undefined, slot);
       recordOutcome(entry, "success");
+      release?.report?.({ ok: true });
       return { text, providerId: provider.id, model };
     } catch (err) {
       if (opts.signal?.aborted) throw err;
@@ -576,8 +592,10 @@ export async function generateWithFallback(chain, opts) {
         // tripping the circuit for everyone else.
         recordOutcome(entry, "busy");
       } else {
-        recordCircuit(provider.id, model, false, Date.now(), err);
+        recordCircuit(provider.id, resolvedModel, false, Date.now(), err, slot);
         recordOutcome(entry, "failure", err);
+        release?.report?.({ ok: false, code: err.code,
+          retryAfterSeconds: err.retryAfterSeconds, limitKind: err.limitKind });
       }
       lastError = err;
       pendingBackoffMs = i + 1 < chain.length
@@ -607,9 +625,9 @@ export async function streamWithFallback(chain, opts) {
   for (let i = 0; i < chain.length; i++) {
     const entry = chain[i];
     const { provider, model, apiKeyOverride } = entry;
-    const routeKey = `${provider.id}:${model}`;
+    const routeKey = routeKeyOf(entry, opts.env); const resolvedModel = resolvedModelOf(entry, opts.env); const slot = credentialSlotOf(entry);
     if (attempted.has(routeKey)) continue;
-    if (circuitOpen(provider.id, model)) {
+    if (circuitOpen(provider.id, resolvedModel, Date.now(), slot)) {
       recordOutcome(entry, "circuit_skip");
       skipped.push(entry);
       continue;
@@ -625,7 +643,7 @@ export async function streamWithFallback(chain, opts) {
     let release = null;
     try {
       release = await acquireProviderSlot(
-        provider.id, model, queueOpts(opts, entry, attempt.signal));
+        provider.id, resolvedModel, queueOpts(opts, entry, attempt.signal));
     } catch (err) {
       attempt.cleanup();
       if (opts.signal?.aborted) throw err;
@@ -637,8 +655,8 @@ export async function streamWithFallback(chain, opts) {
       continue;
     }
     let slotHeld = true;
-    const releaseSlot = () => {
-      if (slotHeld) { slotHeld = false; release?.(); }
+    const releaseSlot = (outcome) => {
+      if (slotHeld) { slotHeld = false; release?.(outcome); }
     };
     const iterator = provider
       .stream({ ...opts, messages, model, apiKeyOverride, signal: attempt.signal })
@@ -660,13 +678,24 @@ export async function streamWithFallback(chain, opts) {
       if (timer) clearTimeout(timer);
 
       if (!first.done && first.value) {
-        recordCircuit(provider.id, model, true);
-        recordOutcome(entry, "success");
+        // First chunk is not success: the coordinated outcome is
+        // reported atomically with release when the stream actually
+        // completes (ok), fails (failure), or is abandoned (neutral).
         return {
           firstChunk: first.value,
-          iterator: wrapIterator(iterator, () => {
+          iterator: wrapIterator(iterator, (outcome) => {
             attempt.cleanup();
-            releaseSlot();
+            if (outcome?.ok === true) {
+              recordCircuit(provider.id, resolvedModel, true, Date.now(), undefined, slot);
+              recordOutcome(entry, "success");
+            } else if (outcome?.ok === false) {
+              recordCircuit(provider.id, model, false, Date.now(), outcome.err);
+              recordOutcome(entry, "failure", outcome.err);
+            }
+            releaseSlot(outcome?.ok === undefined ? undefined
+              : { ok: outcome.ok, code: outcome.err?.code,
+                  retryAfterSeconds: outcome.err?.retryAfterSeconds,
+                  limitKind: outcome.err?.limitKind });
           }),
           providerId: provider.id,
           model,
@@ -674,12 +703,12 @@ export async function streamWithFallback(chain, opts) {
       }
       // Stream ended with no text: retryable, try the next provider.
       attempt.cleanup();
-      releaseSlot();
       lastError = enrichRouteMetadata(new ProviderError(
         502,
         "provider_empty_response",
         "The AI provider returned an empty response. Please try again."
       ), entry);
+      releaseSlot({ ok: false, code: lastError.code });
       recordCircuit(provider.id, model, false, Date.now(), lastError);
       recordOutcome(entry, "failure", lastError);
       pendingBackoffMs = 0;
@@ -692,12 +721,19 @@ export async function streamWithFallback(chain, opts) {
         /* ignore */
       }
       attempt.cleanup();
-      releaseSlot();
-      if (opts.signal?.aborted) throw err;
+      if (opts.signal?.aborted) { releaseSlot(); throw err; }
       const failure = timedOut || (isAbortError(err) && attempt.signal.aborted)
         ? timeoutError()
         : err;
       enrichRouteMetadata(failure, entry);
+      // Coordinated outcome: retryable upstream failures trip the
+      // DO circuit; provider-rejected (400/content) stays neutral.
+      releaseSlot(isRetryableProviderError(failure) &&
+        !isProviderRejectedError(failure) && failure.code !== "provider_busy"
+        ? { ok: false, code: failure.code,
+            retryAfterSeconds: failure.retryAfterSeconds,
+            limitKind: failure.limitKind }
+        : undefined);
       if (isProviderRejectedError(failure)) {
         // Pre-first-chunk only (this whole loop is): next provider
         // with a trimmed history, or one trimmed same-provider retry.
@@ -733,20 +769,20 @@ export async function streamWithFallback(chain, opts) {
 
 function wrapIterator(iterator, cleanup) {
   let cleaned = false;
-  const done = () => {
+  const done = (outcome) => {
     if (!cleaned) {
       cleaned = true;
-      cleanup();
+      cleanup(outcome);
     }
   };
   return {
     async next() {
       try {
         const result = await iterator.next();
-        if (result.done) done();
+        if (result.done) done({ ok: true });
         return result;
       } catch (err) {
-        done();
+        done({ ok: false, err });
         throw err;
       }
     },
@@ -754,11 +790,36 @@ function wrapIterator(iterator, cleanup) {
       try {
         return await iterator.return?.(value);
       } finally {
-        done();
+        done(); // client disconnect: neutral, never trips circuit
       }
     },
     [Symbol.asyncIterator]() {
       return this;
     },
   };
+}
+
+
+// Cross-isolate capacity snapshot: coordinator state when the DO
+// binding exists, local snapshot otherwise. Owner/health use only.
+export async function providerCapacitySnapshotAsync(env, chain = [], now = Date.now()) {
+  const local = providerCapacitySnapshot(chain, now);
+  if (!env?.FTEEN_PROVIDER_COORDINATOR) return { ...local, coordinated: false };
+  const routes = await Promise.all(local.routes.map(async (route) => {
+    try {
+      const snap = await coordinatedRouteSnapshot(env, route.providerId, route.resolvedModel || route.model, route.credentialSlot);
+      return snap ? { ...route, ...snap, providerId: route.providerId,
+        model: route.model, freeTier: route.freeTier, premium: route.premium } : route;
+    } catch { return { ...route, coordinatorError: true }; }
+  }));
+  const queued = routes.reduce((n, r) => n + (r.queue?.queued || 0), 0);
+  const circuitOpenCount = routes.filter((r) => r.circuitOpen).length;
+  return { routes, coordinated: true, summary: {
+    routes: routes.length,
+    availableRoutes: routes.length - circuitOpenCount,
+    circuitOpenRoutes: circuitOpenCount,
+    queued,
+    pressure: routes.length && circuitOpenCount === routes.length ? "exhausted"
+      : circuitOpenCount || queued ? "degraded" : "healthy",
+  } };
 }

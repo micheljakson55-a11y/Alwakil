@@ -68,8 +68,16 @@ export async function onRequest({ request, env }) {
   // Origin + throttle above still apply; an absent/expired/forged
   // cookie gets no exemption.
   const existing = await sessionFromRequest(request, env);
+  const requestedGid = body.guestId ?? null;
+  if (requestedGid !== null && !isValidGuestId(requestedGid)) {
+    return errorResponse(400, "invalid_request", '"guestId" is not a valid guest id.');
+  }
+  // Exemption only for renewing the SAME identity. Rebinding to a
+  // different guest (or first-binding an unbound cookie) mints a new
+  // points/fairness identity, so it needs a fresh Turnstile.
+  const sameIdentity = existing && (!requestedGid || requestedGid === existing.gid);
   const turnstileSecret = envString(env, "TURNSTILE_SECRET_KEY");
-  if (turnstileSecret && !existing) {
+  if (turnstileSecret && !sameIdentity) {
     const result = await verifyTurnstile({
       secret: turnstileSecret,
       token: body?.turnstileToken,
@@ -80,10 +88,7 @@ export async function onRequest({ request, env }) {
     }
   }
 
-  const gid = body.guestId ?? null;
-  if (gid !== null && !isValidGuestId(gid)) {
-    return errorResponse(400, "invalid_request", '"guestId" is not a valid guest id.');
-  }
+  const gid = requestedGid;
   // Renewal keeps the same sid (stable daily-quota identity) and gid
   // when the presented cookie is still valid for the same guest.
   const payload = newSessionPayload(Date.now(), {

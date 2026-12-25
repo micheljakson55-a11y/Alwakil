@@ -51,6 +51,13 @@ export const DEFAULT_CONFIG = Object.freeze({
   // operator accepts the extra provider spend per minute. Each claimed
   // task still advances by only one step.
   maxTasksPerTick: 1,
+  // Bounded parallelism when an operator raises maxTasksPerTick or
+  // the queue consumer delivers a batch. Provider slots remain the
+  // real capacity gate; this only stops one long step serialising
+  // every other user's background work behind it.
+  maxConcurrentTasks: 4,
+  maxConcurrentTasksPerUser: 1,
+  queueConcurrency: 4,
   maxScanKeys: 1000, // bound one tick's KV list scan
   leaseMs: 180_000, // > fetch timeout, so a live step is never stolen
   fetchTimeoutMs: 110_000,
@@ -1051,9 +1058,46 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   return { key, outcome: merged.status, stepIndex, nextStep: next };
 }
 
+export function taskUserFromKey(key) {
+  const parts = String(key || "").split(":");
+  return parts.length >= 3 ? parts[1] : "unknown";
+}
+
+export function selectFairCandidates(candidates, cfg = {}) {
+  const limit = Math.max(0, cfg.maxTasksPerTick ?? DEFAULT_CONFIG.maxTasksPerTick);
+  if (!limit) return [];
+  // Round-robin across users (oldest-due order inside each user), then
+  // work-conserving: if only one user has work, remaining slots fill
+  // with that user's tasks instead of idling. Provider-slot fairness
+  // downstream remains the hard per-user capacity gate.
+  const byUser = new Map();
+  for (const candidate of candidates) {
+    const user = taskUserFromKey(candidate.key);
+    if (!byUser.has(user)) byUser.set(user, []);
+    byUser.get(user).push(candidate);
+  }
+  const queues = [...byUser.values()];
+  const selected = [];
+  let progressed = true;
+  while (selected.length < limit && progressed) {
+    progressed = false;
+    for (const queue of queues) {
+      if (selected.length >= limit) break;
+      const candidate = queue.shift();
+      if (candidate) { selected.push(candidate); progressed = true; }
+    }
+  }
+  return selected;
+}
+
 // ------------------------------------------------------------------ tick
 let tickInFlight = false;
 export async function runTick(opts = {}) {
+  // Cron scans stay single-flight per isolate (duplicate candidate
+  // scans waste KV reads and race claims). Queue deliveries name one
+  // exact task key, so they may run concurrently; the per-task lease
+  // + deterministic idempotency key remain the duplicate guards.
+  if (opts.onlyKey) return runTickInner(opts);
   if (tickInFlight) return { scanned: 0, executed: 0, skipped: { overlap: 1 }, outcomes: [] };
   tickInFlight = true;
   try { return await runTickInner(opts); } finally { tickInFlight = false; }
@@ -1196,22 +1240,26 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
     candidates.push({ key, task, plan, stepIndex: chosenIndex, due, taskCfg });
   }
 
-  // Oldest-due first (fairness); one step per claimed task this tick.
+  // Oldest-due first, round-robin across users so one user's backlog
+  // cannot fill every execution slot; one step per claimed task.
   candidates.sort((a, b) => a.due - b.due || a.key.localeCompare(b.key));
-  for (const candidate of candidates.slice(0, Math.max(0, cfg.maxTasksPerTick))) {
-    const { taskCfg, ...rest } = candidate;
-    const result = await executeClaimed({
-      kv,
-      fetchImpl,
-      ...rest,
-      ownerId: owner,
-      now,
-      nowFn,
-      config: taskCfg || cfg,
-    });
-    summary.outcomes.push(result);
-    if (result.outcome !== "lease_lost") summary.executed += 1;
-  }
+  const selected = selectFairCandidates(candidates, cfg);
+  const concurrency = Math.max(1, Math.min(
+    cfg.maxConcurrentTasks || 1, selected.length || 1));
+  let cursor = 0;
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (cursor < selected.length) {
+      const candidate = selected[cursor++];
+      const { taskCfg, ...rest } = candidate;
+      const result = await executeClaimed({
+        kv, fetchImpl, ...rest, ownerId: owner, now, nowFn,
+        config: taskCfg || cfg,
+      });
+      summary.outcomes.push(result);
+      if (result.outcome !== "lease_lost") summary.executed += 1;
+    }
+  });
+  await Promise.all(workers);
   return summary;
 }
 
@@ -1224,9 +1272,15 @@ function configFromEnv(env = {}) {
   return {
     chatApiUrl: env.CHAT_API_URL || DEFAULT_CHAT_API_URL,
     maxTasksPerTick: num(env.MAX_TASKS_PER_TICK, DEFAULT_CONFIG.maxTasksPerTick),
+    maxConcurrentTasks: num(env.MAX_CONCURRENT_TASKS, DEFAULT_CONFIG.maxConcurrentTasks),
+    maxConcurrentTasksPerUser: num(env.MAX_CONCURRENT_TASKS_PER_USER, DEFAULT_CONFIG.maxConcurrentTasksPerUser),
+    queueConcurrency: num(env.QUEUE_CONCURRENCY, DEFAULT_CONFIG.queueConcurrency),
     maxScanKeys: num(env.MAX_SCAN_KEYS, DEFAULT_CONFIG.maxScanKeys),
-    leaseMs: num(env.LEASE_MS, DEFAULT_CONFIG.leaseMs),
     fetchTimeoutMs: num(env.FETCH_TIMEOUT_MS, DEFAULT_CONFIG.fetchTimeoutMs),
+    // Lease must outlive the fetch it guards, or another tick steals
+    // the step mid-execution and side effects duplicate.
+    leaseMs: Math.max(num(env.LEASE_MS, DEFAULT_CONFIG.leaseMs),
+      num(env.FETCH_TIMEOUT_MS, DEFAULT_CONFIG.fetchTimeoutMs) + 30_000),
     maxAttempts: num(env.MAX_ATTEMPTS, DEFAULT_CONFIG.maxAttempts),
     retryBaseMs: num(env.RETRY_BASE_MS, DEFAULT_CONFIG.retryBaseMs),
     backgroundToken: env.FATEEN_BACKGROUND_TOKEN || "",
@@ -1235,15 +1289,41 @@ function configFromEnv(env = {}) {
 
 export default {
   async queue(batch, env, ctx) {
-    for (const msg of batch.messages) {
-      try {
-        const onlyKey = msg.body?.guestId && msg.body?.taskId ? `task:${msg.body.guestId}:${msg.body.taskId}` : undefined;
-        const summary = await runTick({ kv: env.FATEEN_KV, config: configFromEnv(env), onlyKey });
-        const pending = summary.outcomes.some((o) => o.outcome === "pending");
-        if (pending && env.TASK_QUEUE) await env.TASK_QUEUE.send(msg.body);
-        msg.ack();
-      } catch (err) { msg.retry(); }
-    }
+    const cfg = configFromEnv(env);
+    const messages = [...batch.messages];
+    let cursor = 0;
+    const workers = Array.from({
+      length: Math.max(1, Math.min(cfg.queueConcurrency || 1, messages.length || 1)),
+    }, async () => {
+      while (cursor < messages.length) {
+        const msg = messages[cursor++];
+        try {
+          if (!msg.body?.guestId || !msg.body?.taskId) {
+            msg.ack(); // malformed: drop, never fall through to full scan
+            continue;
+          }
+          const onlyKey = `task:${msg.body.guestId}:${msg.body.taskId}`;
+          const summary = await runTick({ kv: env.FATEEN_KV, config: cfg, onlyKey });
+          if (summary.skipped?.overlap) {
+            msg.retry({ delaySeconds: 15 }); // lost wakeup if acked
+            continue;
+          }
+          const pending = summary.outcomes.some((o) => o.outcome === "pending");
+          if (pending && env.TASK_QUEUE) {
+            // Backpressure: next step requeues with delay instead of
+            // one task monopolizing queue concurrency step-after-step.
+            await env.TASK_QUEUE.send(msg.body, { delaySeconds: 5 });
+          }
+          msg.ack();
+        } catch (err) {
+          // Bounded retry delay: transient KV/provider pressure backs
+          // off instead of hot-looping; max_retries + DLQ bound it.
+          const attempts = Number(msg.attempts) || 1;
+          msg.retry({ delaySeconds: Math.min(300, 15 * 2 ** Math.min(attempts, 5)) });
+        }
+      }
+    });
+    await Promise.all(workers);
   },
   async scheduled(event, env, ctx) {
     const tick = runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) })

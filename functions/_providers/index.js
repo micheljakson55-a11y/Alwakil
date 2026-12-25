@@ -29,6 +29,7 @@ export {
   generateWithFallback,
   isRetryableProviderError,
   providerCapacitySnapshot,
+  providerCapacitySnapshotAsync,
   streamWithFallback,
 } from "./router.js";
 

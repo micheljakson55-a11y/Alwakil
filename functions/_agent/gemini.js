@@ -11,11 +11,11 @@ import { buildGeminiPayload, extractGeminiText, resolveGeminiModel } from "../_p
 import { sanitizeContents } from "./context.js";
 import {
   ProviderError,
-  acquireProviderSlot,
   combinedSignal,
   isAbortError,
   providerErrorFromResponse,
 } from "../_providers/shared.js";
+import { acquireProviderSlot } from "../_providers/slots.js";
 
 export { ProviderError };
 
@@ -194,7 +194,7 @@ export async function callGeminiAgent(opts) {
     // Fail fast without consuming a queue slot.
     return callGeminiAgentUpstream(opts);
   }
-  const release = await acquireProviderSlot("gemini", model || "default", {
+  const release = await acquireProviderSlot("gemini", resolveGeminiModel(model, env) || "default", {
     signal,
     env,
     maxConcurrent: opts.maxConcurrent,
@@ -207,9 +207,16 @@ export async function callGeminiAgent(opts) {
     // Opaque per-user fairness bucket (hashed in shared.js); the
     // caller wires the signed-in/guest identity through here.
     fairnessKey: opts.fairnessKey ?? opts.userKey,
+    credentialSlot: apiKeyOverride ? "pro" : "primary",
   });
   try {
-    return await callGeminiAgentUpstream(opts);
+    const result = await callGeminiAgentUpstream(opts);
+    release.report?.({ ok: true });
+    return result;
+  } catch (err) {
+    if (!signal?.aborted) release.report?.({ ok: false, code: err?.code,
+      retryAfterSeconds: err?.retryAfterSeconds, limitKind: err?.limitKind });
+    throw err;
   } finally {
     release();
   }

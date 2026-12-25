@@ -470,7 +470,7 @@ test("capacity snapshot: headroom and pressure without secrets", () => {
   let snap = providerCapacitySnapshot(chain);
   assert.equal(snap.summary.pressure, "healthy");
   assert.ok(snap.summary.freeRoutes >= 4);
-  recordCircuit("gemini", "gemini-flash-lite-latest", false, Date.now(),
+  recordCircuit("gemini", snap.routes[0].resolvedModel, false, Date.now(),
     { code: "provider_quota_exceeded", retryAfterSeconds: 3600 });
   snap = providerCapacitySnapshot(chain);
   assert.equal(snap.summary.pressure, "degraded");

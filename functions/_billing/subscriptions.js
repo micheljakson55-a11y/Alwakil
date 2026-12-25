@@ -254,7 +254,13 @@ const ownerLocks = new Map();
 function withOwnerLock(ownerId, fn) {
   const prior = ownerLocks.get(ownerId) || Promise.resolve();
   const run = prior.then(fn, fn);
-  ownerLocks.set(ownerId, run.catch(() => {}));
+  const tail = run.catch(() => {});
+  ownerLocks.set(ownerId, tail);
+  // Prune settled tails so a long-lived isolate does not retain one
+  // entry per owner forever (only if nobody queued behind us).
+  tail.then(() => {
+    if (ownerLocks.get(ownerId) === tail) ownerLocks.delete(ownerId);
+  });
   return run;
 }
 

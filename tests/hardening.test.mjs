@@ -729,7 +729,7 @@ test("v5.1.1 rotation: previous secret accepted, new secret issues", async () =>
   });
 });
 
-test("session regression: valid cookie renews/rebinds without fresh Turnstile; forged does not", async () => {
+test("session regression: valid cookie renews same identity without Turnstile; rebind/forged require it", async () => {
   const secret = "s".repeat(40);
   const env = { SESSION_SECRET: secret, TURNSTILE_SECRET_KEY: "ts-secret" };
   let verifyCalls = 0;
@@ -738,11 +738,13 @@ test("session regression: valid cookie renews/rebinds without fresh Turnstile; f
     const rebound = await sessionEndpoint({
       request: sessionReq({ guestId: "guest-new-000001" }, { cookie: old }), env,
     });
-    assert.equal(rebound.status, 200, "valid existing session rebinds after identity change");
-    const cookie = rebound.headers.get("set-cookie").split(";")[0];
+    assert.equal(rebound.status, 403, "rebind to a new identity needs fresh Turnstile");
+    const renewed = await sessionEndpoint({ request: sessionReq({ guestId: "guest-old-000001" }, { cookie: old }), env });
+    assert.equal(renewed.status, 200, "same-identity renewal needs no fresh challenge");
+    const cookie = renewed.headers.get("set-cookie").split(";")[0];
     const payload = JSON.parse(Buffer.from(cookie.split("=")[1].split(".")[0], "base64url").toString());
-    assert.equal(payload.gid, "guest-new-000001");
-    assert.equal(verifyCalls, 0, "no fresh Turnstile challenge for a valid session");
+    assert.equal(payload.gid, "guest-old-000001");
+    assert.equal(verifyCalls, 0, "rebind without a token fails before siteverify");
 
     const forged = await sessionCookie("wrong-secret", newSessionPayload(Date.now(), { gid: "guest-old-000001" }));
     const refused = await sessionEndpoint({
