@@ -266,3 +266,20 @@ backlog #4 (continuation) unless Hark severity reorders it.
   and dev/start/build script changes (Cloudflare Pages stack unchanged).
 - Verified: npm test 731/731, npm run check + check:tests clean,
   stamped v72. Points stay disabled.
+
+## Cycle 2026-12-26 02:24 +03 (owner mission) — API ecosystem assessment + keyless tools, v73
+- Assessed full API/service ecosystem vs existing architecture;
+  docs/api-ecosystem-assessment.md (P1/P2/P3, dated sources, owner-key
+  list). Headlines: Z.AI GLM Flash only new LLM lane worth adding
+  (owner free key); NVIDIA/Cohere/SambaNova/Cerebras free = trial/
+  non-production, rejected; Tavily+Exa+Firecrawl search pools (owner
+  free keys); pgvector on Supabase for semantic memory; Groq Whisper
+  for voice; Jina free non-commercial, Google Maps billing-required.
+- Implemented keyless public-data tools (no key/card/spend):
+  get_weather (Open-Meteo, attribution; NON-COMMERCIAL free tier —
+  must switch before monetisation), convert_currency (Frankfurter v2
+  central-bank rates incl. SAR), lookup_reference (Crossref/Open
+  Library/arXiv/Hacker News). Intent-gated in tool-selection (ar/en),
+  read-only, untrusted output, SSRF-safe fetch, honest not-found.
+- Verified: live probes (Riyadh weather ar, USD→SAR 3.75, Crossref,
+  arXiv) + tests/public-data.test.mjs. Full suite/check in PR.

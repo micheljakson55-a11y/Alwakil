@@ -52,12 +52,12 @@ function geminiFunctionCall(name, args) {
 test("registry: enabled tools declared, disabled adapters honest", async () => {
   assert.deepEqual(
     enabledTools({}).map((t) => t.name),
-    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project", "get_weather", "convert_currency", "lookup_reference"]
   );
   const declarations = geminiFunctionDeclarations({});
   assert.deepEqual(
     declarations.map((d) => d.name),
-    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]
+    ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project", "get_weather", "convert_currency", "lookup_reference"]
   );
   // additionalProperties is our bookkeeping, stripped for Gemini.
   assert.equal(declarations[0].parameters.additionalProperties, undefined);
@@ -368,7 +368,7 @@ test("agent: Gemini tool loop feeds untrusted results back, emits events", async
       if (modelCalls === 1) {
         // Tools are declared; disabled adapters are not.
         const names = requests[0].tools[0].functionDeclarations.map((d) => d.name);
-        assert.deepEqual(names, ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project"]);
+        assert.deepEqual(names, ["web_search", "fetch_page", "create_file", "create_project", "write_code", "execute_code", "read_execution_output", "inspect_errors", "run_tests", "export_project", "get_weather", "convert_currency", "lookup_reference"]);
         return geminiFunctionCall("web_search", { query: "Riyadh weather" });
       }
       return geminiReply([{ text: "Sunny. Source: https://example.com/riyadh" }]);
