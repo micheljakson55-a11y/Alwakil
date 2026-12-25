@@ -194,7 +194,7 @@ export async function callGeminiAgent(opts) {
     // Fail fast without consuming a queue slot.
     return callGeminiAgentUpstream(opts);
   }
-  const release = await acquireProviderSlot("gemini", model || "default", {
+  const release = await acquireProviderSlot("gemini", resolveGeminiModel(model, env) || "default", {
     signal,
     env,
     maxConcurrent: opts.maxConcurrent,
@@ -207,6 +207,7 @@ export async function callGeminiAgent(opts) {
     // Opaque per-user fairness bucket (hashed in shared.js); the
     // caller wires the signed-in/guest identity through here.
     fairnessKey: opts.fairnessKey ?? opts.userKey,
+    credentialSlot: apiKeyOverride ? "pro" : "primary",
   });
   try {
     const result = await callGeminiAgentUpstream(opts);

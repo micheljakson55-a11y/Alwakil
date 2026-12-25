@@ -64,7 +64,7 @@ export async function acquireProviderSlot(providerId, model, opts = {}) {
   const binding = coordinatorBinding(opts.env);
   if (!binding) return acquireLocalSlot(providerId, model, opts);
   const limits = providerPressureLimits(opts.env, opts);
-  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model)));
+  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model, opts.credentialSlot)));
   const ticketId = newTicketId();
   const payload = {
     ticketId,
@@ -140,9 +140,9 @@ export async function acquireProviderSlot(providerId, model, opts = {}) {
   return release;
 }
 
-export async function coordinatedRouteSnapshot(env, providerId, model) {
+export async function coordinatedRouteSnapshot(env, providerId, model, credentialSlot) {
   const binding = coordinatorBinding(env);
   if (!binding) return null;
-  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model)));
+  const stub = binding.get(binding.idFromName(providerQueueKey(providerId, model, opts.credentialSlot)));
   return coordinatorCall(stub, "/snapshot", {});
 }

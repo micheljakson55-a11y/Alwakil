@@ -441,21 +441,21 @@ export const PROVIDER_QUEUE_MAX_PER_USER_DEFAULT = 4;
 const PROVIDER_QUEUES = new Map();
 let anonBucketCounter = 0;
 
-export function providerQueueKey(providerId, model) {
-  return `${providerId}:${model || "default"}`;
+export function providerQueueKey(providerId, model, credentialSlot) {
+  return `${providerId}:${credentialSlot || "primary"}:${model || "default"}`;
 }
 
 // FNV-1a hash: fairness buckets need stability, not the raw user id.
 export function fairnessBucket(fairnessKey) {
   if (fairnessKey == null || fairnessKey === "") {
-    anonBucketCounter += 1;
-    return `anon:${anonBucketCounter}`;
+    // Globally unique: a per-isolate counter collides in the DO.
+    return `anon:${globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${++anonBucketCounter}-${Math.random().toString(36).slice(2)}`}`;
   }
   const text = String(fairnessKey);
-  let hash = 0x811c9dc5;
+  let hash = 0xcbf29ce484222325n;
   for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
+    hash ^= BigInt(text.charCodeAt(i));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
   }
   return `u:${hash.toString(36)}`;
 }
@@ -515,13 +515,13 @@ function abortReason(signal) {
 // timeout / full queue (global or per-user).
 export function acquireProviderSlot(providerId, model, {
   signal, env, maxConcurrent, maxConcurrentPerUser, queueTimeoutMs,
-  maxQueue, maxQueuePerUser, freeTier, paid, fairnessKey, userKey,
+  maxQueue, maxQueuePerUser, freeTier, paid, fairnessKey, userKey, credentialSlot,
 } = {}) {
   const limits = providerPressureLimits(env, {
     maxConcurrent, maxConcurrentPerUser, queueTimeoutMs, maxQueue,
     maxQueuePerUser, freeTier, paid,
   });
-  const key = providerQueueKey(providerId, model);
+  const key = providerQueueKey(providerId, model, credentialSlot);
   const bucket = fairnessBucket(fairnessKey ?? userKey);
   let entry = PROVIDER_QUEUES.get(key);
   if (!entry) {
@@ -645,8 +645,8 @@ export async function withProviderSlot(providerId, model, opts, fn) {
 }
 
 // Monitoring shape: counts only, never user keys or secrets.
-export function providerQueueStats(providerId, model) {
-  const entry = PROVIDER_QUEUES.get(providerQueueKey(providerId, model));
+export function providerQueueStats(providerId, model, credentialSlot) {
+  const entry = PROVIDER_QUEUES.get(providerQueueKey(providerId, model, credentialSlot));
   if (!entry) return { active: 0, queued: 0, users: 0, maxConcurrent: null };
   const queuedUsers = new Set(
     entry.waiters.filter((w) => !w.settled).map((w) => w.bucket));
