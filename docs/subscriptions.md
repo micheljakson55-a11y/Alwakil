@@ -23,8 +23,8 @@ entry (`billing:ledger:*` in FATEEN_KV, 400-day TTL).
 
 Temporary testing switch: set `FTEEN_POINTS_DISABLED=1` on the Pages
 project and the `fateen-tasks` worker to allow work without point
-reservation, settlement, blocking, scheduled-task charging, or the
-legacy daily request quota. Existing balances and ledger records are
+reservation, settlement, blocking, or scheduled-task charging. The
+daily request cap (`DAILY_LIMIT`/`DAILY_IP_LIMIT`) stays enforced. Existing balances and ledger records are
 not changed. Remove the variable or set it to `0` on both to restore
 normal enforcement.
 
