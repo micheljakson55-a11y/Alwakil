@@ -116,3 +116,6 @@ LOG_SINK_TOKEN=                  # optional Bearer token for the collector
 LOG_SINK_SAMPLE=                 # 0..1 sampling for ok lines (errors always sent), default 1
 AGENT_MODEL_COMPLEX=             # e.g. gemini-2.5-flash for multi-step/tool tasks (default: keep flash-lite)
 AGENT_MODEL_SIMPLE=              # optional model for simple chat (default: keep flash-lite)
+
+# Agent reliability runtime (2026-12-25)
+FATEEN_MANIFEST_WRITE_MODE=      # optional: coalesce (default, KV 1 write/s/key safe) | strict (old per-commit puts, debug only)
