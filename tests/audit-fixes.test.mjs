@@ -139,7 +139,7 @@ test("retry idempotency stable; failed prompt not replayed", () => {
 
 test("partial persist, hidden drain, truncated + timeouts", () => {
   for (const needle of ["persistPartial", "document.hidden",
-    "sawDone", "stream_truncated", "withTimeoutSignal(signal, 90000)",
+    "sawDone", "stream_truncated", "withTimeoutSignal(signal, 180000)",
     "idle timeout"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }
@@ -159,13 +159,13 @@ test("storage quota notice; message identity minted once", () => {
   assert.ok(app.includes('m.id = "msg-"'));
 });
 
-test("SW versioned precache + legal cache + version unified v61", () => {
+test("SW versioned precache + legal cache + version unified v62", () => {
   for (const needle of ['"/privacy.html"', '"/terms.html"',
-    '"/app.js?v=61"', '"/core-ui.js?v=61"', "alwakil-shell-v61",
+    '"/app.js?v=62"', '"/core-ui.js?v=62"', "alwakil-shell-v62",
     'url.pathname === "/" ? "/index.html" : url.pathname']) {
     assert.ok(sw.includes(needle), `sw missing ${needle}`);
   }
-  assert.ok(html.includes("Fteen · v61"));
+  assert.ok(html.includes("Fteen · v62"));
   assert.ok(!html.includes("?v=23") && !html.includes("?v=52"));
 });
 

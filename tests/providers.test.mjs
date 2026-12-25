@@ -453,7 +453,7 @@ test("paid capacity fallback: explicit activation, after free, privacy-safe", ()
   const att = buildProviderChain(
     { ...env, FTEEN_PAID_CAPACITY_FALLBACK: "1" },
     { primaryModel: "gemini-flash-lite-latest", hasAttachments: true });
-  assert.deepEqual(att.map((e) => e.provider.id), ["gemini", "claude", "gemini"]);
+  assert.deepEqual(att.map((e) => e.provider.id), ["gemini", "gemini", "gemini", "claude", "gemini"]);
   // Zero-spend wins over both paid flags.
   const zero = buildProviderChain(
     { ...env, FTEEN_PAID_CAPACITY_FALLBACK: "1", FTEEN_ZERO_SPEND: "1" },

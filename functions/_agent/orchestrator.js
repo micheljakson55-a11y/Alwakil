@@ -2025,6 +2025,26 @@ export async function runAgent(opts = {}) {
             if (modelContent) contents = [...contents, modelContent];
             contents = [...contents, { role: "user", parts: responseParts }];
 
+            // Capacity: a presented decision card IS the result.
+            // When present_decision is the only tool that ran, the
+            // extra model round that used to narrate it is cut —
+            // one call per decision turn instead of two, and the
+            // card can no longer be swallowed by a quota failure
+            // on the narration round.
+            const onlyDecision = Array.isArray(task.decisionCards) &&
+              task.decisionCards.length > 0 &&
+              task.steps.every((st) => (st.tools || [])
+                .every((t) => t.name === "present_decision"));
+            if (onlyDecision) {
+              const ar = /[\u0600-\u06FF]/.test(lastUser);
+              finalText = (reply.text || "").trim() || (ar
+                ? "جهّزت لك الخيارات — اختر ما يناسبك:"
+                : "I prepared your options — pick what suits you:");
+              stepRecord.status = "completed";
+              emit({ event: "step", status: "completed", step, phase: "decision" });
+              save();
+              break;
+            }
             stalledSteps = progress ? 0 : stalledSteps + 1;
             task.loopGuard.stalledSteps =
               Math.max(task.loopGuard.stalledSteps, stalledSteps);

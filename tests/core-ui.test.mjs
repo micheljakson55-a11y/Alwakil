@@ -258,7 +258,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
   const css = read("styles.css");
   const sw = read("sw.js");
   // Script order: core-ui before app, both deferred.
-  assert.ok(html.indexOf('src="core-ui.js?v=61"') < html.indexOf('src="app.js?v=61"'));
+  assert.ok(html.indexOf('src="core-ui.js?v=62"') < html.indexOf('src="app.js?v=62"'));
   for (const id of ["searchBtn", "searchPanel", "searchInput",
                     "searchResults", "emptyGreeting"]) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
@@ -288,7 +288,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     "CORE.htmlPreviewDocument(state.content)",
     "CORE.signedArtifactFetchUrl(artifact, location.origin)",
     "fetchHtmlArtifactSource", "artifactRunPreview", "artifactSource",
-    'frame.src = "/preview?v=61"', "fteen-html-preview"]) {
+    'frame.src = "/preview?v=62"', "fteen-html-preview"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }
   // Exactly one sandbox token, ever: allow-scripts. Anything else
@@ -308,8 +308,8 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     assert.ok(css.includes(cls), `css missing ${cls}`);
   }
   // SW bumped and precaches the new shell script.
-  assert.match(sw, /alwakil-shell-v61/);
-  assert.ok(sw.includes('"/core-ui.js?v=61"'));
+  assert.match(sw, /alwakil-shell-v62/);
+  assert.ok(sw.includes('"/core-ui.js?v=62"'));
 });
 
 test("quiet progress labels and goals summary", () => {
@@ -335,7 +335,7 @@ test("isolated preview shell: own CSP, nested sandbox, no app origin", async () 
   assert.match(csp, /script-src 'self' 'unsafe-inline'/);
   assert.match(csp, /connect-src 'none'/);
   assert.match(csp, /frame-ancestors 'self'/);
-  assert.match(await res.text(), /preview\.js\?v=61/);
+  assert.match(await res.text(), /preview\.js\?v=62/);
   const shell = readFileSync(new URL("../preview.js", import.meta.url), "utf8");
   assert.match(shell, /setAttribute\("sandbox", "allow-scripts"\)/);
   assert.ok(!shell.includes("allow-same-origin"));

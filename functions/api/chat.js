@@ -794,7 +794,7 @@ function sseResponse(firstChunk, iterator, log) {
 // request-shape failures (e.g. function calling rejected) retry plain
 // Gemini first. With attachments the chain is Gemini-only, so quota
 // failures have no fallback and surface as attachments_unavailable.
-function fallbackChainForAgentError(chain, err) {
+function fallbackChainForAgentError(chain, err, env) {
   if (err?.code === "content_blocked") return [];
   const skipGeminiCodes = new Set([
     "provider_quota_exceeded",
@@ -806,7 +806,12 @@ function fallbackChainForAgentError(chain, err) {
     "agent_timeout",
   ]);
   if (skipGeminiCodes.has(err?.code)) {
-    return chain.filter((entry) => entry.provider.id !== "gemini");
+    // Per-model quotas: only the Gemini model that just failed is
+    // skipped; the other reviewed Gemini free models keep their
+    // own buckets and stay in the plain fallback chain.
+    const failed = err?.model || err?.resolvedModel || null;
+    return chain.filter((entry) => entry.provider.id !== "gemini" ||
+      (failed && resolveGeminiModel(entry.model, env) !== failed));
   }
   return chain;
 }
@@ -873,6 +878,7 @@ export async function tryStrippedRescue(env, parsed, privacy, opts = {}) {
       messages: [{ role: "user", content: last.slice(0, 6000) }],
       attachments: [],
       maxTokens: 1024,
+      waitBudgetMs: undefined,
       signal: opts.signal,
       userKey: opts.userKey,
     });
@@ -1436,7 +1442,7 @@ async function agentStreamingResponse({
     return errorResponse(499, "client_disconnected", "The client disconnected.");
   }
   if (err?.preToolFailure) {
-    const fallbackChain = fallbackChainForAgentError(chain, err);
+    const fallbackChain = fallbackChainForAgentError(chain, err, env);
     if (fallbackChain.length > 0 && fileDeliverable) {
       // File deliverable: buffer the plain fallback instead of
       // streaming it, so HTML/code is packaged into an artifact
@@ -2163,6 +2169,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     messages: trimMessagesForRetry(parsed.messages, { budgetChars: 48_000 }),
     attachments: parsed.attachments,
     signal: request.signal,
+    // Per-minute free buckets refill fast: wait inside the request
+    // (calm thinking state) instead of erroring on message two.
+    waitBudgetMs: undefined, // router default (75s); env FTEEN_PROVIDER_WAIT_MS overrides
     // Fair-queue identity: server-verified only (signed session for
     // foreground, verified task owner for background), hashed inside
     // the provider gate and never logged/exposed. The body's guestId
@@ -2306,7 +2315,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
       if (err?.preToolFailure) {
-        const fallbackChain = fallbackChainForAgentError(chain, err);
+        const fallbackChain = fallbackChainForAgentError(chain, err, env);
         if (fallbackChain.length > 0) {
           try {
             const result = await generateWithFallback(fallbackChain, plainOpts);
@@ -2491,7 +2500,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       "provider_empty_response",
       "provider_stream_failed",
     ]);
-    if (chain.length === 1 && legacyRetryCodes.has(err?.code)) {
+    if (chain.length >= 1 && chain.every((e) => e.provider.id === chain[0].provider.id) && legacyRetryCodes.has(err?.code)) {
       // Legacy single-provider behavior: streaming failed before the
       // first chunk, so one non-streaming attempt answered as JSON.
       // Quota/config/model errors are excluded: a generate call would

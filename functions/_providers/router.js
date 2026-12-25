@@ -48,9 +48,11 @@ import { groqProvider } from "./groq.js";
 import { openRouterProvider } from "./openrouter.js";
 import { metaProvider } from "./meta.js";
 import { cloudflareAiProvider } from "./cloudflare-ai.js";
+import { EXTRA_PROVIDERS, extraProvidersEnabled } from "./extra-providers.js";
 import {
   CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_HEAVY_MODEL,
-  CLOUDFLARE_AI_MODELS, GROQ_MODELS, META_ECONOMY_MODEL,
+  CLOUDFLARE_AI_MODELS, GEMINI_FREE_ROTATION_MODELS, GROQ_MODELS,
+  META_ECONOMY_MODEL,
   META_HEAVY_MODEL, META_PRO_MODEL, OPENROUTER_FREE_MODELS,
   envFlagOn, paidModelsEnabled,
 } from "./catalog.js";
@@ -181,7 +183,21 @@ function recordOutcome(entry, kind, err) {
   if (kind === "circuit_skip") o.circuitSkips += 1;
   OUTCOMES.set(key, o);
 }
-export function resetCircuitsForTests() { CIRCUIT.clear(); OUTCOMES.clear(); }
+export function resetCircuitsForTests() { CIRCUIT.clear(); OUTCOMES.clear(); ROTATION.clear(); }
+
+// Per-provider model rotation (in-isolate): free limits are largely
+// per model, so consecutive requests start on different models of
+// the same provider instead of draining the first model's per-minute
+// bucket while its siblings sit idle. Env-pinned models stay first.
+const ROTATION = new Map();
+export function rotateModels(key, models) {
+  const list = [...models];
+  if (list.length < 2) return list;
+  const n = ROTATION.get(key) || 0;
+  ROTATION.set(key, n + 1);
+  const start = n % list.length;
+  return [...list.slice(start), ...list.slice(0, start)];
+}
 
 function entryFreeTier(entry) {
   return entry?.free === true ? true
@@ -422,6 +438,9 @@ export function buildProviderChain(env, {
   if (hasAttachments) {
     if (!sensitive && geminiFreeAllowed) {
       push(geminiProvider, primaryModel, { free: true });
+      for (const model of GEMINI_FREE_ROTATION_MODELS) {
+        if (model !== primaryModel) push(geminiProvider, model, { free: true });
+      }
       // Free Gemini exhausted -> paid file-capable routes instead
       // of a visible limit, when capacity fallback is enabled.
       pushPaidCapacityFallback({ attachments: true });
@@ -446,30 +465,54 @@ export function buildProviderChain(env, {
 
   if (geminiFreeAllowed) {
     push(geminiProvider, primaryModel, { free: true });
+    // Separate per-model free quotas: the other reviewed Gemini
+    // free models are real extra routes when the primary model's
+    // minute/day bucket is exhausted (same privacy gate).
+    for (const model of GEMINI_FREE_ROTATION_MODELS) {
+      if (model !== primaryModel) push(geminiProvider, model, { free: true });
+    }
   }
   // Privacy-safe free core (ZDR/no-training routes).
-  push(cloudflareAiProvider, heavy
-    ? CLOUDFLARE_AI_HEAVY_MODEL : CLOUDFLARE_AI_DEFAULT_MODEL, { free: true });
-  const groqFirst = groqProvider.resolveModel(env);
-  for (const model of [groqFirst,
-    ...GROQ_MODELS.filter((m) => m !== groqFirst)]) {
-    push(groqProvider, model, { free: true });
-  }
-  if (heavy) {
-    push(cloudflareAiProvider, CLOUDFLARE_AI_DEFAULT_MODEL, { free: true });
-  } else {
-    // Second privacy-safe Cloudflare model as a deeper free route:
-    // model-level capacity failures degrade here before OpenRouter's
-    // small shared daily budget is touched.
-    push(cloudflareAiProvider, CLOUDFLARE_AI_MODELS[2], { free: true });
+  const cfModels = heavy
+    ? [CLOUDFLARE_AI_HEAVY_MODEL, CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_MODELS[2]]
+    : rotateModels("cloudflare-ai",
+        [CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_MODELS[2], CLOUDFLARE_AI_MODELS[3]]);
+  push(cloudflareAiProvider, cfModels[0], { free: true });
+  const groqPinned = typeof env?.GROQ_MODEL === "string" && env.GROQ_MODEL.trim();
+  const groqOrder = groqPinned
+    ? [groqProvider.resolveModel(env),
+        ...GROQ_MODELS.filter((m) => m !== groqProvider.resolveModel(env))]
+    : rotateModels("groq", GROQ_MODELS);
+  for (const model of groqOrder) push(groqProvider, model, { free: true });
+  // Deeper privacy-safe Cloudflare models before OpenRouter's small
+  // shared daily budget is touched.
+  for (const model of cfModels.slice(1)) {
+    push(cloudflareAiProvider, model, { free: true });
   }
   if (!nonStandard) {
-    // Two exact free models: enough fallback without burning the
-    // shared 50/day free-model budget on a long failure parade.
-    const first = openRouterProvider.resolveModel(env);
-    push(openRouterProvider, first, { free: true });
-    const second = OPENROUTER_FREE_MODELS.find((m) => m !== first);
-    if (second) push(openRouterProvider, second, { free: true });
+    // Rotated exact free models: upstream per-model 429s are
+    // common on :free routes, so several models ride in the chain
+    // and consecutive requests start on different ones. The shared
+    // 50/day account budget still caps total attempts; circuits
+    // stop re-burning a model that just refused.
+    const orPinned = typeof env?.OPENROUTER_MODEL === "string" &&
+      env.OPENROUTER_MODEL.trim();
+    const orOrder = orPinned
+      ? [openRouterProvider.resolveModel(env),
+          ...OPENROUTER_FREE_MODELS.filter(
+            (m) => m !== openRouterProvider.resolveModel(env))]
+      : rotateModels("openrouter", OPENROUTER_FREE_MODELS);
+    for (const model of orOrder.slice(0, 6)) {
+      push(openRouterProvider, model, { free: true });
+    }
+  }
+  if (!nonStandard && extraProvidersEnabled(env)) {
+    // Evaluation-only routes (terms bar free production use):
+    // key + explicit owner flag required, standard class only,
+    // behind every production free route.
+    for (const provider of EXTRA_PROVIDERS) {
+      push(provider, provider.resolveModel(env), { free: true });
+    }
   }
   pushPaidCapacityFallback();
   return chain;
@@ -530,6 +573,10 @@ export function routePayloadBudget(providerId) {
   if (providerId === "cloudflare-ai" || providerId === "cloudflare") {
     return { budgetChars: 20_000, maxTokens: 1536 };
   }
+  if (providerId === "cerebras" || providerId === "mistral" ||
+      providerId === "nvidia" || providerId === "sambanova") {
+    return { budgetChars: 20_000, maxTokens: 1536 };
+  }
   return null;
 }
 function budgetedOpts(opts, entry, messages) {
@@ -546,7 +593,7 @@ function budgetedOpts(opts, entry, messages) {
 // non-retryable error immediately. Client aborts propagate as-is.
 // Circuit-open and duplicate routes are skipped without an upstream
 // call; queue saturation sheds to the next route.
-export async function generateWithFallback(chain, opts) {
+async function generateOnce(chain, opts) {
   let lastError = null;
   let messages = opts.messages;
   let trimmedSameProviderRetry = false;
@@ -641,7 +688,7 @@ export async function generateWithFallback(chain, opts) {
 // yields the remaining chunks. The attempt signal and the queue slot
 // stay held for the life of the stream (a live stream is real
 // upstream pressure); the first-chunk timer does not.
-export async function streamWithFallback(chain, opts) {
+async function streamOnce(chain, opts) {
   const timeoutMs = opts.firstChunkTimeoutMs ?? firstChunkTimeoutMs(opts.env);
   let lastError = null;
   let messages = opts.messages;
@@ -853,4 +900,71 @@ export async function providerCapacitySnapshotAsync(env, chain = [], now = Date.
     pressure: routes.length && circuitOpenCount === routes.length ? "exhausted"
       : circuitOpenCount || queued ? "degraded" : "healthy",
   } };
+}
+
+// In-request wait-and-retry: per-minute free buckets (Groq TPM,
+// Gemini RPM, OpenRouter upstream 429) refill within a minute, so
+// erroring immediately on the second message of a conversation is
+// the worst possible behaviour. When every route is minute-limited
+// we wait inside the request (Pages Functions have no wall-clock
+// limit for HTTP requests; the client shows its calm thinking
+// state) and retry the chain as buckets refill. A provider
+// Retry-After longer than the remaining budget (daily quota) is
+// NOT waited out: the honest busy error surfaces immediately.
+// Budget: opts.waitBudgetMs, else env FTEEN_PROVIDER_WAIT_MS, else 0
+// (callers opt in; background/test paths stay fail-fast by default).
+export function providerWaitBudgetMs(opts) {
+  // Default 75s in production; unit tests (node --test) stay
+  // fail-fast unless they pass an explicit budget + mock sleep.
+  const inTests = Boolean(globalThis.process?.env?.NODE_TEST_CONTEXT);
+  const raw = opts?.waitBudgetMs ?? opts?.env?.FTEEN_PROVIDER_WAIT_MS ??
+    (inTests ? 0 : 75_000);
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(120_000, Math.floor(n));
+}
+const WAITABLE_CODES = new Set([
+  "provider_quota_exceeded", "provider_busy", "provider_unavailable",
+  "provider_unreachable", "provider_timeout", "provider_stream_failed",
+]);
+export function waitRetryDelayMs(err, remainingMs, pass, random = Math.random) {
+  if (!err || !WAITABLE_CODES.has(err.code) || remainingMs <= 0) return 0;
+  const retryAfter = sanitiseRetryAfterSeconds(err.retryAfterSeconds);
+  if (retryAfter !== undefined && retryAfter > 0) {
+    if (retryAfter * 1000 > remainingMs) return 0; // daily-scale: don't wait
+    return Math.min(retryAfter * 1000 + 250, remainingMs);
+  }
+  const base = Math.min(15_000 * 2 ** pass, 45_000);
+  const r = typeof random === "function" ? Number(random()) : NaN;
+  const jitter = Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0.5;
+  return Math.min(Math.round(base * (0.75 + jitter * 0.5)), remainingMs);
+}
+async function withWaitRetry(run, opts) {
+  const budget = providerWaitBudgetMs(opts);
+  if (!budget) return run();
+  const started = Date.now();
+  let waited = 0;
+  for (let pass = 0; pass < 8; pass++) {
+    try {
+      return await run();
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      const remaining = budget - Math.max(Date.now() - started, waited);
+      const delay = waitRetryDelayMs(err, remaining, pass, opts.randomImpl);
+      if (!delay) throw err;
+      waited += delay;
+      await sleepBeforeFallback(delay, opts.signal,
+        opts.waitSleep || opts.backoffSleep);
+    }
+  }
+  return run();
+}
+export async function generateWithFallback(chain, opts) {
+  return withWaitRetry(() => generateOnce(chain, opts), opts);
+}
+export async function streamWithFallback(chain, opts) {
+  // Safe: streamOnce resolves at the first chunk; a failure before
+  // that has produced no visible text, so waiting/retrying cannot
+  // corrupt a partial answer.
+  return withWaitRetry(() => streamOnce(chain, opts), opts);
 }

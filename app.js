@@ -1545,7 +1545,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=61";
+        frame.src = "/preview?v=62";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -4082,14 +4082,16 @@
         "Accept": "text/event-stream, application/json" };
       if (acct && acct.accessToken && acct.expiresAt > Date.now())
         headers.Authorization = "Bearer " + acct.accessToken;
-      /* 90s to first response headers; body idle is bounded in
-         readStream. User stop still aborts immediately. */
+      /* 180s to first response headers: the server may wait out a
+         per-minute provider bucket inside the request (calm
+         thinking state) instead of erroring. Body idle is bounded
+         in readStream. User stop still aborts immediately. */
       return fetch("/api/chat", {
         method: "POST",
         headers: headers,
         body: JSON.stringify(payload),
         credentials: "same-origin",
-        signal: withTimeoutSignal(signal, 90000)
+        signal: withTimeoutSignal(signal, 180000)
       });
     }
     return ensureSession(false, signal).then(send).then(function (res) {

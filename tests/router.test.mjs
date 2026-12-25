@@ -115,11 +115,11 @@ test("gemini 429 -> groq stream fallback with correct model/auth/system", async 
   assert.equal(res.status, 200);
   const text = await res.text();
   assert.ok(text.includes("من") && text.includes(" Groq"));
-  assert.deepEqual(hosts(), [GEMINI, GROQ]);
-  assert.equal(calls[1].body.model, "openai/gpt-oss-120b");
-  assert.equal(calls[1].body.stream, true);
-  assert.equal(calls[1].body.messages[0].role, "system");
-  assert.equal(calls[1].headers.Authorization, `Bearer ${KEYS.GROQ_API_KEY}`);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ]);
+  assert.equal(calls[3].body.model, "openai/gpt-oss-120b");
+  assert.equal(calls[3].body.stream, true);
+  assert.equal(calls[3].body.messages[0].role, "system");
+  assert.equal(calls[3].headers.Authorization, `Bearer ${KEYS.GROQ_API_KEY}`);
   assert.ok(!text.includes(KEYS.GROQ_API_KEY));
 });
 
@@ -131,12 +131,12 @@ test("gemini 500 + groq 429 -> openrouter fallback", async () => {
   const res = await chat(env);
   assert.equal(res.status, 200);
   assert.ok((await res.text()).includes("OpenRouter"));
-  assert.deepEqual(hosts(), [GEMINI, GROQ, GROQ, OPENROUTER]);
-  assert.ok(calls[3].body.model.endsWith(":free"));
-  assert.equal(calls[3].body.provider.zdr, true);
-  assert.deepEqual(calls[3].body.provider.max_price, { prompt: 0, completion: 0 });
-  assert.equal(calls[3].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
-  assert.equal(calls[3].headers["X-Title"], "Fteen");
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ, GROQ, OPENROUTER]);
+  assert.ok(calls[5].body.model.endsWith(":free"));
+  assert.equal(calls[5].body.provider.zdr, true);
+  assert.deepEqual(calls[5].body.provider.max_price, { prompt: 0, completion: 0 });
+  assert.equal(calls[5].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
+  assert.equal(calls[5].headers["X-Title"], "Fteen");
 });
 
 test("absent groq key is skipped gracefully", async () => {
@@ -146,7 +146,7 @@ test("absent groq key is skipped gracefully", async () => {
   const res = await chat(env);
   assert.equal(res.status, 200);
   await res.text();
-  assert.deepEqual(hosts(), [GEMINI, OPENROUTER]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, OPENROUTER]);
 });
 
 test("absent gemini key: groq serves as first configured provider", async () => {
@@ -175,7 +175,7 @@ test("attachments: gemini quota failure never falls back or drops files", async 
   });
   assert.equal(res.status, 503);
   assert.equal((await res.json()).error.code, "attachments_unavailable");
-  assert.deepEqual(hosts(), [GEMINI]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI]);
 });
 
 test("attachments without gemini key -> attachments_unavailable, no fallback call", async () => {
@@ -214,7 +214,7 @@ test("non-streaming generate falls back in order and reports provider", async ()
   assert.equal(json.text, "جواب Groq");
   assert.equal(json.provider, "groq");
   assert.equal(json.model, "openai/gpt-oss-120b");
-  assert.deepEqual(hosts(), [GEMINI, GROQ]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ]);
 });
 
 test("all providers quota -> 429, upstream bodies and keys never leak", async () => {
@@ -228,7 +228,7 @@ test("all providers quota -> 429, upstream bodies and keys never leak", async ()
   const text = await res.text();
   assert.equal(JSON.parse(text).error.code, "provider_quota_exceeded");
   for (const key of Object.values(KEYS)) assert.ok(!text.includes(key));
-  assert.deepEqual(hosts(), [GEMINI, GROQ, GROQ, OPENROUTER, OPENROUTER]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ, GROQ, OPENROUTER, OPENROUTER, OPENROUTER, OPENROUTER, OPENROUTER, OPENROUTER]);
 });
 
 test("first-chunk timeout falls back to groq", async () => {
@@ -243,7 +243,7 @@ test("first-chunk timeout falls back to groq", async () => {
   const res = await chat(env);
   assert.equal(res.status, 200);
   assert.ok((await res.text()).includes("بعد المهلة"));
-  assert.deepEqual(hosts(), [GEMINI, GROQ]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ]);
 });
 
 test("empty gemini stream falls back", async () => {
@@ -253,7 +253,7 @@ test("empty gemini stream falls back", async () => {
   const res = await chat(env);
   assert.equal(res.status, 200);
   assert.ok((await res.text()).includes("ليس فارغاً"));
-  assert.deepEqual(hosts(), [GEMINI, GROQ]);
+  assert.deepEqual(hosts(), [GEMINI, GEMINI, GEMINI, GROQ]);
 });
 
 test("mid-stream failure: in-band error, NO provider switch", async () => {
@@ -286,7 +286,7 @@ test("single provider: stream failure keeps legacy JSON generate fallback", asyn
   let n = 0;
   handlers[GEMINI] = () => {
     n += 1;
-    if (n === 1) return upstreamError(500); // streamGenerateContent
+    if (n <= 3) return upstreamError(500); // all Gemini models, streamGenerateContent
     return new Response(
       JSON.stringify({ candidates: [{ content: { parts: [{ text: "JSON fallback" }] } }] }),
       { status: 200, headers: { "Content-Type": "application/json" } }
@@ -312,16 +312,18 @@ test("GROQ_MODEL env override is honored server-side", async () => {
   handlers[GROQ] = () => sse(compatChunk("ok"));
   const res = await chat(env);
   await res.text();
-  assert.equal(calls[1].body.model, "openai/gpt-oss-20b");
+  assert.equal(calls.find((c) => c.host === GROQ).body.model, "openai/gpt-oss-20b");
 });
 
 test("router units: chain order, attachments, retryable classification", () => {
   const chain = buildProviderChain(KEYS, { primaryModel: "gemini-2.5-flash" });
   assert.deepEqual(chain.map((c) => c.provider.id),
-    ["gemini", "groq", "groq", "openrouter", "openrouter"]);
+    ["gemini", "gemini", "gemini", "groq", "groq",
+     "openrouter", "openrouter", "openrouter",
+     "openrouter", "openrouter", "openrouter"]);
   assert.equal(chain[0].model, "gemini-2.5-flash");
   const att = buildProviderChain(KEYS, { primaryModel: "m", hasAttachments: true });
-  assert.deepEqual(att.map((c) => c.provider.id), ["gemini"]);
+  assert.deepEqual(att.map((c) => c.provider.id), ["gemini", "gemini", "gemini", "gemini"]);
   assert.equal(isRetryableProviderError(new ProviderError(429, "provider_quota_exceeded", "x")), true);
   assert.equal(isRetryableProviderError(new ProviderError(422, "content_blocked", "x")), false);
   assert.equal(isRetryableProviderError(new ProviderError(400, "provider_rejected_request", "x")), false);

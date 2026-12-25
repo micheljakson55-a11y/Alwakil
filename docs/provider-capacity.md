@@ -145,3 +145,48 @@ rescue route: when the main chain is exhausted and OpenRouter was
 never tried, only the current user message (no memory, no history,
 minimal system prompt) goes to OpenRouter/Groq. Never for
 sensitive content, attachments, or after a content block.
+
+## v62 capacity expansion (2026-12-25, second-message busy)
+
+v61 answered the first request; the second hit providers-busy
+again. Free limits are largely per model, so v62 multiplies routes
+with the existing keys and absorbs per-minute limits in-request:
+
+- **Model rotation:** consecutive requests start on different
+  models per provider (in-isolate round-robin; env-pinned models
+  stay first). Groq GPT-OSS 120B/20B rotate; OpenRouter rides 6
+  rotated `:free` models in-chain (was 2); Cloudflare AI rides 3
+  rotated models once the `AI` binding exists; Gemini's second
+  reviewed free model joins the chain as its own quota bucket, and
+  an agent failure now skips only the Gemini model that failed,
+  not every Gemini model.
+- **In-request wait-and-retry:** when every route is per-minute
+  limited, the request waits (default 75s budget,
+  `FTEEN_PROVIDER_WAIT_MS` overrides) and retries the chain as
+  buckets refill, honouring provider Retry-After. A Retry-After
+  longer than the budget (daily quota) is never waited out — the
+  honest busy error surfaces immediately. Pages Functions have no
+  wall-clock limit for HTTP requests; the client shows its calm
+  thinking state and allows 180s to first headers.
+- **Fewer calls per turn:** a presented decision card is the
+  result — when `present_decision` is the only tool that ran, the
+  narration model round is cut (decision turn: 2 calls -> 1, both
+  tool engines). Simple chat stays 1 call; tool turns remain
+  bounded by MAX_STEPS.
+- **Dormant eval adapters:** Cerebras/Mistral/NVIDIA/SambaNova
+  adapters exist (`functions/_providers/extra-providers.js`) but
+  none offers a free tier whose terms permit production use
+  (rechecked 2026-12-25; GitHub Models retired 2026-07-30). They
+  enter the chain only with a key AND
+  `FTEEN_EVAL_PROVIDERS_ENABLED=1`, standard-class only, behind
+  every production free route. `/api/config` reports them as
+  `extraEvalProviders` with `productionFree:false`.
+
+Capacity honesty: rotation + waiting fix per-minute exhaustion
+(the second-message failure), not daily ceilings. Counted daily
+capacity is unchanged in kind (~310–610 short calls/day before
+Gemini's unpublished quota; see docs/free-model-apis.md). The
+biggest remaining unlocks, in order: Cloudflare Workers AI
+binding (10,000 Neurons/day, privacy-safe), OpenRouter $10
+lifetime credit (50 -> 1,000 free RPD, a spend decision), then a
+paid fallback key with a hard budget.

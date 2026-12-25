@@ -25,6 +25,16 @@ export const CLOUDFLARE_AI_MODELS = [
 export const CLOUDFLARE_AI_DEFAULT_MODEL = CLOUDFLARE_AI_MODELS[0];
 export const CLOUDFLARE_AI_HEAVY_MODEL = CLOUDFLARE_AI_MODELS[1];
 
+// Gemini free rotation: client ids (pinned upstream in gemini.js).
+// Per-model free quotas mean the second model is a real extra
+// bucket when the primary is minute/day limited. Same privacy gate
+// as the primary; never used for sensitive content.
+export const GEMINI_FREE_ROTATION_MODELS = [
+  "gemini-flash-lite-latest", // pinned upstream: gemini-3.5-flash-lite
+  "gemini-3.1-flash-lite", // free of charge (ai.google.dev pricing, 2026-12-25)
+  "gemini-2.5-flash",
+];
+
 export const GROQ_MODELS = [
   "openai/gpt-oss-120b",
   "openai/gpt-oss-20b",
@@ -149,6 +159,7 @@ export function publicProviderConfig(env) {
       gemini: {
         configured: Boolean(env?.GEMINI_API_KEY),
         freePrivacyGate: true,
+        rotationModels: [...GEMINI_FREE_ROTATION_MODELS],
       },
       cloudflareAi: {
         configured: Boolean(env?.AI?.run ||
@@ -166,6 +177,18 @@ export function publicProviderConfig(env) {
         zdr: true,
         dataCollection: "deny",
         maxPriceUsd: 0,
+      },
+      // Prepared but NOT production routes: none of these offers a
+      // free tier whose terms permit customer-facing production
+      // (checked 2026-12-25, docs/free-model-apis.md). They stay
+      // dormant unless a key exists AND the owner explicitly sets
+      // FTEEN_EVAL_PROVIDERS_ENABLED=1 for evaluation traffic.
+      extraEvalProviders: {
+        enabled: truthy(env?.FTEEN_EVAL_PROVIDERS_ENABLED),
+        cerebras: { configured: Boolean(env?.CEREBRAS_API_KEY), productionFree: false },
+        mistral: { configured: Boolean(env?.MISTRAL_API_KEY), productionFree: false },
+        nvidia: { configured: Boolean(env?.NVIDIA_API_KEY), productionFree: false },
+        sambanova: { configured: Boolean(env?.SAMBANOVA_API_KEY), productionFree: false },
       },
       meta: {
         configured: Boolean(env?.MODEL_API_KEY || env?.META_MODEL_API_KEY),
