@@ -1564,7 +1564,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=74";
+        frame.src = "/preview?v=75";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2817,7 +2817,9 @@
       if (decisionNode) wrap.appendChild(decisionNode);
     }
     if (msg.status === "stopped") {
-      var note = document.createElement("div"); note.className = "msg-note"; note.textContent = t("stopped");
+      var note = document.createElement("div"); note.className = "msg-note";
+      note.textContent = t(msg.content || (msg.artifacts && msg.artifacts.length) || msg.task
+        ? "stopped" : "stoppedEmpty");
       wrap.appendChild(note);
     }
     /* Honest partial state (Hark #33/#43): a run that stopped early
@@ -3994,9 +3996,8 @@
       } else if (stopRequested) {
         assistant.content = received.slice(0, shown);
         finalizeTask("cancelled");
-        assistant.status = (assistant.content || assistant.task ||
-          (assistant.artifacts && assistant.artifacts.length)) ? "stopped" : "error";
-        if (assistant.status === "error") assistant.errorMessage = t("stopped");
+        assistant.status = "stopped";
+        delete assistant.errorKind; delete assistant.errorMessage;
       } else if (!received.trim() && !assistant.decisionCard && !(assistant.artifacts && assistant.artifacts.length) &&
                  !(assistant.task && assistant.task.status === "completed")) {
         assistant.content = ""; assistant.status = "error";
@@ -4025,9 +4026,8 @@
       } else if ((err && err.name === "AbortError") || stopRequested) {
         assistant.content = received.slice(0, shown);
         finalizeTask("cancelled");
-        assistant.status = (assistant.content || assistant.task ||
-          (assistant.artifacts && assistant.artifacts.length)) ? "stopped" : "error";
-        if (assistant.status === "error") assistant.errorMessage = t("stopped");
+        assistant.status = "stopped";
+        delete assistant.errorKind; delete assistant.errorMessage;
       } else {
         assistant.content = received; /* keep whatever partial answer arrived */
         assistant.status = "error";

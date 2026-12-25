@@ -68,3 +68,17 @@ test("tasks worker: partial completion notification is honest", () => {
   assert.match(worker, /task\.partial === true/);
   assert.match(worker, /اكتملت المهمة جزئيًا/);
 });
+
+test("client: user stop is never an error, even when empty (Hark #45.3)", () => {
+  const app = read("app.js");
+  // Both user-stop paths (then-branch + AbortError catch) set stopped
+  // unconditionally and clear any error fields.
+  assert.equal(app.split('assistant.status = "stopped";').length - 1, 2);
+  assert.doesNotMatch(app, /assistant\.status = \(assistant\.content \|\| assistant\.task/);
+  assert.doesNotMatch(app, /assistant\.errorMessage = t\("stopped"\)/);
+  // Render: empty stop says "you stopped", partial stop keeps partial note.
+  assert.match(app, /msg\.content \|\| \(msg\.artifacts && msg\.artifacts\.length\) \|\| msg\.task\s*\? "stopped" : "stoppedEmpty"/);
+  const i18n = read("i18n.js");
+  assert.match(i18n, /stoppedEmpty: "أوقفتَ التوليد\."/);
+  assert.match(i18n, /stoppedEmpty: "You stopped generation\."/);
+});

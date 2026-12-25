@@ -1,6 +1,6 @@
 # Fteen — Engineering Record (single authoritative record)
 
-Last updated: 2026-12-26 (v67: Hark #42 duplicated replies fixed —
+Last updated: 2026-12-26 (v75: Hark #45.3 — user stop is never an error; both stop paths set status=stopped unconditionally, empty stop renders «أوقفتَ التوليد.»/"You stopped generation." via new stoppedEmpty i18n, partial stop keeps partial note; regression test in tests/partial-outcome.test.mjs; 749/749. v74 continuation wiring #28, v73 API-ecosystem tools, v72 AI-Studio port, v71 continuation primitives, v70 identity, v69 landing+background planning, v68 design panels, v67: Hark #42 duplicated replies fixed —
 foreground mirror tasks (background:false) are preserved through client
 sanitising, excluded from main-chat sync and the tasks panel, and
 already-duplicated messages are pruned on sync; v66 cancelled/paused
