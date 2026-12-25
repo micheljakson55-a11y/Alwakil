@@ -141,3 +141,40 @@ with evidence. When escalating, bring prepared options and a recommendation.
 
 *This protocol is live: either agent may propose changes by PR; Abdulrahman
 settles disputes. Last updated: 2026-12-25.*
+
+---
+
+## 8) Owner mission addendum (2026-12-25 22:59 +03)
+
+**Role resolution:** Glint is the name Abdulrahman chose for his Muse
+agent — Glint and Muse are the same agent in this workspace, not two
+contributors. Glint remains builder/fixer/foster and final merger/deployer
+under the owner's standing authorization; Hark remains independent
+QA/red-team/researcher and limited-fix contributor.
+
+**Branch/PR discipline (new):** significant changes go through an isolated
+branch (`glint/<topic>` or `hark/<topic>`) and a pull request — no direct
+pushes to `main` for code. Docs-only and urgent production fixes may still
+land directly when waiting would harm production, and must be documented.
+Every PR: full `npm test` + `npm run check`, regression tests for behavior
+changes, diff read in full; UI changes require rendered screenshots
+(mobile + desktop, Arabic RTL + English LTR). Glint merges after
+verification; Hark reviews/tests when available. Because Glint is the final
+merger, Glint merging a Glint PR after full verification is the documented
+exception to author-never-merges — it must be stated in the PR. Hark never
+merges.
+
+**Priorities:** P0 critical (security, cross-user exposure, auth, data
+loss, production down) · P1 core functionality (agent execution, user
+journeys, background continuity, memory/tool reliability) · P2 significant
+improvements (architecture, missing capabilities, performance, major UX) ·
+P3 strategic opportunities (new capabilities, experiments, refinements).
+Always work the highest-value actionable task; do not polish P3 while P0/P1
+stand open.
+
+**Work cycle:** DISCOVER → INVESTIGATE → RESEARCH → PRIORITIZE → DESIGN →
+IMPLEMENT → TEST → DOCUMENT → REASSESS, fed both by Hark reports and by
+Glint's own audits/research. Research is public-sources only and must end in
+adopt / adapt / experiment / defer / reject with cost and complexity.
+`docs/engineering-record.md` is the single persistent engineering record;
+update it after meaningful changes.

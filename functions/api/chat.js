@@ -111,6 +111,7 @@
 // explicitly enabled). Attachments are never dropped to text-only
 // fallbacks. All keys are server-only and never logged.
 
+import { publicOutcome, runOutcome } from "../_agent/run-outcome.js";
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
 import { routeAgentModel } from "../_agent/model-routing.js";
 import { shipLogLine } from "../_security/log-sink.js";
@@ -1606,8 +1607,26 @@ function sseFromBufferedAndIterator(events, firstChunk, iterator, log) {
   return new Response(stream, { status: 200, headers: SSE_HEADERS });
 }
 
+// SSE keep-alive: a comment line (": ping") every 15 s while an agent
+// run is live. One Gemini round can take up to 60 s plus a provider
+// slot wait, and the client gives up after 60 s without a byte; the
+// ping keeps a healthy run from looking dead (and keeps proxies from
+// closing an idle connection). Comment lines carry no data, so every
+// SSE reader ignores them.
+export const SSE_KEEPALIVE_MS = 15_000;
+export const SSE_KEEPALIVE_FRAME = ": ping\n\n";
+// Mutable only so tests can shorten the interval.
+export const sseKeepAliveConfig = { intervalMs: SSE_KEEPALIVE_MS };
+export function startSseKeepAlive(write, { intervalMs = sseKeepAliveConfig.intervalMs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval } = {}) {
+  const timer = setIntervalImpl(() => {
+    try { write(); } catch { /* client gone; stop() follows */ }
+  }, intervalMs);
+  return () => clearIntervalImpl(timer);
+}
+
 function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments, env, log, setLiveSend, onAgentSuccess, billing = null }) {
   const encoder = new TextEncoder();
+  let stopKeepAlive = () => {};
   const stream = new ReadableStream({
     async start(controller) {
       let closed = false;
@@ -1619,6 +1638,14 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
           closed = true;
         }
       };
+      stopKeepAlive = startSseKeepAlive(() => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(SSE_KEEPALIVE_FRAME));
+        } catch {
+          closed = true;
+        }
+      });
       // Flush buffered events, then go live. Synchronous, so no
       // event can slip between the flush and setLiveSend.
       for (const event of buffered) sendJson(event);
@@ -1665,6 +1692,7 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
           });
         }
       } finally {
+        stopKeepAlive();
         cleanup();
         if (!closed) {
           try {
@@ -1675,6 +1703,7 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
       }
     },
     cancel() {
+      stopKeepAlive();
       // Client disconnected: cancel the agent run (model + tools).
       abort.abort();
     },
@@ -1704,7 +1733,13 @@ function upstreamModel(providerId, model, env) {
 function noteAgentResult(log, result) {
   if (!log || !result) return;
   log.fromTask(result.task);
-  log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, log.env) });
+  const outcome = runOutcome(result);
+  log.set({
+    provider: result.providerId, model: upstreamModel(result.providerId, result.model, log.env),
+    stop_reason: outcome.stopReason,
+    ...(outcome.detail ? { stop_detail: outcome.detail } : {}),
+    partial: outcome.partial,
+  });
 }
 
 function noteAgentError(log, err) {
@@ -2299,6 +2334,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         provider: result.providerId,
         artifacts: result.artifacts.map(toFrontendArtifact).filter(Boolean),
         task: toPublicTask(toFrontendTask(result.task), env),
+        // How the run ended (completed | partial_budget | partial_quota):
+        // the tasks worker keeps partial steps out of "completed".
+        ...publicOutcome(result),
         ...(result.task?.decisionCards?.length
           ? { decisionCards: result.task.decisionCards } : {}),
         ...(memoryInfo ? { memory: memoryInfo } : {}),

@@ -70,6 +70,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxStepMessageChars: MAX_STEP_MESSAGE_CHARS,
   backgroundToken: "", // optional shared secret -> Authorization: Bearer
   pointsDisabled: false, // FTEEN_POINTS_DISABLED=1 temporary testing switch
+  // A step whose run stopped early (stopReason partial_*) is kept as a
+  // partial result and gets this many automatic "continue" steps.
+  maxStepContinuations: 1,
+  maxPlanSteps: 12, // continuation/replan insertions never grow a plan past this
+  maxQueueDelaySeconds: 43_200, // Cloudflare Queues delaySeconds ceiling (12h)
 });
 
 // Statuses the worker may claim. "running" is claimable only once its
@@ -483,6 +488,142 @@ async function readTask(kv, key) {
   }
 }
 const writeTask = (kv, key, task) => kv.put(key, JSON.stringify(task));
+
+// User control record (cancel/pause/resume), written ONLY by the
+// Pages app (functions/_db.js transitionTask) to its own key. The
+// worker never writes it, so a worker write built from a stale task
+// read can no longer erase a user's cancel: the worker re-reads this
+// key before claiming and before checkpointing a step, and the app
+// overlays it on reads. KV has no compare-and-swap; a key with a
+// single writer is the closest equivalent.
+export const TASK_CONTROL_PREFIX = "task-control:";
+export function taskControlKey(taskKey) {
+  const parsed = parseTaskKey(taskKey);
+  return parsed ? `${TASK_CONTROL_PREFIX}${parsed.user}:${parsed.id}` : null;
+}
+export async function readTaskControl(kv, taskKey) {
+  const key = taskControlKey(taskKey);
+  if (!key) return null;
+  try {
+    // Shortest edge cache KV allows: a cancel is seen within ~30s
+    // even if this PoP cached the key's absence at claim time.
+    const raw = await kv.get(key, { cacheTtl: 30 });
+    if (!raw) return null;
+    const control = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return control && typeof control === "object" ? control : null;
+  } catch {
+    return null;
+  }
+}
+// "cancelled" | "paused" | null — the hold a control record imposes.
+export function controlHold(control) {
+  const action = String(control?.action || "").toLowerCase();
+  if (action === "cancel") return "cancelled";
+  if (action === "pause") return "paused";
+  return null;
+}
+
+// --------------------------------------------------- step stop reasons
+// Normalise what /api/chat reports about how the step's agent run
+// ended. New engine: payload.stopReason in {completed, partial_budget,
+// partial_quota, error}; legacy internal values map onto it.
+export function stepStopReason(payload) {
+  const raw = String(
+    payload?.stopReason ?? payload?.outcome?.stopReason ??
+    payload?.task?.stopReason ?? ""
+  ).trim().toLowerCase();
+  if (!raw || raw === "completed" || raw === "null") {
+    return payload?.partial === true ? "partial_budget" : "completed";
+  }
+  if (raw === "partial_quota" || raw === "provider_fallback" || raw === "quota") return "partial_quota";
+  if (raw === "error") return "error";
+  return "partial_budget"; // partial_budget, exhausted, stalled, budget, timeout, ...
+}
+const isPartialReason = (reason) => reason === "partial_budget" || reason === "partial_quota";
+
+// A partial step is resolved once a later continuation of it
+// completed without stopping early.
+export function unresolvedPartialSteps(plan) {
+  const byParent = new Map(plan.filter((s) => s?.continuationOf).map((s) => [s.continuationOf, s]));
+  const resolved = (step, depth = 0) => {
+    if (depth > plan.length) return false;
+    const done = DONE_STEP.has(String(step.status || "").toLowerCase());
+    if (done && !step.partial) return true;
+    const cont = byParent.get(step.id);
+    return cont ? resolved(cont, depth + 1) : false;
+  };
+  // Report only the root of each chain (continuations are not shown
+  // as separate unfinished items).
+  return plan.filter((step) => step?.partial && !step.continuationOf && !resolved(step));
+}
+
+// Insert one "continue" step right after a partial step. Steps that
+// depended on the partial step now also wait for its continuation.
+export function insertContinuationStep(plan, index, reason, config = DEFAULT_CONFIG) {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  const step = plan[index];
+  // The budget is per original step: a continuation that stops early
+  // again does not earn its own continuations.
+  const rootId = step.continuationRoot || step.id;
+  const used = plan.filter((s) => s.continuationRoot === rootId).length;
+  if (used >= cfg.maxStepContinuations) return null;
+  if (plan.length >= cfg.maxPlanSteps) return null;
+  if (plan.some((s) => s.requiresApproval || s.approvalRequired)) return null; // approval hash covers the plan
+  const id = `${rootId}-cont${used + 1}`.slice(0, 64);
+  if (plan.some((s) => s.id === id)) return null;
+  const arabic = /[\u0600-\u06FF]/.test(step.label || "");
+  const label = (arabic
+    ? `أكمل ما لم يكتمل من: ${step.label}`
+    : `Continue and finish: ${step.label}`).slice(0, 300);
+  const cont = {
+    id, label, status: "pending",
+    dependsOn: [step.id],
+    ...(step.kind ? { kind: step.kind } : {}),
+    ...(step.specialist ? { specialist: step.specialist } : {}),
+    continuationOf: step.id,
+    continuationRoot: rootId,
+    continueReason: reason,
+  };
+  for (const other of plan) {
+    if (other !== step && Array.isArray(other.dependsOn) && other.dependsOn.includes(step.id)) {
+      other.dependsOn = [...other.dependsOn, id];
+    }
+  }
+  plan.splice(index + 1, 0, cont);
+  return cont;
+}
+
+// ------------------------------------------------------- final result
+// The delivered result of a finished task. A plan's own "summary"
+// step (planner tasks) IS the deliverable. Legacy fixed plans drop the
+// "understand the request" (scope) and planning talk, and keep the
+// work in labelled sections instead of one blind join. Unresolved
+// partial steps are stated, never hidden.
+const LEGACY_TALK = /^(understand the (request|question)|plan the work|design the implementation|فهم الطلب|فهم السؤال|تخطيط العمل|تصميم التنفيذ)/i;
+export function buildFinalResult(plan, config = DEFAULT_CONFIG, objective = "") {
+  const cfg = { ...DEFAULT_CONFIG, ...config };
+  const done = (s) => DONE_STEP.has(String(s.status || "").toLowerCase()) && s.result;
+  const open = unresolvedPartialSteps(plan);
+  const arabic = /[\u0600-\u06FF]/.test(`${objective} ${plan.map((s) => s.result || "").join(" ")}`);
+  const note = open.length
+    ? (arabic
+      ? `\n\n— ملاحظة: ${open.length === 1 ? "خطوة لم تكتمل بالكامل" : `${open.length} خطوات لم تكتمل بالكامل`} (${open.map((s) => s.label).join("، ")})، والنتيجة أعلاه تشمل ما أُنجز فعلًا فقط.`
+      : `\n\n— Note: ${open.length} step(s) stopped before finishing (${open.map((s) => s.label).join(", ")}); the result above covers only the work actually done.`)
+    : "";
+  const summary = [...plan].reverse().find((s) => s.kind === "summary" && done(s));
+  if (summary) {
+    return truncate(stripFakeLinks(summary.result) + note, cfg.maxResultChars);
+  }
+  let parts = plan.filter((s) => done(s) && s.kind !== "plan" && s.kind !== "replan" &&
+    s.kind !== "scope" && !LEGACY_TALK.test(String(s.label || "").trim()));
+  if (!parts.length) parts = plan.filter(done);
+  if (!parts.length) return truncate(note.trim(), cfg.maxResultChars);
+  if (parts.length === 1) return truncate(stripFakeLinks(parts[0].result) + note, cfg.maxResultChars);
+  const body = parts
+    .map((s) => `## ${truncateMiddle(s.label || "", 160)}\n${stripFakeLinks(s.result)}`)
+    .join("\n\n");
+  return truncate(body + note, cfg.maxResultChars);
+}
 
 async function scanTaskKeys(kv, config) {
   const keys = [];
@@ -928,14 +1069,17 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     return { key, outcome: "lease_lost" };
   }
   const control = String(current.status || "").toLowerCase();
-  const heldByUser =
-    current.cancelRequested || current.pauseRequested || HELD.has(control)
+  // The task record may be a stale copy; the user's control record
+  // (single writer: the app) wins over it.
+  const userHold = controlHold(await readTaskControl(kv, key));
+  const heldByUser = userHold ||
+    (current.cancelRequested || current.pauseRequested || HELD.has(control)
       ? current.cancelRequested
         ? "cancelled"
         : current.pauseRequested
           ? "paused"
           : control
-      : null;
+      : null);
 
   // Merge our step outcome into the freshest record (keep user edits).
   const freshPlan = normalizePlan(current);
@@ -1004,7 +1148,11 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     if (merged.status === "failed") {
       await emitTaskNotification(kv, key, merged, "task_failed", finishedAt);
     }
-    return { key, outcome: merged.status === "failed" ? "failed" : "retry_scheduled", attempts, error: failure, partial: Boolean(partial) };
+    return {
+      key, outcome: merged.status === "failed" ? "failed" : merged.status === "pending" ? "retry_scheduled" : merged.status,
+      attempts, error: failure, partial: Boolean(partial),
+      ...(merged.nextAttemptAt ? { retryAt: merged.nextAttemptAt } : {}),
+    };
   }
 
   const text = truncate(stripFakeLinks(payload.text ?? payload.reply ?? payload.result), config.maxResultChars);
@@ -1018,14 +1166,27 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
       .filter((v,i,a)=>a.findIndex(x=>x.url===v.url)===i).slice(0,50);
   }
   if (agentTask.verification) { freshPlan[stepIndex].verification = agentTask.verification; merged.verification = agentTask.verification; }
+  // How the step's agent run ended. A partial run (budget/quota stop)
+  // keeps its result but is NOT counted as finished work: it gets an
+  // automatic continuation step, and the task is labelled partial if
+  // the gap is never closed.
+  const stopReason = stepStopReason(payload);
+  const stepPartial = isPartialReason(stopReason);
   Object.assign(freshPlan[stepIndex], {
     status: "completed",
     result: text,
     artifacts,
     completedAt: iso(finishedAt),
     attempts: (Number(step.attempts) || 0) + 1,
+    stopReason,
   });
+  if (stepPartial) freshPlan[stepIndex].partial = true;
+  else delete freshPlan[stepIndex].partial;
   delete freshPlan[stepIndex].lastError;
+  let continuation = null;
+  if (stepPartial && !heldByUser) {
+    continuation = insertContinuationStep(freshPlan, stepIndex, stopReason, config);
+  }
   const allDone = freshPlan.every(
     (st) => DONE_STEP.has(String(st.status || "").toLowerCase()));
   const readyNext = readySteps(freshPlan).ready[0];
@@ -1036,16 +1197,22 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   merged.currentStep = next;
   merged.error = null;
   delete merged.nextAttemptAt;
+  if (continuation && stopReason === "partial_quota") {
+    // Provider quota ran out mid-step: continue after a backoff, not
+    // immediately into the same exhausted quota.
+    merged.nextAttemptAt = iso(finishedAt + backoffMs(1, config));
+  }
   if (heldByUser) {
     // Step result is checkpointed, but the user's hold wins over progress.
     merged.status = heldByUser;
   } else if (allDone) {
+    const open = unresolvedPartialSteps(freshPlan);
     merged.status = "completed";
-    merged.partial = false;
-    merged.result = truncate(
-      freshPlan.map((s) => s.result).filter(Boolean).join("\n\n"),
-      config.maxResultChars
-    );
+    merged.partial = open.length > 0;
+    merged.stopReason = open.length
+      ? (open.some((st) => st.stopReason === "partial_quota") ? "partial_quota" : "partial_budget")
+      : "completed";
+    merged.result = buildFinalResult(freshPlan, config, taskObjective(merged));
     merged.completedAt = iso(finishedAt);
   } else {
     merged.status = "pending"; // next tick runs the next step
@@ -1054,12 +1221,19 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   // task.artifacts, so completed-step files stay downloadable even
   // if a later step fails.
   merged.artifacts = freshPlan.flatMap((st) => st.artifacts || []).slice(0, 10);
+  merged.completedSteps = freshPlan.filter(
+    (st) => DONE_STEP.has(String(st.status || "").toLowerCase()) && st.result && !st.partial
+  ).length;
   checkpoint(merged, freshPlan, next, finishedAt, config);
   await writeTask(kv, key, merged);
   if (merged.status === "completed") {
     await emitTaskNotification(kv, key, merged, "task_completed", finishedAt);
   }
-  return { key, outcome: merged.status, stepIndex, nextStep: next };
+  return {
+    key, outcome: merged.status, stepIndex, nextStep: next, stopReason,
+    ...(continuation ? { continuation: continuation.id } : {}),
+    ...(merged.nextAttemptAt ? { retryAt: merged.nextAttemptAt } : {}),
+  };
 }
 
 export function taskUserFromKey(key) {
@@ -1248,6 +1422,19 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
       summary.skipped.awaiting_approval = (summary.skipped.awaiting_approval || 0) + 1;
       continue;
     }
+    // Last check before claiming: the user's own control record.
+    // Only claimable candidates pay this read (sweeps stay cheap).
+    const hold = controlHold(await readTaskControl(kv, key));
+    if (hold) {
+      if (String(task.status || "").toLowerCase() !== hold) {
+        task.status = hold;
+        task.lease = null;
+        task.updatedAt = iso(now);
+        await writeTask(kv, key, task);
+      }
+      summary.skipped[`control_${hold}`] = (summary.skipped[`control_${hold}`] || 0) + 1;
+      continue;
+    }
     const due = toMs(task.nextAttemptAt ?? task.retryAfter) ?? toMs(task.createdAt) ?? 0;
     candidates.push({ key, task, plan, stepIndex: chosenIndex, due, taskCfg });
   }
@@ -1303,6 +1490,20 @@ export function sweepPlan(env = {}, scheduledTime = Date.now()) {
   };
 }
 
+// Queue delay for the next delivery of a task after one step, or null
+// when nothing further should run (completed/failed/held/lease lost).
+export function requeueDelaySeconds(outcomes = [], nowMs = Date.now(), cfg = DEFAULT_CONFIG) {
+  const live = (outcomes || []).filter((o) => o && (o.outcome === "pending" || o.outcome === "retry_scheduled"));
+  if (!live.length) return null;
+  const max = Math.max(1, Number(cfg.maxQueueDelaySeconds) || DEFAULT_CONFIG.maxQueueDelaySeconds);
+  let delay = 5;
+  for (const o of live) {
+    const at = toMs(o.retryAt);
+    if (at) delay = Math.max(delay, Math.ceil((at - nowMs) / 1000));
+  }
+  return Math.min(max, Math.max(1, delay));
+}
+
 function configFromEnv(env = {}) {
   const num = (v, fallback) => {
     const n = Number(v);
@@ -1348,11 +1549,13 @@ export default {
             msg.retry({ delaySeconds: 15 }); // lost wakeup if acked
             continue;
           }
-          const pending = summary.outcomes.some((o) => o.outcome === "pending");
-          if (pending && env.TASK_QUEUE) {
+          const delaySeconds = requeueDelaySeconds(summary.outcomes, Date.now(), cfg);
+          if (delaySeconds !== null && env.TASK_QUEUE) {
             // Backpressure: next step requeues with delay instead of
             // one task monopolizing queue concurrency step-after-step.
-            await env.TASK_QUEUE.send(msg.body, { delaySeconds: 5 });
+            // A failed step (retry_scheduled) requeues for exactly its
+            // backoff instead of waiting for the 15-min recovery sweep.
+            await env.TASK_QUEUE.send(msg.body, { delaySeconds });
           }
           msg.ack();
         } catch (err) {

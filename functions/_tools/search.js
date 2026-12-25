@@ -272,7 +272,7 @@ export async function runWebSearch({ query, maxResults = 5 }, ctx = {}) {
     throw new ToolError(
       502,
       "search_unavailable",
-      "Web search is temporarily unavailable. Answer from what you know and say search failed.",
+      "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.",
       { retryable: true }
     );
   }
@@ -280,7 +280,7 @@ export async function runWebSearch({ query, maxResults = 5 }, ctx = {}) {
     throw new ToolError(
       502,
       "search_unavailable",
-      "Web search is temporarily unavailable. Answer from what you know and say search failed.",
+      "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.",
       { retryable: true }
     );
   }

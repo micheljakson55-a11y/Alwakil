@@ -114,7 +114,10 @@ test("one step per tick: claim, execute, checkpoint, complete on next tick", asy
   assert.match(calls[1].body.messages[0].content, /Current step \(2 of 2\): Write report/);
   task = kv.task("task:guest-abc:t1");
   assert.equal(task.status, "completed");
-  assert.equal(task.result, "result 1\n\nresult 2");
+  // Final result: labelled sections of the real work, not a blind join.
+  assert.equal(task.result, "## Search sources\nresult 1\n\n## Write report\nresult 2");
+  assert.equal(task.partial, false);
+  assert.equal(task.stopReason, "completed");
   assert.deepEqual(task.checkpoint.artifacts, [{ name: "r.md", mime: "text/markdown", content: "# R" }]);
   assert.ok(task.completedAt);
 

@@ -1,0 +1,142 @@
+# Fteen — Engineering Record (single authoritative record)
+
+Last updated: 2026-12-25 (v63 cycle). Owner: Abdulrahman. Glint (the owner's
+name for his Muse agent — same agent) = builder/fixer/foster, final
+merger/deployer. Hark = independent QA/red-team/researcher, limited fixes.
+Protocol: [glint-hark-collaboration.md](glint-hark-collaboration.md) §8.
+Update this file after meaningful changes; keep it concise and evidence-based.
+
+## Verified architecture (code + live config, 2026-12-25)
+
+- Cloudflare Pages + Functions (`functions/api/*`), static PWA shell
+  (app.js/core-ui.js/styles.css/i18n.js), one main chat, guest-first with
+  mandatory signed sessions + Turnstile, Supabase email accounts + sync.
+- Agent: Gemini function-calling orchestrator (`functions/_agent/`),
+  Groq/OpenRouter OpenAI-compat second tool engine, plan DAG, checkpoints,
+  depth-1 read-only subagents (max 3), 5 declarative Skills packs, dormant
+  MCP read-only client. Precise single-use approval grants, deny-wins tool
+  policies/hooks, decision cards «يحتاج قرارك» with before/after summaries.
+- Providers (live `/api/config` 2026-12-25): Gemini rotation
+  (flash-lite-latest, 3.1-flash-lite, 2.5-flash), Groq (gpt-oss-120b/20b),
+  OpenRouter 11-model `:free` allowlist (zdr, data_collection deny, $0 cap);
+  Cloudflare Workers AI **not bound**; Claude/Gemini Pro/Meta dormant;
+  Cerebras/Mistral/NVIDIA/SambaNova adapters dormant, `productionFree:false`
+  (free terms don't permit production use — verified 2026-12-25).
+  Privacy routing: sensitive never to Gemini Free/OpenRouter; personal
+  excludes OpenRouter. In-request wait-retry 75s; per-route payload budgets.
+- Background: Queue `fateen-tasks-q` + DLQ, Worker `fateen-tasks` (cron
+  1m), provider-coordinator Durable Object, D1 `fteen-db` memory substrate
+  (`memorySubstrate:"d1"` live), KV for sessions/cards/grants/manifests.
+- Google Gmail/Calendar/Drive connectors (manager scopes, approval-gated
+  writes; Calendar/Drive connection unconfirmed; Workspace dormant).
+  WhatsApp/Telegram dormant. Points («نقاط فطين») built but **disabled**
+  (`pointsDisabled:true` live) until owner re-enables before inviting users.
+- Tests: 646/646 on main v62; 674/674 with Hark PRs #23/#24/#27/#32 merged
+  (this cycle). `npm run check` clean. Live tap-through unverified from
+  terminal (Turnstile) — owner device + Hark are the live testers.
+
+## Runtime truth (two different systems)
+
+- **Glint's development operation:** scheduled cron loop
+  `fteen-glint-hark-loop` every 3h (checks Hark reports, fixes, self-audits),
+  subagents, scheduled jobs. Not continuous; bounded cycles, no infinite
+  loop. No GitHub-triggered Glint execution exists.
+- **Fteen product runtime:** Queue/Worker/DO/D1 as above; complex tasks run
+  in background and report into the one main chat. No push while app closed
+  (`push:false` live). Cron Trigger ≠ external coding session.
+
+## Known weaknesses (audit 2026-12-25, incl. Hark reports #28–#36)
+
+- **Capacity (existential):** counted free stack ~310–610 short calls/day
+  shared; per-minute buckets absorbed by rotation+wait, daily ceilings not.
+  Workers AI binding missing (owner dashboard step). Cloudflare plan
+  probably Workers Free — 10ms CPU / 50 subrequests per invocation may be
+  below one full agent run (Hark #36, needs owner/Glint dashboard check;
+  Workers Paid $5/mo is a spending decision for the owner).
+- **Background planning:** fixed generic 4-step plan, no task-specific
+  planning/replanning/summary step (Hark #35). Task runtime on KV can't be
+  consistent; DO-per-task design proposed (Hark #34). KV has no CAS —
+  cards/grants/manifests are best-effort (single-use grant is second lock).
+- **Continuation:** foreground runs hitting 8 rounds/16 tools/90s end
+  partial with no resume (Hark #28); UI doesn't show partial/stopReason or
+  «كمّل» (Hark #33). Second tool engine loses runs (Hark #31; fix PR #24).
+- **Observability:** no per-step agent logs in Workers Logs (Hark #30).
+  All tools declared every request; search lacks overall deadline (#29).
+- **Memory:** D1 substrate + editable/confidence/dedupe verified in code;
+  summarisation not wired; no evidence timeline.
+- **Security/ops:** Supabase tokens in browser storage (HttpOnly needs auth
+  boundary change + owner approval); some Cloudflare vars saved as Text not
+  Secret; a pasted connector-key candidate must be rotated before reliance;
+  Google verification/CASA needed before public launch; per-IP daily cap
+  50 enforced even with points disabled.
+
+## Competitive gap analysis (2026-12-25; [P]=prior repo research, [N]=new)
+
+December 2026 validated Fteen's core: ChatGPT merged Work into one chat
+(14 Dec) [N], Gemini agent one continuous conversation (14 Dec) [N],
+Dots/Duet/Hark proactive surfaces [N][P]. Fteen's one-chat + approvals +
+decision cards + Arabic RTL guest entry are verified differentiators.
+Real gaps, in order: **(1) model capacity** (leaders subsidize frontier
+models in $20 tiers; Fteen free stack is the binding constraint) —
+adapt: Workers AI binding, points before users, paid fallback decision;
+reject trial-only providers. **(2) Proactive triggers** (Dots, Duet, Hark
+Action Buttons, Grok Bot event triggers 1 Dec [N]) — adapt opt-in read-only
+Gmail/Calendar watchers → decision cards, points-gated; reject silent
+always-on burn. **(3) Reviewed learning loop** (Hermes 1.0 8 Dec, OpenClaw
+Skill Workshop [N]) — adapt procedure-only skill proposals via decision
+card with undo; reject silent auto-write. **(4) Connector breadth/MCP**
+(Duet marketplace, Gemini 300+ MCP [N]) — adapt curated allowlist; defer
+marketplace. **(5) Visible browser** (Muse/Duet takeover, Hark Handoff [P][N])
+— adapt visible/stoppable/isolated; reject attaching user's real session.
+**(6) Panels** (Hark [N]) — adapt read-only panels from real data; defer
+publishing. Voice/calls/commerce/teams/local-desktop: defer/reject (spend,
+compliance, one-chat focus). Sources: openai.com/index/introducing-dots,
+9to5google.com/2026/12/14/gemini-app-agent, meta.com Connect 2026 blog,
+fastcompany Hark Pro (secondary summaries flagged; vendor counts unverified).
+
+## Decisions / rejected alternatives
+
+- One main chat, no personalities, no Task Center (owner direction).
+- Decision cards on precise approval grants; before/after summaries (v59).
+- Free-stack first; no loyalty to architecture/OpenClaw; best measured wins.
+- Rejected: training on user data by default, broad permanent permissions,
+  credential vault before mature security, opaque usage limits, multi-account
+  quota evasion, trial-only providers in production chain, wrangler.toml
+  (would wipe dashboard bindings), bulk env-var PATCH (2026-12-24 incident).
+
+## Prioritized backlog / roadmap
+
+| # | Pri | Task | Evidence | Outcome / acceptance | Cost/risk |
+|---|---|---|---|---|---|
+| 1 | P1 | Merge Hark PRs #23/#24/#27/#32 (worker reliability, backup engine, prompting, SSE keep-alive) | Open PRs, issues #31 | 674/674 tests, deployed v63, Hark retests | $0; merge conflicts resolved by Glint |
+| 2 | P1 | Workers AI `AI` binding | Live config `binding:false` | 4th privacy-safe route, 10k neurons/day | $0; **owner dashboard step** |
+| 3 | P1 | Verify Cloudflare plan/CPU/subrequests (Hark #36) | KV-limit alert implies Free | Dashboard evidence; mitigation or owner spend decision | $0 check; Paid $5/mo = owner |
+| 4 | P1 | Continuation/resume for partial runs + «كمّل» UI (Hark #28/#33) | 8 rounds/16 tools/90s caps | Partial run resumable in same chat, stopReason shown | $0; UI screenshots req. |
+| 5 | P1 | Task-specific background planning + summary step (Hark #35) | Fixed 4-step plan in unified.js | Plan from request, replan on failure, final summary | Model calls; points-priced |
+| 6 | P2 | DO-per-task runtime behind flag (Hark #34); grants/cards to D1/DO | KV no CAS | Transactional state, one round per alarm | $0; migration risk |
+| 7 | P2 | Per-step agent logs (Hark #30); tool filtering + search deadline (#29) | Invisible retries/fallback | stopReason/model/retry in Workers Logs | $0 |
+| 8 | P2 | Hermes reviewed learning loop | 5 static packs only | Skill proposals via decision card, undo/archive | Bounded model cost |
+| 9 | P2 | Proactive-lite watchers → decision cards | Competitive gap #2 | Opt-in Gmail/Calendar watch, points-gated | Quota burn; gate hard |
+| 10 | P3 | Panels from real data; Arabic real-task benchmark | Hark Panels; unproven Arabic edge | Read-only panels; published benchmark | $0; eval time |
+
+## Active tasks / ownership
+
+- Glint: v63 integration (backlog #1) + this record + governance addendum.
+- Hark: live testing loop, issues #28–#36, PRs #19/#23/#24/#27/#32
+  (#19 AGENTS docs superseded by protocol §8 — close with credit).
+- Owner: Workers AI binding; Cloudflare plan check; re-enable points
+  before inviting users; paid-capacity decision when ready.
+
+## Completed (recent)
+
+v59 decision cards · v60 privacy-gate/history/413 fix · v61 Groq budgets +
+OpenRouter rescue · v62 model rotation + 75s wait-retry + dormant eval
+adapters (611/611 then; 646/646 main after PRs #20–#22) · Glint+Hark
+protocol + labels + HARK STATUS #25 + Glint mission #26.
+
+## Blockers / next actions
+
+Blockers: Workers AI binding (owner), Cloudflare plan evidence (owner
+dashboard), live tap-through (owner device/Hark), Google CASA before public
+launch. Next: deploy v63, comment Hark retest steps on #25/#31, then
+backlog #4 (continuation) unless Hark severity reorders it.

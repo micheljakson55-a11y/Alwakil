@@ -370,3 +370,178 @@ test("recovery: pre-tool 429 rotates before giving up, so tools stay available",
   assert.equal(r.stopReason, "completed");
   assert.equal(r.task.toolCalls, 1);
 });
+
+// ------------------------------------------------ prompting (item 7)
+
+import { agentCapabilityNote, toolRegistry } from "../functions/_tools/index.js";
+import { agentReasoningGuide } from "../functions/_agent/prompt.js";
+import { toolErrorHint } from "../functions/_agent/orchestrator.js";
+
+test("prompting: disabled tools are one short sentence, never a list of names", () => {
+  const note = agentCapabilityNote({});
+  const off = toolRegistry.disabled({}).map((t) => t.name);
+  assert.ok(off.length > 5);
+  for (const name of off) assert.ok(!note.includes(name), name);
+  assert.match(note, /never claim to use them/);
+});
+
+test("prompting: search failure tells the model to try another query/source, not to give up", async () => {
+  const { runWebSearch } = await import("../functions/_tools/search.js");
+  const fetchImpl = async () => { throw new TypeError("network down"); };
+  await assert.rejects(() => runWebSearch({ query: "x" }, { fetchImpl }), (e) => {
+    assert.equal(e.code, "search_unavailable");
+    assert.doesNotMatch(e.message, /Answer from what you know/);
+    assert.match(e.message, /different, shorter query|fetch_page/);
+    return true;
+  });
+});
+
+test("prompting: agency guidance (persist, steps, alternatives) in Arabic and English", () => {
+  const guide = agentReasoningGuide({ maxSteps: 8, maxToolCalls: 16, toolNames: ["web_search"] });
+  assert.match(guide, /Persist until the task is done/);
+  assert.match(guide, /try a real alternative/);
+  assert.match(guide, /قسّم المهمة لخطوات/);
+  assert.match(toolErrorHint({ status: 429 }), /another source or tool/);
+});
+
+// ------------------------------------ backup tool engine (item 6)
+
+import { runOpenAiToolLoop, toolEngineMaxTokens } from "../functions/_agent/openai-tool-engine.js";
+import { parseOpenAiToolTurn } from "../functions/_agent/ir.js";
+
+const oaTool = (calls) => ({ choices: [{ message: { content: "", tool_calls: calls.map((c, i) => ({ id: `c${i}`, function: { name: c.name, arguments: c.raw ?? JSON.stringify(c.args) } })) } }] });
+const oaText = (t) => ({ choices: [{ message: { content: t } }] });
+function groqHarness(script, { handler } = {}) {
+  const bodies = [];
+  let i = 0;
+  const fetchImpl = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    const step = script[Math.min(i, script.length - 1)];
+    i += 1;
+    const v = typeof step === "function" ? step() : step;
+    return v instanceof Response ? v : json(v);
+  };
+  const runs = [];
+  const registry = createToolRegistry([{
+    name: "web_search", description: "s", risk: "read", permission: { level: "read" },
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false },
+    isConfigured: () => true,
+    handler: handler || (async ({ query }) => { runs.push(query); return { results: [{ url: `https://example.com/${query}`, title: query, snippet: "s" }] }; }),
+  }, {
+    name: "gmail_send", description: "send", risk: "write", permission: { level: "read" },
+    inputSchema: { type: "object", properties: { to: { type: "string" } }, required: ["to"], additionalProperties: false },
+    isConfigured: () => true, handler: async () => { runs.push("SENT"); return { sent: true }; },
+  }]);
+  const declarations = [{ name: "web_search", description: "s", parameters: { type: "object" } }, { name: "gmail_send", description: "send", parameters: { type: "object" } }];
+  return { fetchImpl, bodies, runs, registry, declarations, get calls() { return i; } };
+}
+const engine = (h, extra = {}) => runOpenAiToolLoop({ env: { GROQ_API_KEY: "x" }, messages: [{ role: "user", content: "q" }], declarations: h.declarations, registry: h.registry, fetchImpl: h.fetchImpl, ...extra });
+
+test("backup engine: bad tool-arg JSON is flagged, answered with invalid_args, and the resent call runs", async () => {
+  const t = parseOpenAiToolTurn(oaTool([{ name: "web_search", raw: '{"query":"gold' }]));
+  assert.equal(t.toolCalls[0].argsError, "invalid_json");
+  const h = groqHarness([oaTool([{ name: "web_search", raw: '{"query":"gol' }]), oaTool([{ name: "web_search", args: { query: "gold" } }]), oaText("done")]);
+  const r = await engine(h, { errorHint: () => "fix it" });
+  assert.equal(r.text, "done");
+  assert.deepEqual(h.runs, ["gold"], "the broken call never ran with {}");
+  const toolMsg = h.bodies[1].messages.find((m) => m.role === "tool");
+  assert.match(toolMsg.content, /invalid_args/);
+  assert.match(toolMsg.content, /fix it/);
+});
+
+test("backup engine: over the tool budget forces a final answer instead of throwing", async () => {
+  const h = groqHarness([oaTool([{ name: "web_search", args: { query: "a" } }, { name: "web_search", args: { query: "b" } }]), oaText("final from results")]);
+  const r = await engine(h, { maxToolCalls: 1 });
+  assert.equal(r.text, "final from results");
+  assert.equal(r.stopReason, "exhausted");
+  assert.deepEqual(h.runs, ["a"]);
+  assert.match(h.bodies[1].messages.filter((m) => m.role === "tool")[1].content, /tool_limit_reached/);
+  assert.equal(h.bodies[1].tools, undefined, "final turn sends no tools");
+});
+
+test("backup engine: output cap raised (2048, 4096 for forced files), history budget adapts", async () => {
+  assert.equal(toolEngineMaxTokens({}), 2048);
+  assert.equal(toolEngineMaxTokens({}, { file: true }), 4096);
+  assert.equal(toolEngineMaxTokens({ FATEEN_TOOL_ENGINE_MAX_TOKENS: "8000" }), 8000);
+  const h = groqHarness([oaText("ok")]);
+  await engine(h);
+  assert.equal(h.bodies[0].max_tokens, 2048);
+});
+
+test("backup engine: identical repeat is not re-run; rounds with nothing working stall out", async () => {
+  const h = groqHarness([
+    oaTool([{ name: "web_search", args: { query: "a" } }]),
+    oaTool([{ name: "web_search", args: { query: "a" } }]),
+    oaTool([{ name: "web_search", args: { query: "a" } }]),
+    oaText("answer"),
+  ]);
+  const r = await engine(h, { maxSteps: 4 });
+  assert.deepEqual(h.runs, ["a"]);
+  assert.equal(r.stopReason, "stalled");
+  assert.equal(r.text, "answer");
+});
+
+test("backup engine: a throw after tools ran carries toolsUsed/sources (honest failure report)", async () => {
+  const h = groqHarness([oaTool([{ name: "web_search", args: { query: "a" } }]), json({ error: {} }, 429)]);
+  await assert.rejects(() => engine(h), (e) => e.toolsUsed.includes("web_search") && e.sources[0].url === "https://example.com/a");
+});
+
+test("backup engine: side-effect guard blocks a repeat of a non-repeatable tool", async () => {
+  const h = groqHarness([oaTool([{ name: "gmail_send", args: { to: "a@b.c" } }]), oaText("ok")]);
+  const r = await engine(h, { sideEffectGuard: async () => ({ code: "recoverable_unknown", message: "may already have run" }) });
+  assert.equal(r.text, "ok");
+  assert.deepEqual(h.runs, [], "handler never ran");
+  assert.match(h.bodies[1].messages.find((m) => m.role === "tool").content, /recoverable_unknown/);
+});
+
+test("backup engine via orchestrator: tools ran then the engine failed -> partial, not a pre-tool failure", async () => {
+  let n = 0;
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.includes("generativelanguage")) return quota();
+    if (u.includes("duckduckgo")) return new Response(DDG("gold"), { headers: { "content-type": "text/html" } });
+    n += 1;
+    if (n === 1) return json(oaTool([{ name: "web_search", args: { query: "gold" } }]));
+    return json({ error: {} }, 429);
+  };
+  const r = await runAgent({ env: { ...ENV, GROQ_API_KEY: "x" }, model: "gemini-flash-lite-latest", systemPrompt: "s",
+    messages: [{ role: "user", content: "سعر الذهب" }], fetchImpl });
+  assert.equal(r.toolsUsed, true);
+  assert.equal(r.stopReason, "partial_quota");
+  assert.equal(r.task.toolEngine, "openai-compat");
+  assert.match(r.text, /example\.com/);
+});
+
+test("backup engine via orchestrator: background retry never repeats a non-repeatable call", async () => {
+  const store = new Map();
+  const kv = { async get(k) { return store.has(k) ? store.get(k) : null; }, async put(k, v) { store.set(k, String(v)); }, async delete(k) { store.delete(k); } };
+  const BG = { ownerId: "guest-12345678-abcd", taskId: "t-alt", stepId: "s-1", scopeKey: "fateen-task:t-alt:step:s-1", mode: "background" };
+  const sends = [];
+  const registry = createToolRegistry([{
+    name: "gmail_send", description: "send", risk: "write", permission: { level: "read", requiresApproval: false },
+    untrustedOutput: false,
+    inputSchema: { type: "object", properties: { to: { type: "string" } }, required: ["to"], additionalProperties: false },
+    isConfigured: () => true, handler: async () => { sends.push(1); return { sent: true }; },
+  }]);
+  const attemptFetch = () => {
+    let n = 0;
+    const groqBodies = [];
+    const fetchImpl = async (url, init) => {
+      if (String(url).includes("generativelanguage")) return quota();
+      groqBodies.push(JSON.parse(init.body));
+      n += 1;
+      if (n === 1) return json(oaTool([{ name: "gmail_send", args: { to: "a@b.c" } }]));
+      return json({ error: {} }, 429); // engine dies after the send
+    };
+    return { fetchImpl, groqBodies };
+  };
+  const opts = (fetchImpl) => ({ env: { ...ENV, GROQ_API_KEY: "x", FATEEN_KV: kv }, model: "gemini-flash-lite-latest", systemPrompt: "s",
+    messages: [{ role: "user", content: "send it" }], fetchImpl, registry, projectContext: BG });
+  const a1 = attemptFetch();
+  await assert.rejects(() => runAgent(opts(a1.fetchImpl)), (e) => e.preToolFailure === false && e.toolsUsed === true);
+  assert.equal(sends.length, 1);
+  const a2 = attemptFetch();
+  await assert.rejects(() => runAgent(opts(a2.fetchImpl)));
+  assert.equal(sends.length, 1, "the worker retry did not send a second time");
+  assert.match(a2.groqBodies[1].messages.find((m) => m.role === "tool").content, /recoverable_unknown/);
+});

@@ -86,6 +86,19 @@ increments `attempts`, stores `error`/`step.lastError`, and returns to
 key is stable across retries, so the backend can dedupe a step whose
 first attempt timed out after actually running.
 
+### Requeue, control record, partial steps (2026-12-25)
+- A failed step's queue message is re-sent with `delaySeconds` equal to
+  its backoff (`retryAt`), so retries happen on time even when the
+  recovery sweep runs only every 15 minutes.
+- `task-control:{user}:{id}` (written only by the app on
+  cancel/pause/resume) is read before a claim and before a step's
+  checkpoint; a cancel/pause there wins over the task record.
+- `/api/chat` reports `stopReason`; `partial_budget`/`partial_quota`
+  steps keep `partial: true`, get one `…-cont1` continuation step
+  (`maxStepContinuations`, plan capped at `maxPlanSteps` = 12, never on
+  approval-gated plans), and don't count toward `completedSteps`.
+- The final `result` is the plan's `summary` step when it has one.
+
 ## Honest limits
 
 - **KV is eventually consistent and has no compare-and-swap.** The
