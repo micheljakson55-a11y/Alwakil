@@ -339,6 +339,73 @@ export function keyedSearchProviders(env = {}) {
   return list;
 }
 
+const TRACKING_PARAMS = new Set([
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+  "utm_id", "fbclid", "gclid", "mc_cid", "mc_eid", "ref", "ref_src",
+]);
+
+const BOT_TITLE_RE =
+  /^(?:just a moment|attention required|access denied|robot check|verify you are human|captcha|enable javascript|please wait|anomaly|error \d{3})/i;
+
+export function canonicalResultUrl(value) {
+  const valid = httpUrl(value);
+  if (!valid) return null;
+  try {
+    const u = new URL(valid);
+    u.hash = "";
+    for (const key of [...u.searchParams.keys()]) {
+      if (TRACKING_PARAMS.has(key.toLowerCase())) u.searchParams.delete(key);
+    }
+    const path = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, "") : u.pathname;
+    u.pathname = path;
+    return u.toString();
+  } catch {
+    return valid;
+  }
+}
+
+function searchNorm(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[ً-ٰٟـ]/g, "")
+    .replace(/[إأآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function rankAndFilterSearchResults(results, query, maxResults = 5) {
+  const list = Array.isArray(results) ? results : [];
+  const qTokens = new Set(
+    searchNorm(query).split(" ").filter((t) => t.length >= 2)
+  );
+  const seen = new Set();
+  const scored = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    const title = cleanSnippet(item?.title, 300);
+    if (!title || BOT_TITLE_RE.test(title)) continue;
+    const canon = canonicalResultUrl(item?.url);
+    if (!canon || seen.has(canon)) continue;
+    seen.add(canon);
+    const snippet = cleanSnippet(item?.snippet);
+    const hay = searchNorm(`${title} ${snippet}`);
+    let hits = 0;
+    for (const tok of qTokens) {
+      if (hay.includes(tok)) hits += 1;
+    }
+    const overlap = qTokens.size ? hits / qTokens.size : 0;
+    scored.push({
+      item: { title, url: item.url, snippet },
+      score: overlap * 10 + (snippet ? 0.5 : 0) - i * 0.01,
+    });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, maxResults).map((s) => s.item);
+}
+
 const SEARCH_FAILED_MESSAGE =
   "Web search failed for this query. Try once with a different, shorter query or other keywords/language, or fetch_page a known official source directly. If it still fails, say exactly what you could not check and give your best answer clearly labelled as unverified.";
 
@@ -377,7 +444,8 @@ export async function runWebSearch({ query, maxResults = 5 }, ctx = {}) {
     if (attemptTimeoutMs(bounded, SEARCH_TIMEOUT_MS) === 0) break;
     attempted = true;
     try {
-      const results = await provider.run();
+      const rawResults = await provider.run();
+      const results = rankAndFilterSearchResults(rawResults, query, maxResults);
       if (results.length > 0) {
         return { query, source: provider.name, results, untrusted: true };
       }
