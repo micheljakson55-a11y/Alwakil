@@ -19,3 +19,15 @@ test('approval request exact grant server envelope',async()=>{const store=kv();c
 test('mcp dormant/read-only gate',async()=>{assert.equal(mcpClientStatus({}).dormant,true);const env={MCP_SERVERS_JSON:JSON.stringify([{id:'docs',transport:'streamable-http',url:'https://example.com/mcp'}])};await assert.rejects(()=>callMcp(env,'docs','tools/call',{}),/approval/)});
 test('memory substrate/export',()=>{assert.equal(memorySubstrate({FATEEN_KV:{}}),'kv');assert.match(memoriesToMarkdown([{text:'a'}]),/- a/)});
 test('plan drift contract',()=>{const steps=[{id:'a',label:'A',status:'completed',dependsOn:[]},{id:'b',label:'B',status:'pending',dependsOn:['a']},{id:'c',label:'C',status:'pending',dependsOn:['b'],requiresApproval:true}];assert.deepEqual(planReady(steps).ready,workerReady(steps).ready);const rec=[{id:'a',label:'A',status:'running',dependsOn:[],attempts:0}];assert.equal(planRecover(rec).steps[0].status,workerRecover(rec).plan[0].status)});
+test('skills selection: relevance-ranked, Latin word boundaries, tool gate',()=>{
+  // Incidental substrings must not select a pack.
+  assert.deepEqual(selectSkills('please explain this prefix and decode it'),[]);
+  // Two planning triggers beat one incidental file trigger, even though
+  // file-deliverable comes earlier in pack order.
+  assert.equal(selectSkills('اعمل خطة وجدول لملف المشروع')[0].id,'planning');
+  // Arabic stems still match with attached morphology.
+  assert.equal(selectSkills('قارن وابحث عن الأفضل')[0].id,'research-compare');
+  // A pack whose tools are not all enabled is never selected.
+  assert.deepEqual(selectSkills('قارن وابحث',{enabledTools:['web_search']}),[]);
+  assert.equal(selectSkills('fix this bug in the code')[0].id,'coding-fix');
+});
