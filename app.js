@@ -1545,7 +1545,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=59";
+        frame.src = "/preview?v=60";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2725,7 +2725,10 @@
       var note = document.createElement("div"); note.className = "msg-note"; note.textContent = t("stopped");
       wrap.appendChild(note);
     }
-    if (msg.status === "error") {
+    /* One error state per conversation tail: stale error cards from
+       earlier failed turns collapse away once a newer message
+       exists, instead of stacking above and below the user. */
+    if (msg.status === "error" && idx === chat.messages.length - 1) {
       var err = document.createElement("div"); err.className = "msg-error"; err.setAttribute("role", "alert");
       var strong = document.createElement("strong"); strong.textContent = t("errorTitle");
       var p = document.createElement("span");
@@ -4119,6 +4122,9 @@
        in English UI. Arabic UI gets the localised category message. */
     err.userMessage = code === "privacy_route_unavailable"
       ? t("errorPrivacyRoute")
+      : (code === "provider_quota_exceeded" || code === "provider_unavailable" ||
+         code === "provider_busy" || code === "provider_timeout")
+        ? t("errorProvidersBusy")
       : (prefs.lang === "en" && typeof msg === "string" && msg.trim())
         ? msg.trim().slice(0, 300)
         : apiErrorMessage(err);

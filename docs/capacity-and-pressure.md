@@ -66,3 +66,23 @@ provider retries and fallbacks never re-charge.
 - The per-IP anti-abuse ceiling and per-minute burst limit remain
   abuse controls, not product limits; they must stay high enough
   (shared carrier IPs) never to hit ordinary users.
+
+## v60 — recurring «الخادم غير متاح» root cause (2026-12-25)
+
+The owner repeatedly hit the generic server-unavailable card, including on a
+«بطاقة قرار» prompt. Root cause chain: (1) the privacy keyword gate used broad
+single words (بطاقة, مفتاح, صحي, token, bank…) and scanned all 50 stored turns,
+so ordinary chat classified as *sensitive* — disabling the Gemini agent and
+excluding OpenRouter, leaving Groq as the only route (Cloudflare AI binding
+still unconfigured); (2) plain routes sent the unbounded 50-turn history to
+that single route, blowing free TPM/context limits; (3) upstream 413 mapped to
+a generic 502, so the router never trimmed/retried; (4) stale error cards
+stacked in the chat. Fixes: narrow high-signal privacy patterns + recent-window
+(16-message) scan, 48k-char history budget on plain routes from the first
+provider, 413 → provider_rejected_request (trim/next-provider recovery),
+Gemini declaration keyword stripping, decision-card salvage when the model
+dies after present_decision, one error card at the conversation tail, and a
+specific providers-busy message. Regression tests:
+tests/provider-resilience.test.mjs. Remaining honest limit: free-tier shared
+capacity (~310–610 short requests/day) and the missing Cloudflare AI binding
+(owner step) still bound total throughput; points remain disabled for testing.

@@ -101,13 +101,19 @@ export function validateAgainstSchema(schema, value, path = "args") {
 }
 
 // Gemini functionDeclarations accept an OpenAPI-flavoured schema.
-// Strip keywords Gemini does not understand (additionalProperties)
-// so a declaration is never rejected for our own bookkeeping fields.
+// Strip keywords outside Gemini's Schema subset (our validator
+// still enforces them server-side) so a declaration is never
+// rejected for our own bookkeeping fields — one bad keyword must
+// not take down the whole tool-calling turn.
+const GEMINI_UNSUPPORTED = new Set([
+  "additionalProperties", "minLength", "maxLength", "pattern",
+  "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+]);
 export function toGeminiParameters(schema) {
   if (!schema || typeof schema !== "object") return { type: "object" };
   const out = {};
   for (const [key, val] of Object.entries(schema)) {
-    if (key === "additionalProperties") continue;
+    if (GEMINI_UNSUPPORTED.has(key)) continue;
     if (key === "properties" && val && typeof val === "object") {
       out.properties = Object.fromEntries(
         Object.entries(val).map(([k, v]) => [k, toGeminiParameters(v)])

@@ -71,15 +71,20 @@ export const GEMINI_FREE_BLOCKED_COUNTRIES = new Set([
   "RO", "SK", "SI", "ES", "SE", "IS", "LI", "NO", "CH", "GB", "UK",
 ]);
 
+// Narrow, high-signal patterns only. Broad single words (بطاقة,
+  // مفتاح, صحي, token, bank, payment) poisoned ordinary chat: one
+  // «بطاقة قرار» mention classified the whole conversation sensitive,
+  // disabled the Gemini agent, and left Groq as the only route —
+  // the recurring «الخادم غير متاح» failure. Account-access and
+  // credential/finance/health specifics still gate hard.
 const SENSITIVE_RE = new RegExp([
-  // credentials / identity / finance / health, English + Arabic
-  "password|passcode|otp|one[- ]time code|api[_ -]?key|secret|token",
-  "iban|bank|salary|invoice|payment|credit card|debit|account number",
-  "passport|national id|identity card|date of birth|medical|diagnosis|prescription|health record",
+  "password|passcode|otp|one[- ]time code|api[_ -]?key|secret key|(?:access|auth) token",
+  "iban|bank account|salary|credit card|debit card|account number|payment (?:card|details|info)",
+  "passport|national id|identity card|date of birth|medical (?:record|diagnosis|history)|diagnosis|prescription|health record",
   "my (?:email|phone|address|inbox|calendar|drive|files?)\\b",
   "gmail|google drive|google calendar|whatsapp|telegram",
-  "كلمة المرور|كلمه المرور|رمز التحقق|مفتاح|سرّي|سري|حساب بنكي|راتب|فاتورة|بطاقة|آيبان|ايبان",
-  "جواز|هوية|الهوية|تاريخ الميلاد|طبي|تشخيص|وصفة|صحي|بريدي|تقويمي|ملفاتي|واتساب|تيليغرام",
+  "كلمة المرور|كلمه المرور|رمز التحقق|مفتاح (?:api|سري|الوصول)|حساب بنكي|راتب|بطاقة (?:ائتمان|بنكية|خصم|هوية)|آيبان|ايبان",
+  "جواز السفر|رقم الهوية|الهوية الوطنية|تاريخ الميلاد|سجل طبي|تشخيص|وصفة طبية|بريدي|تقويمي|ملفاتي|واتساب|تيليغرام",
 ].join("|"), "i");
 
 // Classify before any model is chosen. Connector context, private
@@ -98,7 +103,11 @@ export function classifyPrivacy({
   if (hasPrivateMemory) reasons.push("memory");
   const attachmentNames = (Array.isArray(attachments) ? attachments : [])
     .map((a) => typeof a?.name === "string" ? a.name : "").join(" ");
-  const text = ((Array.isArray(messages) ? messages : [])
+  // Scan the recent window that actually rides along as context
+  // (agent history is char-budgeted; plain history is trimmed to
+  // the same order). Scanning all 50 stored turns meant one old
+  // keyword gated every future turn forever.
+  const text = ((Array.isArray(messages) ? messages.slice(-16) : [])
     .map((m) => (typeof m?.content === "string" ? m.content : ""))
     .join("\n") + "\n" + attachmentNames)
     .slice(-40_000);

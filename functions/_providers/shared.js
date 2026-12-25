@@ -365,6 +365,17 @@ function mapHttpErrorInner(status) {
       "Fateen is handling a lot of requests right now. Please try again in a moment."
     );
   }
+  if (status === 413) {
+    // Payload too large (e.g. Groq TPM/context on a long main-chat
+    // history): same recovery as a shape rejection — the router
+    // retries trimmed / moves to the next provider instead of
+    // surfacing a generic 502 for every route.
+    return new ProviderError(
+      400,
+      "provider_rejected_request",
+      "The AI provider rejected this request. Check the message and any attachments, then try again."
+    );
+  }
   if (status === 400 || status === 422) {
     return new ProviderError(
       400,

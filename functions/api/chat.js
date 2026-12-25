@@ -146,6 +146,7 @@ import {
 import {
   classifyPrivacy, countryFromRequest, paidModelsEnabled,
 } from "../_providers/catalog.js";
+import { trimMessagesForRetry } from "../_providers/shared.js";
 import {
   actualPoints, billingIdentity, estimatePoints, loadEntitlement,
   reservePoints, resolveEntitlementOwner, settlePoints,
@@ -1281,6 +1282,23 @@ export function createTaskEventTranslator() {
 // then tool/artifact events as they happen), the final answer is
 // sent as ordinary {"text"} chunks, and post-tool failures are
 // reported in-band with task state and artifacts.
+
+// A decision card already presented to the user is a delivered
+// result, not a failure: if the model dies on the round AFTER
+// present_decision ran, return the card with one short line
+// instead of an error card that swallows the user's choice.
+function decisionSalvage(err, arabic) {
+  const cards = err?.task?.decisionCards;
+  if (!Array.isArray(cards) || cards.length === 0) return null;
+  return jsonResponse({
+    text: arabic ? "جهّزت لك الخيارات — اختر ما يناسبك:" : "I prepared your options — pick what suits you:",
+    model: null,
+    provider: "fateen-decision",
+    decisionCards: cards,
+    task: toPublicTask(toFrontendTask(err.task), null),
+  });
+}
+
 async function agentStreamingResponse({
   env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
@@ -1451,6 +1469,9 @@ async function agentStreamingResponse({
     await billing.settle(err?.artifacts?.length || err?.task?.toolCalls
       ? actualPoints({ task: err.task, artifacts: err.artifacts || [] }) : 0);
   }
+  const salvaged = decisionSalvage(err,
+    /[\u0600-\u06FF]/.test(lastUserMessage(parsed.messages)));
+  if (salvaged) return salvaged;
   return mapFailure(err);
 }
 
@@ -2071,7 +2092,11 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const adapterOpts = {
     env,
     systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)),
-    messages: parsed.messages,
+    // Plain routes get a char-budgeted history from the FIRST
+    // provider: an unbounded 50-turn main chat blew Groq's free
+    // TPM/context and every route failed identically. The agent
+    // path budgets its own history in prepareHistory.
+    messages: trimMessagesForRetry(parsed.messages, { budgetChars: 48_000 }),
     attachments: parsed.attachments,
     signal: request.signal,
     // Fair-queue identity: server-verified only (signed session for
@@ -2262,6 +2287,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         });
         if (queued) return queued;
       }
+      const salvaged = decisionSalvage(err,
+        /[\u0600-\u06FF]/.test(lastUserMessage(parsed.messages)));
+      if (salvaged) return salvaged;
       if (err?.task || err?.artifacts?.length) {
         // Keep artifacts/task reachable even on failure.
         const status = typeof err.status === "number" ? err.status : 500;
