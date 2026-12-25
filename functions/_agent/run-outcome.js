@@ -57,13 +57,16 @@ export function runOutcome(result) {
   };
 }
 
-// Public fields for a JSON reply / SSE done event (never the
-// continuation's internal state — only that one exists).
+// Public fields for a JSON reply / SSE done event. The continuation
+// checkpoint itself (contents/ref/meta) never leaves the server;
+// only the opaque single-use token the client hands back on «كمّل».
 export function publicOutcome(result) {
   const o = runOutcome(result);
   return {
     stopReason: o.stopReason,
     partial: o.partial,
     ...(o.continuation ? { continuable: true } : {}),
+    ...(typeof o.continuation?.token === "string" && o.continuation.token
+      ? { continuationToken: o.continuation.token } : {}),
   };
 }

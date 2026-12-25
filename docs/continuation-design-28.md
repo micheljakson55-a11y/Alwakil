@@ -1,10 +1,21 @@
 # Continuation / resume for partial runs — design (Hark #28)
 
-Status: **primitives landed, wiring not yet live.** `functions/_agent/continuation.js`
-holds the shared decision logic with tests (`tests/continuation.test.mjs`).
-Nothing in production behaviour changes until the wiring steps below land,
-pass the full suite, and are verified live. Do not claim resumable runs in
-product copy before then.
+Status: **foreground wiring implemented, pending merge/deploy + live
+verification.** `functions/_agent/continuation.js` holds the shared
+decision logic; `functions/_agent/continuation-store.js` is the KV
+checkpoint store (owner-scoped `ckpt:<ownerId>:<taskId>`, 1 h TTL,
+SHA-256-verified contents, HMAC-signed single-use token naming only
+task+expiry). The orchestrator checkpoints foreground
+`partial_budget` runs (exhausted|stalled|timeout|budget; never
+approval/decision-blocked, quota, background/manifest, or alt-engine
+runs), chat.js consumes the token before billing (refused = honest
+409 `continuation_expired`, never a silent restart), and «كمّل» in
+app.js hands the token back exactly once. Caps resolve through
+`resolveCaps` (owner env may raise to 24/48; plan only lowers;
+defaults unchanged). `FATEEN_CONTINUATION=0` disables issue+consume.
+Still open: background-worker continuation (step 5 below), live
+verification after deploy, screenshots. Do not claim resumable runs
+in product copy until live-verified.
 
 ## Problem (verified)
 
@@ -60,7 +71,7 @@ checkpoint contents, fresh budget on resume.
   `incomplete`, `task_budget_exhausted`) so the UI can answer honestly
   instead of silently restarting.
 
-## Wiring plan (next cycles, in order)
+## Wiring plan (steps 1-4 + 6 implemented foreground; 5 open)
 
 1. **Checkpoint store.** On `partial_budget`, orchestrator writes compacted
    contents (thought signatures verbatim) + completed-call ledger to an

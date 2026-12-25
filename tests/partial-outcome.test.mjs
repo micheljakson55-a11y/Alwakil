@@ -38,7 +38,7 @@ test("client: outcome marks message partial, note + Continue render", () => {
   assert.match(app, /assistant\.partial = true/);
   assert.match(app, /msg-partial-note/);
   assert.match(app, /msg-continue-btn/);
-  assert.match(app, /sendMessage\(t\("continuePrompt"\), \[\]\)/);
+  assert.match(app, /sendMessage\(t\("continuePrompt"\), \[\],/);
   assert.match(app, /parsed\.type === "outcome"/);
   // Sanitised tasks keep the partial flag across polling/reload.
   assert.match(app, /if \(raw\.partial === true\) out\.partial = true/);

@@ -220,6 +220,13 @@
         if (m.status === "error") { m.errorKind = "interrupted"; delete m.errorMessage; }
       }
       if (m.attachments && !Array.isArray(m.attachments)) delete m.attachments;
+      /* #28 continuation token: keep only a well-formed opaque token
+         on an assistant message; anything else is dropped on load.
+         (Import never carries it — sanitiseImportedChats allowlists.) */
+      if (!(m.role === "assistant" && typeof m.continuationToken === "string" &&
+            m.continuationToken.length <= 1024 &&
+            /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(m.continuationToken)))
+        delete m.continuationToken;
       if (bgId) {
         m.task = sanitizeServerTask(Object.assign({}, m.task || {}, { id: bgId }));
         if (!m.task) { delete m.task; delete m.backgroundTaskId; }
@@ -1557,7 +1564,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=73";
+        frame.src = "/preview?v=74";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2845,7 +2852,15 @@
         cont.textContent = t("continueTask");
         cont.addEventListener("click", function () {
           if (generating) { showNotice(t("busyGenerating")); return; }
-          sendMessage(t("continuePrompt"), []);
+          /* #28: hand the single-use token back exactly once, then
+             clear it locally whatever the outcome. Without a token
+             this stays the plain continue prompt (pre-#28 partials,
+             quota partials, expired checkpoints). */
+          var token = typeof msg.continuationToken === "string" &&
+            msg.continuationToken ? msg.continuationToken : null;
+          if (token) { delete msg.continuationToken; saveChats(); }
+          sendMessage(t("continuePrompt"), [],
+            token ? { continuationToken: token } : undefined);
         });
         actions.appendChild(cont);
       }
@@ -3536,14 +3551,16 @@
     return chat;
   }
 
-  function sendMessage(text, attachments) {
+  function sendMessage(text, attachments, opts) {
     text = String(text || "").trim();
     attachments = attachments || [];
+    var continuationToken = opts && typeof opts.continuationToken === "string" &&
+      opts.continuationToken ? opts.continuationToken : null;
     /* While a background task is active, an obvious cancel/pause/
        resume/approve phrase — or a prefixed clarification — goes to
        that task, not to a new chat reply. Everything else is normal
        chat. Works even mid-stream: the ack slots before the live reply. */
-    if (text && !attachments.length) {
+    if (text && !attachments.length && !continuationToken) {
       var bgTask = activeBackgroundTask();
       var bgCmd = bgTask && parseBackgroundTaskCommand(text, bgTask);
       if (bgTask && bgCmd) {
@@ -3574,7 +3591,7 @@
     lastRequest = { chatId: chat.id, userContent: text, attachments: attachments.slice() };
     saveChats(); savePrefs(); renderHistory(); renderMessages({ scroll: "bottom" });
     try { document.dispatchEvent(new CustomEvent("fateen:user-message", { detail: { text: text } })); } catch (e) {}
-    performRequest(chat, attachments);
+    performRequest(chat, attachments, null, continuationToken);
   }
 
   function regenerate() {
@@ -3600,7 +3617,7 @@
     performRequest(chat, attachments, retryKey);
   }
 
-  function performRequest(chat, attachments, retryClientRequestId) {
+  function performRequest(chat, attachments, retryClientRequestId, continuationToken) {
     incrementUsage();
     var assistant = newMessage({ role: "assistant", content: "", status: "streaming" });
     chat.messages.push(assistant);
@@ -3642,6 +3659,7 @@
       conversationId: MAIN_CHAT_ID,
       clientRequestId: clientRequestId
     };
+    if (continuationToken) payload.continuationToken = continuationToken;
 
     /* Typewriter smoothing: SSE deltas (or one big JSON reply) land in
        `received`; the screen reveals them at a fast, adaptive pace so the
@@ -3883,6 +3901,13 @@
     function onOutcomeEvent(data) {
       if (!data || data.partial !== true) return;
       assistant.partial = true;
+      /* #28: opaque single-use resume token, persisted with the
+         message so «كمّل» survives a reload within its 1 h TTL. */
+      if (typeof data.continuationToken === "string" &&
+          data.continuationToken.length <= 1024 &&
+          /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(data.continuationToken))
+        assistant.continuationToken = data.continuationToken;
+      else delete assistant.continuationToken;
       if (data.stopReason === "partial_budget" || data.stopReason === "partial_quota")
         assistant.stopReason = data.stopReason;
       if (assistant.task) {
@@ -4007,6 +4032,10 @@
         assistant.content = received; /* keep whatever partial answer arrived */
         assistant.status = "error";
         assistant.errorMessage = (err && err.userMessage) || t("errorGeneric");
+        /* #28 expired/refused resume: neutral notice, not a generic
+           failure — the checkpoint is gone, a new request is next. */
+        if (err && err.code === "continuation_expired")
+          showNotice(t("continuationExpired"));
         finalizeTask("error", assistant.errorMessage);
       }
     }).then(function () {
@@ -4262,7 +4291,9 @@
        English into an Arabic conversation. */
     /* Raw server messages are English internals; only surface them
        in English UI. Arabic UI gets the localised category message. */
-    err.userMessage = code === "privacy_route_unavailable"
+    err.userMessage = code === "continuation_expired"
+      ? t("continuationExpired")
+      : code === "privacy_route_unavailable"
       ? t("errorPrivacyRoute")
       : (code === "provider_quota_exceeded" || code === "provider_unavailable" ||
          code === "provider_busy" || code === "provider_timeout")
