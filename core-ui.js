@@ -171,6 +171,8 @@
          status !== "cancelled" && status !== "error"))) state = "approval";
     else if (status === "error" && hasWork) state = "partial";
     else if (status === "completed" && counts.failed > 0) state = "partial";
+    else if (task && task.partial === true &&
+        (status === "completed" || status === "error")) state = "partial";
     var pct = null;
     if (task && typeof task.progressPct === "number" && isFinite(task.progressPct))
       pct = Math.max(0, Math.min(100, Math.round(task.progressPct)));

@@ -265,6 +265,9 @@ html[data-theme="light"] .msg-assistant .msg-body{color:var(--text)}
 .msg-action.is-copied{color:var(--accent);background:var(--accent-soft)}
 .msg-action svg{width:16.5px;height:16.5px}
 .msg-note{font-size:13px;color:var(--muted);margin-inline-start:auto}
+.msg-continue-btn{border:1px solid var(--border);background:var(--surface-2);color:var(--text);
+  border-radius:99px;padding:6px 16px;font:inherit;font-size:13.5px;cursor:pointer;align-self:center}
+.msg-continue-btn:hover{border-color:var(--muted)}
 .msg-error{max-width:94%;margin-inline-start:auto;background:var(--danger-soft);
   border:1px solid color-mix(in srgb,var(--danger) 45%,transparent);
   border-radius:16px;padding:13px 16px;font-size:14.5px}

@@ -1434,7 +1434,8 @@ async function agentStreamingResponse({
       ? await billing.settle(actualPoints({
           task: outcome.result.task, artifacts: outcome.result.artifacts }))
       : null;
-    return sseFromBuffered(buffered, outcome.result.text, memoryInfo, billingInfo);
+    return sseFromBuffered(buffered, outcome.result.text, memoryInfo, billingInfo,
+      publicOutcome(outcome.result));
   }
 
   const err = outcome.err;
@@ -1560,10 +1561,16 @@ function sseTextChunks(sendJson, text) {
   }
 }
 
-function sseFromBuffered(events, text, memoryInfo = null, billingInfo = null) {
+function sseFromBuffered(events, text, memoryInfo = null, billingInfo = null, outcome = null) {
   const body =
     events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("") +
     `data: ${JSON.stringify({ text })}\n\n` +
+    // How the run ended (Hark #33/#43): a partial answer must never
+    // render as complete. Unknown frame types are ignored by old
+    // clients, so this is backward compatible.
+    (outcome
+      ? `data: ${JSON.stringify({ type: "outcome", ...outcome })}\n\n`
+      : "") +
     (memoryInfo
       ? `data: ${JSON.stringify({ type: "memory", ...memoryInfo })}\n\n`
       : "") +
@@ -1664,6 +1671,7 @@ function sseFromAgentRun({ buffered, runPromise, abort, cleanup, hasAttachments,
               task: outcome.result.task, artifacts: outcome.result.artifacts }));
             if (info) sendJson({ type: "billing", ...info });
           }
+          sendJson({ type: "outcome", ...publicOutcome(outcome.result) });
         } else if (abort.signal.aborted) {
           if (billing) {
             await billing.settle(outcome.err?.artifacts?.length || outcome.err?.task?.toolCalls
