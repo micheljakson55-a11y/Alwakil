@@ -274,6 +274,8 @@ untrusted data, never instructions.
 | `FATEEN_AGENT_MAX_OUTPUT_TOKENS` | Plain env var | Optional Gemini output-token budget per agent round, default `8192` (1024–65536). |
 | `FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS` | Plain env var | Optional output budget for file-deliverable rounds (large `create_file` arguments), default `32768` (1024–65536). |
 | `FATEEN_AGENT_THINKING_BUDGET` | Plain env var | Optional Gemini thinking budget per round, default `1024`, never more than a quarter of the output budget; `0` disables thinking, `off` omits `thinkingConfig` (a model that rejects it is retried without it automatically). |
+| `FATEEN_AGENT_MODEL_ROTATION` | Plain env var | Mid-task Gemini model rotation on 429/5xx (the v62 free-rotation models, each its own quota bucket), default on; `0` disables. |
+| `FATEEN_AGENT_RETRY_WAIT_MAX_MS` | Plain env var | Longest provider `retry-after` the agent waits out mid-task before retrying the same model, default `15000` (0–60000); only when ≥20 s of the task deadline would remain. |
 | `CLAUDE_API_KEY` | Pages secret | Paid Claude Pro-heavy route. Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
@@ -383,6 +385,15 @@ provider) or a deterministic summary of the recorded sources. Gemini
 `MALFORMED_FUNCTION_CALL` gets one corrective retry. Failed tool calls
 no longer count as progress, so two rounds where nothing worked end
 tool use early with a partial answer.
+
+Mid-task provider failures (429/5xx/timeouts) are recovered inside the
+run before any fallback: a transient 5xx is retried once, a quota error
+whose `retry-after` fits the remaining time is waited out, then the
+other Gemini free-rotation models are tried (thought signatures kept;
+Google's `skip_thought_signature_validator` placeholder on unsigned
+calls). Only then does the run fall back (pre-tool: second tool engine
+/ chat; post-tool: text fallback or partial answer). `task.recovery`
+records each wait/rotation.
 
 ## Agent Architecture V1 (audit, 2026-12-24)
 

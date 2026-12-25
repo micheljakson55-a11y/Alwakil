@@ -301,3 +301,72 @@ test("completion: browser wording forces only browser_open when it is declared",
   assert.equal(cfg.mode, "ANY");
   assert.deepEqual(cfg.allowedFunctionNames, ["browser_open"]);
 });
+
+// --------------------------------- mid-task 429/5xx recovery (item 3)
+
+const modelOf = (u) => decodeURIComponent(String(u).split("/models/")[1].split(":")[0]);
+
+test("recovery: 429 mid-task with a short retry-after waits and retries the same model", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota({ "retry-after": "1" }), text("Gold is 300 SAR https://example.com/gold")]);
+  const t0 = Date.now();
+  const r = await run(h);
+  assert.ok(Date.now() - t0 >= 900, "waited the retry-after");
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.task.recovery[0].action, "wait");
+  assert.equal(modelOf(h.bodies[2].url), modelOf(h.bodies[1].url), "same model after the wait");
+});
+
+test("recovery: 429 mid-task rotates to another Gemini model and finishes (completed)", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota(), text("Gold is 300 SAR https://example.com/gold")]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.notEqual(modelOf(h.bodies[2].url), modelOf(h.bodies[1].url), "rotated model");
+  assert.equal(r.task.recovery.at(-1).action, "rotate");
+  assert.equal(r.task.recovery.at(-1).reason, "provider_quota_exceeded");
+  // The unsigned functionCall turn gets Google's placeholder signature
+  // on the rotated model; tools keep working after the switch.
+  const modelTurn = h.bodies[2].body.contents.find((c) => c.role === "model");
+  assert.equal(modelTurn.parts[0].thoughtSignature, "skip_thought_signature_validator");
+  assert.ok(h.bodies[2].body.tools, "tools still declared after rotation");
+});
+
+test("recovery: a long retry-after is not waited; rotation is tried instead", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota({ "retry-after": "3600" }), text("done https://example.com/gold")]);
+  const t0 = Date.now();
+  const r = await run(h);
+  assert.ok(Date.now() - t0 < 3000);
+  assert.equal(r.stopReason, "completed");
+  assert.ok(!r.task.recovery.some((x) => x.action === "wait"));
+});
+
+test("recovery: 503 mid-task retries once, then rotates", async () => {
+  const unavailable = json({ error: { code: 503, status: "UNAVAILABLE" } }, 503);
+  const h = harness([call("web_search", { query: "gold" }), unavailable, unavailable, text("done https://example.com/gold")]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.equal(modelOf(h.bodies[2].url), modelOf(h.bodies[1].url), "same-model retry first");
+  assert.notEqual(modelOf(h.bodies[3].url), modelOf(h.bodies[1].url), "then rotation");
+});
+
+test("recovery: every model out of quota after tools -> partial_quota with gathered results", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota()]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "partial_quota");
+  assert.equal(new Set(h.bodies.slice(1).map((b) => modelOf(b.url))).size, 3, "all three rotation models tried");
+  assert.match(r.text, /example\.com\/gold/);
+});
+
+test("recovery: rotation can be disabled (FATEEN_AGENT_MODEL_ROTATION=0)", async () => {
+  const h = harness([call("web_search", { query: "gold" }), quota()]);
+  const r = await runAgent({ env: { ...ENV, FATEEN_AGENT_MODEL_ROTATION: "0" }, model: "gemini-flash-lite-latest", systemPrompt: "s",
+    messages: [{ role: "user", content: "gold price" }], fetchImpl: h.fetchImpl });
+  assert.equal(h.calls, 2);
+  assert.equal(r.stopReason, "partial_quota");
+});
+
+test("recovery: pre-tool 429 rotates before giving up, so tools stay available", async () => {
+  const h = harness([quota(), call("web_search", { query: "gold" }), text("done https://example.com/gold")]);
+  const r = await run(h);
+  assert.equal(r.stopReason, "completed");
+  assert.equal(r.task.toolCalls, 1);
+});
