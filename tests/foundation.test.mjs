@@ -674,7 +674,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
   assert.match(app, /taskServerError/);
   // memory sync: load+merge, add/delete push, tombstone anti-resurrect,
   // honest local-only fallback, retry on reconnect
-  assert.match(app, /apiJson\("\/api\/memories\?" \+ guestQuery\(\)\)/);
+  assert.match(app, /apiJson\("\/api\/memories\?" \+ guestQuery\(\) \+ "&limit=" \+ MEMORY_VIEW_LIMIT\)/);
   assert.match(app, /function loadServerMemories\(\)/);
   assert.match(app, /deleted elsewhere/);
   assert.match(app, /body: \{ guestId: guest\.id, id: mem\.id, text: mem\.text \}/);

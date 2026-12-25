@@ -35,6 +35,9 @@
   var GUEST_KEY = "alwakil_guest_v1";
   var TASKS_KEY = "alwakil_tasks_v1";
   var MEMORY_TOMBSTONES_KEY = "alwakil_memory_tombstones_v1";
+  /* Memory view shows everything the server can inject into chat (its
+     cap is maxMemoriesPerUser = 200), so "clear" really clears all. */
+  var MEMORY_VIEW_LIMIT = 200;
   var MAX_TASK_HISTORY = 50;
   var MAX_ARTIFACT_PERSIST_CHARS = 200000; /* bigger artifacts download in-session, not stored */
   var ALLOWED_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
@@ -157,7 +160,7 @@
   prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
     return m && typeof m.text === "string" && m.text.trim() &&
       m.kind !== "task_summary" && !/^task summary\s*:/i.test(m.text.trim());
-  }).slice(0, 50).map(function (m) {
+  }).slice(0, MEMORY_VIEW_LIMIT).map(function (m) {
     var mem = { id: typeof m.id === "string" && m.id ? m.id : "mem-" + Math.random().toString(36).slice(2, 9),
       text: m.text.trim().slice(0, 160), createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now() };
     if (typeof m.serverId === "string" && m.serverId) mem.serverId = m.serverId.slice(0, 120);
@@ -943,7 +946,7 @@
     }
     memoryLoadInFlight = true;
     if (memorySyncState !== "synced") setMemorySyncState("syncing");
-    return apiJson("/api/memories?" + guestQuery()).then(function (data) {
+    return apiJson("/api/memories?" + guestQuery() + "&limit=" + MEMORY_VIEW_LIMIT).then(function (data) {
       var list = Array.isArray(data) ? data
         : (data && (data.memories || data.items)) || [];
       var tomb = loadTombstones();
@@ -967,7 +970,7 @@
         else prefs.memories.push({ id: uid(), serverId: sm.serverId, text: sm.text, createdAt: sm.createdAt });
       });
       prefs.memories.sort(function (a, b) { return b.createdAt - a.createdAt; });
-      prefs.memories = prefs.memories.slice(0, 50);
+      prefs.memories = prefs.memories.slice(0, MEMORY_VIEW_LIMIT);
       savePrefs(); renderMemories(); renderSuggestions();
       /* Push anything the server has never seen (pre-sync local data,
          offline adds). Sequential: at most 50, usually zero. */
@@ -995,7 +998,7 @@
     if (prefs.memories.some(function (m) { return normMemory(m.text) === normMemory(text); })) return false;
     var mem = { id: uid(), text: text, createdAt: Date.now() };
     prefs.memories.unshift(mem);
-    prefs.memories = prefs.memories.slice(0, 50);
+    prefs.memories = prefs.memories.slice(0, MEMORY_VIEW_LIMIT);
     savePrefs(); renderMemories();
     syncMemoryAdd(mem);
     return true;
@@ -5096,6 +5099,7 @@
     if (e.key === "Enter") { e.preventDefault(); addMemoryFromInput(); }
   });
   els.clearMemoryBtn.addEventListener("click", function () {
+    if (!window.confirm(t("confirmClearMemory"))) return;
     var serverIds = prefs.memories.map(function (m) { return m.serverId; }).filter(Boolean);
     prefs.memoryName = ""; prefs.memoryStyle = ""; prefs.memories = [];
     els.memoryName.value = ""; els.memoryStyle.value = "";
