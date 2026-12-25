@@ -17,6 +17,31 @@ merger/deployer. Hark = independent QA/red-team/researcher, limited fixes.
 Protocol: [glint-hark-collaboration.md](glint-hark-collaboration.md) §8.
 Update this file after meaningful changes; keep it concise and evidence-based.
 
+
+## Search reliability cycle (2026-12-25 late, Hark #37/#29, v64)
+
+- Root cause verified from a datacenter IP: DuckDuckGo HTML+lite
+  answer HTTP 202 "anomaly" bot page (zero results) — search never
+  returned sources live. Wikipedia fallback then masked the failure
+  with weak matches (مهد الذهب for a gold-price query).
+- Adopted: Bing HTML as first no-key surface (cc=SA/setlang for
+  Arabic, Mozilla-compatible FteenBot UA; English queries stable
+  and relevant live, Arabic intermittently junk), relevance guard
+  on all no-key surfaces (strict title match for Wikipedia), DDG
+  second, 20s overall chain deadline (Hark #29), empty chain =
+  honest `search_unavailable` with English-retry hint, prompt:
+  retry Arabic searches in English, never mention tool names.
+- Research (2026-12-25): Tavily 1,000 credits/mo no card (adapter
+  already wired; owner key would make Arabic search reliable),
+  Brave $5/mo credit but card required, Exa ~$10/mo no card
+  (no adapter yet), Gemini grounding free only on 2.5 Flash-Lite
+  (500/day, routing away Dec 2026) / paid-tier for Gemini 3+.
+  Decision: adopt Bing+guard now ($0, no account); defer Exa
+  adapter; recommend owner Tavily key as the durable fix.
+  Sources: crawlfolio.com/free-web-search-api (8 Dec 2026),
+  exa.ai/blog/best-free-web-search-apis (23 Nov 2026),
+  fastcrw.com/blog/tavily-vs-brave-search-api (24 Nov 2026).
+
 ## Verified architecture (code + live config, 2026-12-25)
 
 - Cloudflare Pages + Functions (`functions/api/*`), static PWA shell
@@ -152,3 +177,21 @@ Blockers: Cloudflare plan evidence (owner
 dashboard), live tap-through (owner device/Hark), Google CASA before public
 launch. Next: deploy v63, comment Hark retest steps on #25/#31, then
 backlog #4 (continuation) unless Hark severity reorders it.
+
+## Cycle 2026-12-25 23:47 +03 (Glint autonomous) — approval honesty (#39 slice)
+- Discovered: foreground decision-card before-summary was raw tool id +
+  JSON truncated at 220 chars; background approval card showed only
+  «بانتظار موافقتك» + generic ack, no exact request/plan (Hark #39).
+- Changed: new pure `functions/_tools/approval-summary.js`
+  (plain-language ar/en: recipient/subject/body, calendar, Drive,
+  unknown tools list every scalar arg; capped, no JSON) wired into
+  orchestrator decision cards; background approval card now renders
+  «طلبك بالضبط» (exact request) + «الخطة» step list; approvalRequest
+  fallback shows summary + plain lines instead of raw JSON; ack copy
+  matches. Stamp v64 (main/live were still v63 after #49/#50).
+- Verified: 6 new tests, full suite 685/685, `npm run check` +
+  check:tests clean; approval detail rendered headless mobile
+  Arabic RTL + English LTR. Live guest retest still Hark's (Turnstile).
+- Remaining #39: guest connector-needed upfront card; prompt preferring
+  present_decision over free-text consent. Next: #40/#43 honest
+  partial/failed states, #28/#33 continuation, PR #46 restamp to v64.
