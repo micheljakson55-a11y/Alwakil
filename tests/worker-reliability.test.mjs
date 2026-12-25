@@ -279,3 +279,9 @@ test("runOutcome: engine shape, legacy task.stopReason, fallback after tools", (
   assert.equal(runOutcome(null).stopReason, "completed");
   assert.equal(normalizeStopReason("stalled"), "partial_budget");
 });
+
+test("runOutcome reads the engine's result.outcome (PR #21 interface)", () => {
+  const r = { stopReason: "partial_budget", outcome: { stopReason: "partial_budget", detail: "exhausted", partial: true, continuation: { token: "x" } } };
+  assert.deepEqual(runOutcome(r), { stopReason: "partial_budget", partial: true, detail: "exhausted", continuation: { token: "x" } });
+  assert.equal(runOutcome({ task: { outcome: { stopReason: "partial_quota", detail: "quota" } } }).stopReason, "partial_quota");
+});

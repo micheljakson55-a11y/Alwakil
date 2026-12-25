@@ -28,9 +28,11 @@ export function runOutcome(result) {
   const task = result.task && typeof result.task === "object" ? result.task : {};
   let stopReason;
   let detail = result.stopDetail ?? result.outcome?.detail ?? null;
-  if (typeof result.stopReason === "string" && result.stopReason) {
-    stopReason = normalizeStopReason(result.stopReason);
-    if (!detail && !PUBLIC_STOP_REASONS.includes(result.stopReason)) detail = result.stopReason;
+  const stated = result.stopReason || result.outcome?.stopReason || task.outcome?.stopReason;
+  if (!detail && task.outcome?.detail) detail = task.outcome.detail;
+  if (typeof stated === "string" && stated) {
+    stopReason = normalizeStopReason(stated);
+    if (!detail && !PUBLIC_STOP_REASONS.includes(stated)) detail = stated;
   } else if (task.stopReason) {
     stopReason = normalizeStopReason(task.stopReason);
     detail = detail || task.stopReason;
@@ -45,8 +47,8 @@ export function runOutcome(result) {
     stopReason = "completed";
   }
   if (result.partial === true && stopReason === "completed") stopReason = "partial_budget";
-  const continuation = result.continuation && typeof result.continuation === "object"
-    ? result.continuation : null;
+  const rawCont = result.outcome?.continuation ?? result.continuation ?? task.outcome?.continuation;
+  const continuation = rawCont && typeof rawCont === "object" ? rawCont : null;
   return {
     stopReason,
     partial: stopReason === "partial_budget" || stopReason === "partial_quota",
