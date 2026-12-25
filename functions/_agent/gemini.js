@@ -11,10 +11,10 @@ import { buildGeminiPayload, extractGeminiText, resolveGeminiModel } from "../_p
 import { sanitizeContents } from "./context.js";
 import {
   ProviderError,
+  acquireProviderSlot,
   combinedSignal,
   isAbortError,
-  mapHttpError,
-  upstreamStatusOf,
+  providerErrorFromResponse,
 } from "../_providers/shared.js";
 
 export { ProviderError };
@@ -31,6 +31,7 @@ export function buildAgentPayload({
   contents,
   functionDeclarations = [],
   toolMode = "AUTO",
+  allowedFunctionNames = null,
 }) {
   const payload = contents
     ? {
@@ -47,7 +48,23 @@ export function buildAgentPayload({
   if (functionDeclarations.length > 0) {
     payload.tools = [{ functionDeclarations }];
     // AUTO: model decides. NONE: forced final answer, no more tools.
-    payload.toolConfig = { functionCallingConfig: { mode: toolMode } };
+    // ANY + allowedFunctionNames: the model MUST call one of the
+    // named functions (used to force create_file for file
+    // deliverables, so the code lands in a downloadable artifact
+    // instead of pasted chat text). Gemini only honours
+    // allowedFunctionNames with ANY, so it is omitted for NONE.
+    const allowed = Array.isArray(allowedFunctionNames)
+      ? allowedFunctionNames.filter((name) =>
+          functionDeclarations.some((d) => d.name === name))
+      : [];
+    payload.toolConfig = {
+      functionCallingConfig: {
+        mode: allowed.length && toolMode !== "NONE" ? "ANY" : toolMode,
+        ...(allowed.length && toolMode !== "NONE"
+          ? { allowedFunctionNames: allowed }
+          : {}),
+      },
+    };
   }
   return payload;
 }
@@ -92,7 +109,7 @@ export function parseGeminiAgentResponse(json) {
   };
 }
 
-export async function callGeminiAgent({
+async function callGeminiAgentUpstream({
   env,
   model,
   payload,
@@ -141,13 +158,13 @@ export async function callGeminiAgent({
   }
 
   if (!response.ok) {
-    const upstreamStatus = await upstreamStatusOf(response);
-    try {
-      await response.body?.cancel();
-    } catch {
-      /* ignore */
-    }
-    throw mapHttpError(response.status, upstreamStatus);
+    // Retry-After/reset headers (or Google RetryInfo in the body)
+    // become retryAfterSeconds; the body itself is never forwarded.
+    throw await providerErrorFromResponse(response, {
+      providerId: "gemini",
+      model: resolveGeminiModel(model, env),
+      freeTier: !apiKeyOverride,
+    });
   }
 
   let json;
@@ -161,4 +178,39 @@ export async function callGeminiAgent({
     );
   }
   return parseGeminiAgentResponse(json);
+}
+
+// Public entry: same per provider+model concurrency queue as the
+// plain-chat router (shared.js), so agent tool-loop calls and chat
+// fallbacks cannot jointly stampede the free Gemini quota. The slot
+// key uses the caller-facing model id, matching the router chain.
+// Queue wait is bounded (provider_busy / abort) and a waiter that
+// times out or aborts never reaches upstream — no duplicate call.
+// A 429 here is NOT retried in-place: retryAfterSeconds rides the
+// error so the caller can fall back or surface the wait honestly.
+export async function callGeminiAgent(opts) {
+  const { env, model, signal, apiKeyOverride } = opts;
+  if (!(apiKeyOverride || env?.GEMINI_API_KEY)) {
+    // Fail fast without consuming a queue slot.
+    return callGeminiAgentUpstream(opts);
+  }
+  const release = await acquireProviderSlot("gemini", model || "default", {
+    signal,
+    env,
+    maxConcurrent: opts.maxConcurrent,
+    maxConcurrentPerUser: opts.maxConcurrentPerUser,
+    queueTimeoutMs: opts.queueTimeoutMs,
+    maxQueue: opts.maxQueue,
+    maxQueuePerUser: opts.maxQueuePerUser,
+    freeTier: !apiKeyOverride,
+    paid: Boolean(apiKeyOverride),
+    // Opaque per-user fairness bucket (hashed in shared.js); the
+    // caller wires the signed-in/guest identity through here.
+    fairnessKey: opts.fairnessKey ?? opts.userKey,
+  });
+  try {
+    return await callGeminiAgentUpstream(opts);
+  } finally {
+    release();
+  }
 }

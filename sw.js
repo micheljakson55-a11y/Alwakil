@@ -4,26 +4,27 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v55";
+var VERSION = "alwakil-shell-v56";
 var SHELL = [
   "/",
   "/index.html",
   "/privacy.html",
   "/terms.html",
-  "/styles.css?v=55",
-  "/theme-init.js?v=55",
-  "/app.js?v=55",
-  "/i18n.js?v=55",
-  "/core-ui.js?v=55",
-  "/account-sync.js?v=55",
-  "/schedule-ui.js?v=55",
-  "/manifest.webmanifest?v=55",
-  "/icons/icon-192.png?v=55",
-  "/icons/icon-512.png?v=55",
-  "/icons/icon-maskable-512.png?v=55",
-  "/icons/apple-touch-icon.png?v=55",
-  "/icons/favicon-32.png?v=55",
-  "/icons/favicon-16.png?v=55",
+  "/styles.css?v=56",
+  "/theme-init.js?v=56",
+  "/app.js?v=56",
+  "/i18n.js?v=56",
+  "/core-ui.js?v=56",
+  "/account-sync.js?v=56",
+  "/schedule-ui.js?v=56",
+  "/preview.js?v=56",
+  "/manifest.webmanifest?v=56",
+  "/icons/icon-192.png?v=56",
+  "/icons/icon-512.png?v=56",
+  "/icons/icon-maskable-512.png?v=56",
+  "/icons/apple-touch-icon.png?v=56",
+  "/icons/favicon-32.png?v=56",
+  "/icons/favicon-16.png?v=56",
   "/character.png"
 ];
 
@@ -32,7 +33,7 @@ self.addEventListener("install", function (event) {
     caches.open(VERSION)
       .then(function (cache) {
         /* addAll is atomic: one failure would kill install. Add individually.
-           cache:"reload" bypasses the HTTP cache, so ?v=55 icons are fetched
+           cache:"reload" bypasses the HTTP cache, so ?v=56 icons are fetched
            fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
           return cache.add(new Request(url, { cache: "reload" }))
@@ -103,7 +104,7 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  /* Exact match, NOT ignoreSearch: ?v=55 icon/manifest URLs must miss any
+  /* Exact match, NOT ignoreSearch: ?v=56 icon/manifest URLs must miss any
      old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
     caches.match(req).then(function (cached) {

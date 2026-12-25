@@ -20,9 +20,9 @@ import {
   combinedSignal,
   isAbortError,
   mapHttpError,
+  providerErrorFromResponse,
   sanitizeChatMessages,
   sseData,
-  upstreamStatusOf,
   sseEvents,
 } from "./shared.js";
 
@@ -67,7 +67,7 @@ export function extractCompatText(json) {
 
 // Text delta from one streaming chunk; "" for role-only/reasoning/
 // finish chunks. Throws on in-band error events and content filters.
-export function extractCompatDelta(json) {
+export function extractCompatDelta(json, errorMeta = {}) {
   if (json?.error) {
     const status =
       typeof json.error.code === "number"
@@ -75,7 +75,18 @@ export function extractCompatDelta(json) {
         : typeof json.error.status === "number"
           ? json.error.status
           : 502;
-    throw mapHttpError(status);
+    // In-band errors have no response headers of their own; the
+    // caller passes the route metadata (+ any rate-limit headers
+    // the 200 response carried) so a mid-stream 429 still reports
+    // retryAfterSeconds/freeTier without forwarding the body.
+    const retryAfterSeconds =
+      typeof json.error.retry_after_seconds === "number"
+        ? json.error.retry_after_seconds
+        : typeof json.error.metadata?.retry_after_seconds === "number"
+          ? json.error.metadata.retry_after_seconds
+          : undefined;
+    throw mapHttpError(status, undefined,
+      { ...errorMeta, retryAfterSeconds: retryAfterSeconds ?? errorMeta.retryAfterSeconds });
   }
   const choice = json?.choices?.[0];
   if (!choice) return "";
@@ -101,6 +112,7 @@ export function createOpenAiCompatProvider({
   extraHeaders,
   allowedModels,
   extraPayload,
+  freeTier,
 }) {
   const keyEnvs = apiKeyEnvs?.length ? apiKeyEnvs : [apiKeyEnv];
   const apiKeyOf = (env) => {
@@ -183,16 +195,17 @@ export function createOpenAiCompatProvider({
         "Could not reach the AI provider. Please try again."
       );
     }
+    // Route metadata for error reporting: Groq/OpenRouter free
+    // routes vs paid Meta must not be conflated in limit errors.
+    const errorMeta = {
+      providerId: id, model: resolvedModel,
+      freeTier: freeTier === true,
+      headers: response.headers,
+    };
     if (!response.ok) {
-      const upstreamStatus = await upstreamStatusOf(response);
-      try {
-        await response.body?.cancel();
-      } catch {
-        /* ignore */
-      }
-      throw mapHttpError(response.status, upstreamStatus);
+      throw await providerErrorFromResponse(response, errorMeta);
     }
-    return response;
+    return { response, errorMeta };
   }
 
   return {
@@ -207,7 +220,7 @@ export function createOpenAiCompatProvider({
     },
 
     async generate(opts) {
-      const response = await call({ ...opts, stream: false });
+      const { response, errorMeta } = await call({ ...opts, stream: false });
       let json;
       try {
         json = await response.json();
@@ -218,7 +231,7 @@ export function createOpenAiCompatProvider({
           "The AI provider returned an unreadable response. Please try again."
         );
       }
-      if (json?.error) throw extractCompatDelta(json); // throws mapped error
+      if (json?.error) throw extractCompatDelta(json, errorMeta); // throws mapped error
       const text = extractCompatText(json);
       if (!text) {
         throw new ProviderError(
@@ -231,7 +244,7 @@ export function createOpenAiCompatProvider({
     },
 
     async *stream(opts) {
-      const response = await call({ ...opts, stream: true });
+      const { response, errorMeta } = await call({ ...opts, stream: true });
       if (!response.body) {
         throw new ProviderError(
           502,
@@ -253,7 +266,7 @@ export function createOpenAiCompatProvider({
               "The AI provider sent an unreadable streaming response."
             );
           }
-          const text = extractCompatDelta(json);
+          const text = extractCompatDelta(json, errorMeta);
           if (text) yield text;
         }
       } catch (err) {

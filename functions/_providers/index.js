@@ -20,11 +20,15 @@
 import { geminiProvider } from "./gemini.js";
 import { ALL_PROVIDERS, FALLBACK_PROVIDERS, PRIMARY_PROVIDER } from "./router.js";
 
-export { ProviderError } from "./shared.js";
+export {
+  ProviderError, parseRetryAfterSeconds, providerQueueStats,
+} from "./shared.js";
 export {
   buildProviderChain,
+  circuitRetryAfterSeconds,
   generateWithFallback,
   isRetryableProviderError,
+  providerCapacitySnapshot,
   streamWithFallback,
 } from "./router.js";
 

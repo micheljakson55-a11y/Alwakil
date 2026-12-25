@@ -25,9 +25,9 @@ import {
   combinedSignal,
   isAbortError,
   mapHttpError,
+  providerErrorFromResponse,
   sanitizeChatMessages,
   sseData,
-  upstreamStatusOf,
   sseEvents,
 } from "./shared.js";
 
@@ -193,15 +193,12 @@ async function callGemini({ env, model, payload, stream, signal, fetchImpl, apiK
   }
 
   if (!response.ok) {
-    // Read only the machine-readable status token for logs; the body
-    // itself is never forwarded to the client.
-    const upstreamStatus = await upstreamStatusOf(response);
-    try {
-      await response.body?.cancel();
-    } catch {
-      /* ignore */
-    }
-    throw mapGeminiHttpError(response.status, upstreamStatus);
+    // Sanitised status token + Retry-After/reset pressure metadata
+    // only; the body itself is never forwarded to the client. The
+    // free key and the paid Pro key report different freeTier truth.
+    throw await providerErrorFromResponse(response, {
+      providerId: "gemini", model: upstream, freeTier: !apiKeyOverride,
+    });
   }
   return response;
 }

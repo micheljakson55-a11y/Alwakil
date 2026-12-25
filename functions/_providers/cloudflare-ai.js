@@ -6,7 +6,7 @@
 // so zero-spend mode can never silently bill a third-party model.
 import {
   ProviderError, combinedSignal, isAbortError, mapHttpError,
-  sanitizeChatMessages, sseData, sseEvents, upstreamStatusOf,
+  providerErrorFromResponse, sanitizeChatMessages, sseData, sseEvents,
 } from "./shared.js";
 import {
   CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_MODELS, allowlistedModel,
@@ -98,9 +98,9 @@ async function callRest(env, model, body, signal, fetchImpl) {
       "Could not reach the AI provider. Please try again.");
   }
   if (!response.ok) {
-    const upstream = await upstreamStatusOf(response);
-    try { await response.body?.cancel(); } catch { /* ignore */ }
-    throw mapHttpError(response.status, upstream);
+    throw await providerErrorFromResponse(response, {
+      providerId: "cloudflare-ai", model, freeTier: true,
+    });
   }
   return response;
 }
@@ -152,8 +152,12 @@ export const cloudflareAiProvider = {
       // common free-plan failure and is retryable on the next route.
       const msg = String(err?.message || "");
       if (/quota|neuron|rate|429|capacity/i.test(msg)) {
+        // Binding errors carry no headers, so no retryAfterSeconds
+        // is invented; the free-tier limit metadata still applies.
         throw new ProviderError(429, "provider_quota_exceeded",
-          "The AI provider's quota or rate limit has been reached. Please try again later.");
+          "Fateen is handling a lot of requests right now. Please try again in a moment.",
+          undefined,
+          { providerId: "cloudflare-ai", model, freeTier: true });
       }
       throw new ProviderError(502, "provider_unavailable",
         "The AI provider is temporarily unavailable. Please try again.");
@@ -196,8 +200,12 @@ export const cloudflareAiProvider = {
       }
       const msg = String(err?.message || "");
       if (/quota|neuron|rate|429|capacity/i.test(msg)) {
+        // Binding errors carry no headers, so no retryAfterSeconds
+        // is invented; the free-tier limit metadata still applies.
         throw new ProviderError(429, "provider_quota_exceeded",
-          "The AI provider's quota or rate limit has been reached. Please try again later.");
+          "Fateen is handling a lot of requests right now. Please try again in a moment.",
+          undefined,
+          { providerId: "cloudflare-ai", model, freeTier: true });
       }
       throw new ProviderError(502, "provider_unavailable",
         "The AI provider is temporarily unavailable. Please try again.");
@@ -213,7 +221,9 @@ export const cloudflareAiProvider = {
         let json;
         try { json = JSON.parse(data); } catch { continue; }
         if (json?.error) throw mapHttpError(
-          typeof json.error.code === "number" ? json.error.code : 502);
+          typeof json.error.code === "number" ? json.error.code : 502,
+          undefined,
+          { providerId: "cloudflare-ai", model, freeTier: true });
         const text = extractCloudflareText(json);
         if (text) yield text;
       }

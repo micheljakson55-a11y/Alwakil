@@ -13,5 +13,6 @@ export const groqProvider = createOpenAiCompatProvider({
   modelEnv: "GROQ_MODEL",
   maxTokensField: "max_completion_tokens",
   allowedModels: GROQ_MODELS,
+  freeTier: true,
 });
 export default groqProvider;

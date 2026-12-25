@@ -68,3 +68,12 @@ export {
   detectLanguage,
   acknowledgement,
 } from "./unified.js";
+export {
+  detectFileDeliverable,
+  extractDeliverableCode,
+  buildRescueArgsFromText,
+  findPreviousDeliverable,
+  createdFileMessage,
+  buildInlineArtifact,
+  normalizeForDetection,
+} from "./file-deliverable.js";

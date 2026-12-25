@@ -24,7 +24,9 @@ function notConfigured() {
   return new ProviderError(
     503,
     "provider_not_configured",
-    "The OpenAI provider is not configured on this server."
+    "The OpenAI provider is not configured on this server.",
+    undefined,
+    { providerId: "openai", freeTier: false }
   );
 }
 

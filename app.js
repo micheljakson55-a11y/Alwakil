@@ -1381,41 +1381,190 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
   }
   /* Inline artifact preview: markdown goes through the escaped
-     markdown renderer; HTML/code/text render as escaped source in a
-     <pre> (textContent). Artifact HTML is never executed or iframed.
-     Expanded state survives card re-renders (polling) by artifact key. */
+     markdown renderer; code/text render as escaped source in a <pre>
+     (textContent). HTML shows its source first and runs ONLY when the
+     user presses Run, inside an iframe with sandbox="allow-scripts"
+     and no other token (opaque origin — no app DOM, storage, cookies,
+     forms, popups or top navigation) whose srcdoc carries the strict
+     CSP from CORE.htmlPreviewDocument (inline script/style only, all
+     network closed). Switching back to Source removes the iframe, so
+     its scripts stop. Expanded/view state and any fetched source
+     survive card re-renders (polling) by artifact key; a re-render
+     while running recreates the frame, so the page restarts then. */
   var expandedArtifacts = {};
+  var htmlPreviewState = {}; /* key -> {view, content, status} */
   var MAX_ARTIFACT_PREVIEW_CHARS = 20000;
+  var MAX_HTML_PREVIEW_CHARS = 1000000; /* fetched source cap */
   function artifactKey(artifact) {
-    return (artifact.id || artifact.name) + "|" + (artifact.size || artifact.content.length);
+    return (artifact.id || artifact.name) + "|" +
+      (artifact.size || (artifact.content || "").length);
   }
-  function buildArtifactPreview(artifact, preview) {
-    var box = document.createElement("div"); box.className = "artifact-preview";
-    var content = artifact.content || "";
+  function buildSourcePreview(content, mode) {
+    var frag = document.createDocumentFragment();
     var truncated = content.length > MAX_ARTIFACT_PREVIEW_CHARS;
     var shown = truncated ? content.slice(0, MAX_ARTIFACT_PREVIEW_CHARS) : content;
-    if (preview.kind === "html") {
-      var note = document.createElement("p"); note.className = "artifact-preview-note";
-      note.textContent = t("artifactPreviewSource"); box.appendChild(note);
-    }
-    if (preview.mode === "markdown") {
+    if (mode === "markdown") {
       var md = document.createElement("div"); md.className = "md artifact-preview-md";
       md.dir = "auto"; md.innerHTML = renderMarkdown(shown);
-      box.appendChild(md);
+      frag.appendChild(md);
     } else {
       var pre = document.createElement("pre"); pre.className = "artifact-preview-code";
-      pre.dir = preview.mode === "text" ? "auto" : "ltr";
+      pre.dir = mode === "text" ? "auto" : "ltr";
       var code = document.createElement("code"); code.textContent = shown;
-      pre.appendChild(code); box.appendChild(pre);
+      pre.appendChild(code); frag.appendChild(pre);
     }
     if (truncated) {
       var cut = document.createElement("p"); cut.className = "artifact-preview-note";
-      cut.textContent = t("artifactPreviewTruncated"); box.appendChild(cut);
+      cut.textContent = t("artifactPreviewTruncated"); frag.appendChild(cut);
     }
+    return frag;
+  }
+  /* Fetch the signed artifact body when no inline content rode along
+     (large / restored-from-storage HTML). Only our own signed
+     /api/files/<id>?t=… links pass CORE.signedArtifactFetchUrl; the
+     body is kept in memory only, never persisted from here. */
+  function fetchHtmlArtifactSource(artifact, state, rerender) {
+    var url = CORE ? CORE.signedArtifactFetchUrl(artifact, location.origin) : "";
+    if (!url) { state.status = "error"; rerender(); return; }
+    state.status = "loading"; rerender();
+    fetch(url, { credentials: "same-origin", headers: { Accept: "text/html" } })
+      .then(function (res) {
+        if (!res.ok) throw new Error("http " + res.status);
+        return res.text();
+      })
+      .then(function (text) {
+        if (!text || text.length > MAX_HTML_PREVIEW_CHARS) {
+          state.status = text ? "too-large" : "error";
+        } else {
+          state.content = text; state.status = "ready";
+        }
+        rerender();
+      })
+      .catch(function () { state.status = "error"; rerender(); });
+  }
+  function buildHtmlPreview(artifact, preview) {
+    var key = artifactKey(artifact);
+    var state = htmlPreviewState[key] || (htmlPreviewState[key] = {
+      view: "source",
+      content: preview.needsFetch ? "" : (artifact.content || ""),
+      status: preview.needsFetch ? "idle" : "ready"
+    });
+    if (!preview.needsFetch && artifact.content) {
+      state.content = artifact.content; state.status = "ready";
+    }
+    var box = document.createElement("div");
+    box.className = "artifact-preview is-html";
+    var toolbar = document.createElement("div");
+    toolbar.className = "artifact-html-toolbar";
+    toolbar.setAttribute("role", "group");
+    toolbar.setAttribute("aria-label", t("artifactPreview") + ": " + artifact.name);
+    var body = document.createElement("div");
+    body.className = "artifact-html-body";
+    var note = document.createElement("p");
+    note.className = "artifact-preview-note artifact-html-note";
+    note.textContent = t("artifactHtmlNote");
+    var runBtn = document.createElement("button");
+    runBtn.type = "button"; runBtn.className = "artifact-html-btn is-run";
+    runBtn.textContent = t("artifactRunPreview");
+    var sourceBtn = document.createElement("button");
+    sourceBtn.type = "button"; sourceBtn.className = "artifact-html-btn";
+    sourceBtn.textContent = t("artifactSource");
+    var dlBtn = document.createElement("button");
+    dlBtn.type = "button"; dlBtn.className = "artifact-html-btn is-download";
+    dlBtn.textContent = t("downloadArtifact");
+    dlBtn.setAttribute("aria-label", t("downloadArtifact") + ": " + artifact.name);
+    dlBtn.addEventListener("click", function () { downloadArtifact(artifact); });
+    toolbar.append(runBtn, sourceBtn, dlBtn);
+    box.append(toolbar, body, note);
+    function render() {
+      var running = state.view === "run";
+      runBtn.setAttribute("aria-pressed", running ? "true" : "false");
+      sourceBtn.setAttribute("aria-pressed", running ? "false" : "true");
+      runBtn.classList.toggle("is-active", running);
+      sourceBtn.classList.toggle("is-active", !running);
+      body.textContent = "";
+      if (state.status === "loading" || state.status === "idle") {
+        var loading = document.createElement("p");
+        loading.className = "artifact-preview-note";
+        loading.setAttribute("role", "status");
+        loading.textContent = t("artifactPreviewLoading");
+        body.appendChild(loading);
+        return;
+      }
+      if (state.status !== "ready") {
+        var err = document.createElement("p");
+        err.className = "artifact-preview-note";
+        err.setAttribute("role", "alert");
+        err.textContent = t(state.status === "too-large"
+          ? "artifactPreviewTooLarge" : "artifactPreviewLoadError");
+        var retry = document.createElement("button");
+        retry.type = "button"; retry.className = "artifact-html-btn";
+        retry.textContent = t("artifactPreviewRetry");
+        retry.addEventListener("click", function () {
+          fetchHtmlArtifactSource(artifact, state, render);
+        });
+        body.append(err, retry);
+        return;
+      }
+      if (running) {
+        var frame = document.createElement("iframe");
+        frame.className = "artifact-html-frame";
+        /* allow-scripts ONLY: adding allow-same-origin here would hand
+           the artifact the app origin. Do not extend this list. */
+        frame.setAttribute("sandbox", "allow-scripts");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.title = t("artifactRunPreview") + ": " + artifact.name;
+        /* /preview carries its own CSP: a srcdoc here would inherit
+           the app shell CSP and inline artifact scripts would not
+           run. Content is postMessaged only to this frame window. */
+        var previewHtml = CORE.htmlPreviewDocument(state.content);
+        var sent = false;
+        var sendPreview = function () {
+          if (sent || !frame.contentWindow) return;
+          sent = true;
+          frame.contentWindow.postMessage(
+            { type: "fteen-html-preview", html: previewHtml }, "*");
+        };
+        var onReady = function (event) {
+          if (event.source === frame.contentWindow &&
+              event.data && event.data.type === "fteen-html-preview-ready") {
+            window.removeEventListener("message", onReady);
+            sendPreview();
+          }
+        };
+        window.addEventListener("message", onReady);
+        frame.addEventListener("load", function () {
+          setTimeout(sendPreview, 300);
+        });
+        frame.src = "/preview?v=56";
+        body.appendChild(frame);
+      } else {
+        var srcNote = document.createElement("p");
+        srcNote.className = "artifact-preview-note";
+        srcNote.textContent = t("artifactPreviewSource");
+        body.append(srcNote, buildSourcePreview(state.content, "code"));
+      }
+    }
+    runBtn.addEventListener("click", function () {
+      state.view = "run"; render();
+    });
+    sourceBtn.addEventListener("click", function () {
+      state.view = "source"; render();
+    });
+    render();
+    if (state.status === "idle")
+      fetchHtmlArtifactSource(artifact, state, render);
+    return box;
+  }
+  function buildArtifactPreview(artifact, preview) {
+    if (preview.mode === "html" && CORE) return buildHtmlPreview(artifact, preview);
+    var box = document.createElement("div"); box.className = "artifact-preview";
+    box.appendChild(buildSourcePreview(artifact.content || "", preview.mode));
     return box;
   }
   function artifactButton(artifact) {
-    var preview = CORE ? CORE.artifactPreview(artifact)
+    var preview = CORE
+      ? CORE.artifactPreview(artifact, { origin: location.origin })
       : { kind: "other", mode: null, previewable: false };
     var downloadable = artifactUrlLive(artifact) ||
       (!artifact.contentOmitted && !!artifact.content);
@@ -1433,7 +1582,8 @@
     sub.textContent = artifact.contentOmitted && !artifactUrlLive(artifact)
       ? t("artifactTooLargeStored")
       : preview.previewable
-        ? t("artifactPreview") + (size ? " · " + size : "")
+        ? t(preview.mode === "html" ? "artifactRunPreview" : "artifactPreview") +
+          (size ? " · " + size : "")
         : t("downloadArtifact") + (size ? " · " + size : "") +
           (downloadable ? " · " + t("artifactPreviewUnavailable") : "");
     meta.append(name, sub);

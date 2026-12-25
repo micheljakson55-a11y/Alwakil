@@ -473,7 +473,7 @@ test("orchestrator: parallel reads under manifest, sealed recovery keeps usage",
   const probe = toolDef("probe_read", async (args) => {
     active += 1;
     maxActive = Math.max(maxActive, active);
-    await sleep(30);
+    await sleep(90);
     active -= 1;
     return { q: args.q };
   });

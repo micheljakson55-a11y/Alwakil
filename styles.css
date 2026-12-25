@@ -928,6 +928,29 @@ body.ftue-open .skip-link{display:none}
 .artifact-preview-code{margin:0;font-family:var(--mono);font-size:13px;line-height:1.65;
   white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
 .artifact-preview-md{font-size:15px;line-height:1.75;overflow-wrap:anywhere}
+/* HTML artifact: Run/Source/Download toolbar + isolated frame.
+   The frame is the artifact's own page, so it gets a plain white
+   ground (most generated pages assume one) inside our border. */
+.artifact-preview.is-html{max-height:none;padding:10px;overflow:visible}
+.artifact-html-toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.artifact-html-btn{flex:1 1 auto;min-height:42px;padding:8px 14px;border-radius:12px;
+  border:1px solid var(--border);background:var(--surface-2);color:var(--text);
+  font:inherit;font-size:14px;font-weight:600;cursor:pointer;white-space:nowrap;
+  transition:border-color .18s ease,background .18s ease,transform .12s ease}
+.artifact-html-btn:hover{border-color:var(--border-strong);background:var(--surface-3)}
+.artifact-html-btn:active{transform:scale(.98)}
+.artifact-html-btn.is-active{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.artifact-html-btn.is-download{flex:0 1 auto}
+.artifact-html-body{min-width:0}
+.artifact-html-body .artifact-preview-code{max-height:min(52dvh,420px);overflow:auto}
+.artifact-html-frame{display:block;width:100%;height:min(68dvh,560px);min-height:320px;
+  border:1px solid var(--border);border-radius:12px;background:#fff}
+.artifact-html-note{margin:10px 2px 0}
+@media (max-width:560px){
+  .artifact-preview.is-html{padding:8px}
+  .artifact-html-btn{min-height:44px;padding:8px 10px;font-size:13.5px}
+  .artifact-html-frame{height:min(62dvh,520px);min-height:280px}
+}
 .search-btn{flex:none}
 .search-panel{max-width:680px}
 .search-box{display:flex;align-items:center;gap:10px;border:1px solid var(--border);
@@ -956,7 +979,7 @@ body.ftue-open .skip-link{display:none}
 @keyframes search-hit{0%{box-shadow:0 0 0 2px var(--earth-border)}100%{box-shadow:0 0 0 2px transparent}}
 .msg.is-search-hit{border-radius:20px;animation:search-hit 2.4s var(--ease) both}
 .memory-item.is-search-hit{border-radius:14px;animation:search-hit 2.4s var(--ease) both}
-@media (forced-colors:active){.artifact-preview,.search-box,.artifact-download-btn{border:1px solid ButtonText}
+@media (forced-colors:active){.artifact-preview,.search-box,.artifact-download-btn,.artifact-html-btn,.artifact-html-frame{border:1px solid ButtonText}
   .search-result mark{background:Highlight;color:HighlightText}}
 /* Subtle motion only, and none of it for reduced-motion users:
    every animation/transition in the app collapses to instant. */

@@ -7,10 +7,18 @@ import { onRequest } from "../functions/api/chat.js";
 import { extractCompatDelta } from "../functions/_providers/openai-compat.js";
 import {
   buildProviderChain,
+  circuitOpen,
+  fallbackBackoffMs,
+  generateWithFallback,
   isRetryableProviderError,
+  providerCapacitySnapshot,
+  recordCircuit,
+  streamWithFallback,
 } from "../functions/_providers/router.js";
 import { resetCircuitsForTests } from "../functions/_providers/router.js";
-import { ProviderError } from "../functions/_providers/shared.js";
+import {
+  ProviderError, providerQueueStats, resetProviderQueuesForTests,
+} from "../functions/_providers/shared.js";
 
 const KEYS = {
   GEMINI_API_KEY: "fake-gemini-key-AAA",
@@ -38,6 +46,7 @@ globalThis.fetch = async (url, init = {}) => {
 
 function reset(env = KEYS) {
   resetCircuitsForTests();
+  resetProviderQueuesForTests();
   calls = [];
   handlers = {};
   return { ...env };
@@ -327,4 +336,177 @@ test("compat delta: reasoning/role chunks ignored, error events mapped", () => {
     () => extractCompatDelta({ error: { code: 429, message: "secret" } }),
     (err) => err.code === "provider_quota_exceeded" && !err.message.includes("secret")
   );
+});
+
+// ------------------------------------------------ provider pressure
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+const quotaErr = (retryAfterSeconds) => new ProviderError(
+  429, "provider_quota_exceeded", "busy", undefined,
+  { retryAfterSeconds, freeTier: true });
+function fakeProvider(id, generate, stream) {
+  return {
+    id, models: [], isConfigured: () => true,
+    generate: generate || (async () => ({ text: id })),
+    stream: stream || (async function* () { yield id; }),
+  };
+}
+const entry = (provider, model = "m", extra = {}) =>
+  ({ provider, model, free: true, ...extra });
+const baseOpts = { env: {}, messages: [{ role: "user", content: "hi" }] };
+
+test("backoff: short jitter only for small retry-after, no same-route retry", async () => {
+  reset();
+  assert.equal(fallbackBackoffMs({ retryAfterSeconds: 1 }, () => 0), 500);
+  assert.equal(fallbackBackoffMs({ retryAfterSeconds: 1 }, () => 1), 1000);
+  assert.equal(fallbackBackoffMs({ retryAfterSeconds: 3600 }, () => 1), 0);
+  assert.equal(fallbackBackoffMs({}, () => 1), 0);
+  const calls = [];
+  const sleeps = [];
+  const a = fakeProvider("a", async () => { calls.push("a"); throw quotaErr(2); });
+  const b = fakeProvider("b", async () => { calls.push("b"); return { text: "b" }; });
+  const out = await generateWithFallback([entry(a), entry(b)], {
+    ...baseOpts,
+    randomImpl: () => 1,
+    backoffSleep: async (ms) => { sleeps.push(ms); },
+  });
+  assert.equal(out.text, "b");
+  assert.deepEqual(calls, ["a", "b"]); // a is never re-sent after waiting
+  assert.deepEqual(sleeps, [1000]); // capped jittered pause before fallback
+});
+
+test("large retry-after: immediate fallback, circuit skips route next time", async () => {
+  reset();
+  const calls = [];
+  const sleeps = [];
+  const a = fakeProvider("a", async () => { calls.push("a"); throw quotaErr(3600); });
+  const b = fakeProvider("b", async () => { calls.push("b"); return { text: "b" }; });
+  const chain = [entry(a), entry(b)];
+  const opts = { ...baseOpts, backoffSleep: async (ms) => { sleeps.push(ms); } };
+  assert.equal((await generateWithFallback(chain, opts)).text, "b");
+  assert.deepEqual(sleeps, []); // user never waits out an exhausted route
+  assert.equal(circuitOpen("a", "m"), true);
+  // Next request degrades straight to b: zero calls to exhausted a.
+  assert.equal((await generateWithFallback(chain, opts)).text, "b");
+  assert.deepEqual(calls, ["a", "b", "b"]);
+  const snap = providerCapacitySnapshot(chain);
+  assert.equal(snap.summary.pressure, "degraded");
+  assert.equal(snap.routes[0].outcomes.quotaFailures, 1);
+  assert.equal(snap.routes[0].outcomes.circuitSkips, 1);
+});
+
+test("duplicate route in chain is sent once; all-open fails fast generic", async () => {
+  reset();
+  let calls = 0;
+  const a = fakeProvider("a", async () => { calls += 1; throw quotaErr(0); });
+  await assert.rejects(
+    generateWithFallback([entry(a), entry(a)], baseOpts),
+    (e) => e.code === "provider_quota_exceeded");
+  assert.equal(calls, 1);
+
+  reset();
+  calls = 0;
+  const b = fakeProvider("b", async () => { calls += 1; return { text: "b" }; });
+  recordCircuit("a", "m", false, Date.now(),
+    { code: "provider_quota_exceeded", retryAfterSeconds: 600 });
+  recordCircuit("b", "m", false, Date.now(),
+    { code: "provider_quota_exceeded", retryAfterSeconds: 120 });
+  await assert.rejects(
+    generateWithFallback([entry(a), entry(b)], baseOpts),
+    (e) => e.code === "provider_quota_exceeded" &&
+      e.retryAfterSeconds >= 115 && e.retryAfterSeconds <= 120 &&
+      e.freeTier === true && e.limitKind === "rate_limit" &&
+      !/free|quota/i.test(e.message));
+  assert.equal(calls, 0); // no quota burned rediscovering exhaustion
+});
+
+test("queue: concurrency cap serialises same route, abort while queued", async () => {
+  reset();
+  let started = 0;
+  let releaseFirst;
+  const gate = new Promise((r) => { releaseFirst = r; });
+  const a = fakeProvider("a", async () => {
+    started += 1;
+    if (started === 1) await gate;
+    return { text: `a${started}` };
+  });
+  const chain = [entry(a)];
+  const opts = { ...baseOpts, maxConcurrent: 1, queueTimeoutMs: 2000 };
+  const first = generateWithFallback(chain, { ...opts, userKey: "u1" });
+  await tick();
+  const ctl = new AbortController();
+  const aborted = generateWithFallback(chain,
+    { ...opts, userKey: "u2", signal: ctl.signal });
+  const second = generateWithFallback(chain, { ...opts, userKey: "u3" });
+  await tick();
+  assert.equal(started, 1); // queued, not stampeding upstream
+  assert.equal(providerQueueStats("a", "m").queued, 2);
+  ctl.abort();
+  await assert.rejects(aborted, (e) => e.name === "AbortError");
+  releaseFirst();
+  assert.equal((await first).text, "a1");
+  assert.equal((await second).text, "a2"); // aborted waiter never ran
+  assert.equal(started, 2);
+});
+
+test("queue timeout sheds to fallback and does not trip the circuit", async () => {
+  reset();
+  let releaseFirst;
+  const gate = new Promise((r) => { releaseFirst = r; });
+  const a = fakeProvider("a", async () => { await gate; return { text: "a" }; });
+  const b = fakeProvider("b", async () => ({ text: "b" }));
+  const first = generateWithFallback([entry(a)],
+    { ...baseOpts, maxConcurrent: 1, queueTimeoutMs: 2000, userKey: "u1" });
+  await tick();
+  const out = await generateWithFallback([entry(a), entry(b)],
+    { ...baseOpts, maxConcurrent: 1, queueTimeoutMs: 20, userKey: "u2" });
+  assert.equal(out.text, "b"); // graceful degradation, not a user limit
+  assert.equal(circuitOpen("a", "m"), false);
+  releaseFirst();
+  assert.equal((await first).text, "a");
+});
+
+test("fairness: one user cannot monopolise a route's slots", async () => {
+  reset();
+  let releaseFirst;
+  const gate = new Promise((r) => { releaseFirst = r; });
+  let aCalls = 0;
+  const a = fakeProvider("a", async () => {
+    aCalls += 1;
+    if (aCalls === 1) await gate;
+    return { text: "a" };
+  });
+  const b = fakeProvider("b", async () => ({ text: "b" }));
+  const opts = { ...baseOpts, maxConcurrent: 2, maxConcurrentPerUser: 1,
+    queueTimeoutMs: 20 };
+  const first = generateWithFallback([entry(a)], { ...opts, userKey: "u1" });
+  await tick();
+  // Same user, second request: per-user cap sheds it to fallback
+  // even though a global slot is free.
+  const sameUser = await generateWithFallback([entry(a), entry(b)],
+    { ...opts, userKey: "u1" });
+  assert.equal(sameUser.text, "b");
+  // Another user gets the free global slot immediately.
+  const other = await generateWithFallback([entry(a)],
+    { ...opts, userKey: "u2", queueTimeoutMs: 2000 });
+  assert.equal(other.text, "a");
+  releaseFirst();
+  assert.equal((await first).text, "a");
+});
+
+test("stream slot is held for the stream's life, released on return", async () => {
+  reset();
+  const a = fakeProvider("a", null, async function* () {
+    yield "first";
+    await new Promise(() => {}); // stream stays open
+  });
+  const b = fakeProvider("b", async () => ({ text: "b" }));
+  const started = await streamWithFallback([entry(a)],
+    { ...baseOpts, maxConcurrent: 1, queueTimeoutMs: 2000, userKey: "u1" });
+  assert.equal(started.firstChunk, "first");
+  assert.equal(providerQueueStats("a", "m").active, 1);
+  const out = await generateWithFallback([entry(a), entry(b)],
+    { ...baseOpts, maxConcurrent: 1, queueTimeoutMs: 20, userKey: "u2" });
+  assert.equal(out.text, "b");
+  await started.iterator.return();
+  assert.equal(providerQueueStats("a", "m").active, 0);
 });

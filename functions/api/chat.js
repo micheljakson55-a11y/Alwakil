@@ -120,9 +120,9 @@ import {
   MODEL_ALLOWLIST,
   streamWithFallback,
 } from "../_providers/index.js";
-import { agentCapabilityNote } from "../_tools/index.js";
+import { agentCapabilityNote, executeTool, toolRegistry } from "../_tools/index.js";
 import { runAgent } from "../_agent/index.js";
-import { sanitizeFinalText } from "../_agent/quality.js";
+import { sanitizeFinalText, verifyArtifact } from "../_agent/quality.js";
 import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
 import { checkDailyQuota } from "../_security/quota.js";
@@ -150,6 +150,10 @@ import {
   guardUntrustedContent, PROMPT_INJECTION_GUARD,
 } from "../_security/prompt-injection.js";
 import { specialistPrompt } from "../_agent/specialists.js";
+import {
+  detectFileDeliverable, buildRescueArgsFromText,
+  findPreviousDeliverable, createdFileMessage, buildInlineArtifact,
+} from "../_agent/file-deliverable.js";
 import { bearerToken, verifySupabaseUser } from "../_security/supabase.js";
 import { approvedGoogleServices, approvedGoogleWrites, googleConfig }
   from "../_connectors/google.js";
@@ -818,6 +822,93 @@ function agentFallbackGenerate(chain, plainOpts) {
     });
 }
 
+// ------------------------------------------------- file deliverables
+// A make/save game/site/app/file/report request must land as a
+// downloadable artifact on every route — agent, plain fallback, or
+// provider pressure — never as pasted HTML/code text and never as a
+// sudden rejection. The user's only limit is their points: internal
+// caps (storage, signed-link size, tool budget) fall back to an
+// inline artifact, provider failures fall back to plain providers,
+// then to a queued background task, and billing settles exactly
+// once per request on whichever route delivered.
+async function createRescuedArtifact(env, origin, args) {
+  let artifact;
+  try {
+    const result = await executeTool(toolRegistry, {
+      name: "create_file", args, env, origin,
+    });
+    artifact = result.artifact;
+  } catch (err) {
+    // Operator kill switch (ALWAKIL_CREATE_FILE=false) is honest:
+    // no inline bypass. Every other failure (storage unconfigured,
+    // too large for a signed link, storage outage) packages the
+    // exact bytes inline instead of rejecting the deliverable.
+    if (err?.code === "tool_not_configured") return null;
+    artifact = await buildInlineArtifact(args);
+  }
+  artifact.verification = verifyArtifact(artifact);
+  return artifact;
+}
+
+// Package a plain-provider reply (HTML/code fence, or a whole
+// report/file text) into an artifact + short visible answer with
+// the code stripped. Null when the reply carries no deliverable.
+async function rescuePlainText({ env, origin, detection, text }) {
+  if (!detection) return null;
+  const rescue = buildRescueArgsFromText(text, detection);
+  if (!rescue) return null;
+  const artifact = await createRescuedArtifact(env, origin, rescue.args);
+  if (!artifact) return null;
+  return {
+    artifact,
+    text: createdFileMessage({
+      filename: artifact.filename,
+      language: detection.language,
+      strippedText: rescue.strippedText,
+    }),
+  };
+}
+
+function rescueArtifactEvent(artifact, env, translator = null, taskId = null) {
+  const tr = translator || createTaskEventTranslator();
+  return toPublicEvent(tr.translate({
+    type: "task", event: "artifact",
+    ...(taskId ? { taskId } : {}),
+    artifact,
+  }), env);
+}
+
+// Provider pressure on a file deliverable: queue it as a background
+// task instead of rejecting. The task worker runs the same agent
+// (create_file forced + rescue) when capacity returns; billing
+// settles once here at the file cost, and the worker step itself
+// is exempt, so the user is charged exactly once. Null when
+// queueing is impossible (no guest/KV, attachments that only live
+// in this request, non-pressure error) — the caller then keeps its
+// honest error path.
+async function queueFileDeliverable({ env, parsed, classification, billing, log, err }) {
+  if (!parsed.guestId || !parsed.agent || parsed.background ||
+      parsed.attachments.length > 0) {
+    return null;
+  }
+  if (err && !isRetryableProviderError(err) && err.code !== "agent_timeout") {
+    return null;
+  }
+  const ack = await maybeCreateBackgroundTask(env, parsed, {
+    ...classification, background: true, complexity: "complex",
+  });
+  if (!ack || ack.status >= 400) return null;
+  log?.clearError?.();
+  log?.set({ mode: "background_task", queuedFileDeliverable: true });
+  if (billing) {
+    await billing.settle(Math.max(
+      billing.estimate?.points || 0,
+      actualPoints({ artifacts: [{}] })
+    ));
+  }
+  return ack;
+}
+
 function safeStreamError(err) {
   return err && typeof err.code === "string"
     ? { code: err.code, message: err.message }
@@ -1176,7 +1267,7 @@ async function agentStreamingResponse({
   env, parsed, chain, adapterOpts, plainOpts, hasAttachments, mapFailure, origin, log,
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
   billing = null, agentModel = null, geminiApiKey = undefined,
-  classification = null,
+  classification = null, fileDeliverable = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1253,6 +1344,54 @@ async function agentStreamingResponse({
   }
   if (err?.preToolFailure) {
     const fallbackChain = fallbackChainForAgentError(chain, err);
+    if (fallbackChain.length > 0 && fileDeliverable) {
+      // File deliverable: buffer the plain fallback instead of
+      // streaming it, so HTML/code is packaged into an artifact
+      // and never reaches the client as text. Provider pressure
+      // on both routes queues the file instead of rejecting it.
+      try {
+        const result = await generateWithFallback(fallbackChain, plainOpts);
+        log?.clearError();
+        log?.set({ provider: result.providerId, model: result.model, fallback: true });
+        const rescued = await rescuePlainText({
+          env, origin, detection: fileDeliverable, text: result.text,
+        });
+        const events = [
+          ...buffered,
+          toPublicEvent(translator.translate({
+            type: "task",
+            event: "error",
+            taskId: err.task?.id,
+            status: "fallback",
+            error: safeStreamError(err),
+            fallback: fallbackChain.map((entry) => entry.provider.id),
+          }), env),
+          ...(rescued
+            ? [rescueArtifactEvent(rescued.artifact, env, translator, err.task?.id)]
+            : []),
+        ];
+        const billingInfo = billing
+          ? await billing.settle(rescued
+              ? actualPoints({ artifacts: [rescued.artifact] }) : 1)
+          : null;
+        return sseFromBuffered(
+          events,
+          rescued ? rescued.text : sanitizeFinalText(result.text),
+          null, billingInfo
+        );
+      } catch (fallbackErr) {
+        if (adapterOpts.signal?.aborted) {
+          if (billing) await billing.settle(0);
+          return errorResponse(499, "client_disconnected", "The client disconnected.");
+        }
+        const queued = await queueFileDeliverable({
+          env, parsed, classification, billing, log, err: fallbackErr,
+        });
+        if (queued) return queued;
+        if (billing) await billing.settle(0);
+        return mapFailure(fallbackErr);
+      }
+    }
     if (fallbackChain.length > 0) {
       try {
         const started = await streamWithFallback(fallbackChain, plainOpts);
@@ -1279,6 +1418,12 @@ async function agentStreamingResponse({
         return mapFailure(fallbackErr);
       }
     }
+  }
+  if (fileDeliverable && err?.preToolFailure) {
+    const queued = await queueFileDeliverable({
+      env, parsed, classification, billing, log, err,
+    });
+    if (queued) return queued;
   }
   if (billing) {
     await billing.settle(err?.artifacts?.length || err?.task?.toolCalls
@@ -1692,6 +1837,10 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     background: parsed.background,
     ...(specialistOverride ? { specialist: specialistOverride } : {}),
   });
+  // File-deliverable detection drives create_file forcing/rescue in
+  // the agent and artifact packaging / queueing on every plain and
+  // provider-pressure route below.
+  const fileDeliverable = detectFileDeliverable(parsed.messages);
   // نقاط فطين: reserve the estimated cost before any work (so a
   // background task cannot bypass it), settle to actual tool cost
   // afterwards, refund failures that produced nothing. The worker's
@@ -1828,6 +1977,13 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
       : "This request needs access to your connected account, and the privacy-safe model route for that work is not enabled yet. Nothing was executed.");
   }
   if (chain.length === 0) {
+    if (fileDeliverable) {
+      const queued = await queueFileDeliverable({
+        env, parsed, classification, billing, log,
+        err: { code: "provider_not_configured" },
+      });
+      if (queued) return queued;
+    }
     if (billing) await billing.settle(0);
     if (hasAttachments) {
       return errorResponse(
@@ -1867,7 +2023,10 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
   // the fallback provider does not have.
   const plainOpts = {
     ...adapterOpts,
-    systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)),
+    systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)) +
+      (fileDeliverable
+        ? "\n- Server file packaging: this request is a file deliverable. Return the complete deliverable in ONE fenced code block (```html for a game/website/app, with inline CSS/JS; ```markdown for a report/document; the asked format's language otherwise). The server packages that block into a downloadable file for the user, so do not say you cannot create files, do not invent a download link, and keep any prose outside the block to one short line."
+        : ""),
   };
 
   // With attachments there is no fallback provider, so a retryable
@@ -1884,6 +2043,41 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     return toErrorResponse(err);
   };
 
+  // Save follow-up ("ليه ما تحفظه؟") with previous code, on a route
+  // without the agent (no Gemini / privacy / agent:false): package
+  // the previous code deterministically — no model, no provider
+  // pressure, one billing settlement. The agent route does the
+  // same inside the orchestrator (manifest/duplicate semantics).
+  if (fileDeliverable?.followup && !agentEnabled && !parsed.background) {
+    const previous = findPreviousDeliverable(parsed.messages, fileDeliverable);
+    if (previous) {
+      const artifact = await createRescuedArtifact(
+        env, new URL(request.url).origin, previous.args);
+      if (artifact) {
+        const text = createdFileMessage({
+          filename: artifact.filename,
+          language: fileDeliverable.language,
+        });
+        log.set({ mode: "file_rescue", provider: "fateen-file-rescue" });
+        const billingInfo = billing
+          ? await billing.settle(actualPoints({ artifacts: [artifact] }))
+          : null;
+        if (parsed.stream) {
+          return sseFromBuffered(
+            [rescueArtifactEvent(artifact, env)], text, null, billingInfo);
+        }
+        return jsonResponse({
+          text,
+          model: null,
+          provider: "fateen-file-rescue",
+          artifacts: [toFrontendArtifact(artifact)].filter(Boolean),
+          rescued: true,
+          ...(billingInfo ? { billing: billingInfo } : {}),
+        });
+      }
+    }
+  }
+
   if (agentEnabled && parsed.stream) {
     return agentStreamingResponse({
       origin: new URL(request.url).origin,
@@ -1895,6 +2089,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
       agentModel,
       geminiApiKey: proGeminiKey || undefined,
       classification,
+      fileDeliverable,
       onAgentSuccess: (result) =>
         persistAgentSuccess(env, parsed, result, classification),
     });
@@ -1955,23 +2150,45 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
             const result = await generateWithFallback(fallbackChain, plainOpts);
             log.clearError();
             log.set({ provider: result.providerId, model: result.model, fallback: true });
-            if (billing) await billing.settle(1);
+            const rescued = await rescuePlainText({
+              env, origin: new URL(request.url).origin,
+              detection: fileDeliverable, text: result.text,
+            });
+            const billingInfo = billing
+              ? await billing.settle(rescued
+                  ? actualPoints({ artifacts: [rescued.artifact] }) : 1)
+              : null;
             return jsonResponse({
-              text: sanitizeFinalText(result.text),
+              text: rescued ? rescued.text : sanitizeFinalText(result.text),
               model: result.model,
               provider: result.providerId,
-              artifacts: [],
+              artifacts: rescued
+                ? [toFrontendArtifact(rescued.artifact)].filter(Boolean) : [],
               task: toPublicTask(toFrontendTask(err.task), env),
               fallback: true,
+              ...(billingInfo ? { billing: billingInfo } : {}),
             });
           } catch (fallbackErr) {
-            if (billing) await billing.settle(0);
             if (request.signal?.aborted) {
+              if (billing) await billing.settle(0);
               return errorResponse(499, "client_disconnected", "The client disconnected.");
             }
+            if (fileDeliverable) {
+              const queued = await queueFileDeliverable({
+                env, parsed, classification, billing, log, err: fallbackErr,
+              });
+              if (queued) return queued;
+            }
+            if (billing) await billing.settle(0);
             return mapFailure(fallbackErr);
           }
         }
+      }
+      if (fileDeliverable && err?.preToolFailure && !request.signal?.aborted) {
+        const queued = await queueFileDeliverable({
+          env, parsed, classification, billing, log, err,
+        });
+        if (queued) return queued;
       }
       if (err?.task || err?.artifacts?.length) {
         // Keep artifacts/task reachable even on failure.
@@ -1993,18 +2210,73 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     try {
       const result = await generateWithFallback(chain, plainOpts);
       log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
-      const billingInfo = billing ? await billing.settle(hasAttachments ? 3 : 1) : null;
+      const rescued = await rescuePlainText({
+        env, origin: new URL(request.url).origin,
+        detection: fileDeliverable, text: result.text,
+      });
+      const billingInfo = billing
+        ? await billing.settle(rescued
+            ? Math.max(hasAttachments ? 3 : 1,
+                actualPoints({ artifacts: [rescued.artifact] }))
+            : hasAttachments ? 3 : 1)
+        : null;
       return jsonResponse({
-        text: sanitizeFinalText(result.text),
+        text: rescued ? rescued.text : sanitizeFinalText(result.text),
         model: result.model,
         provider: result.providerId,
+        ...(rescued
+          ? { artifacts: [toFrontendArtifact(rescued.artifact)].filter(Boolean) }
+          : {}),
         ...(billingInfo ? { billing: billingInfo } : {}),
       });
     } catch (err) {
-      if (billing) await billing.settle(0);
       if (request.signal?.aborted) {
+        if (billing) await billing.settle(0);
         return errorResponse(499, "client_disconnected", "The client disconnected.");
       }
+      if (fileDeliverable) {
+        const queued = await queueFileDeliverable({
+          env, parsed, classification, billing, log, err,
+        });
+        if (queued) return queued;
+      }
+      if (billing) await billing.settle(0);
+      return mapFailure(err);
+    }
+  }
+
+  // Plain streaming file deliverable: buffer the reply so the
+  // HTML/code is packaged into an artifact instead of streaming
+  // to the client as text; provider pressure queues the file.
+  if (fileDeliverable && !parsed.background) {
+    try {
+      const result = await generateWithFallback(chain, plainOpts);
+      log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
+      const rescued = await rescuePlainText({
+        env, origin: new URL(request.url).origin,
+        detection: fileDeliverable, text: result.text,
+      });
+      const billingInfo = billing
+        ? await billing.settle(rescued
+            ? Math.max(hasAttachments ? 3 : 1,
+                actualPoints({ artifacts: [rescued.artifact] }))
+            : hasAttachments ? 3 : 1)
+        : null;
+      return sseFromBuffered(
+        rescued ? [rescueArtifactEvent(rescued.artifact, env)] : [],
+        rescued ? rescued.text : sanitizeFinalText(result.text),
+        null, billingInfo
+      );
+    } catch (err) {
+      if (request.signal?.aborted) {
+        if (billing) await billing.settle(0);
+        return errorResponse(499, "client_disconnected", "The client disconnected.");
+      }
+      const queued = await queueFileDeliverable({
+        env, parsed, classification, billing, log, err,
+      });
+      if (queued) return queued;
+      if (billing) await billing.settle(0);
       return mapFailure(err);
     }
   }

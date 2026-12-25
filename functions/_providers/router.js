@@ -21,6 +21,26 @@
 //   fallback: switching providers mid-answer would corrupt the reply.
 //   Mid-stream failures surface in-band, as before.
 // - Attachments are never silently dropped to a text-only provider.
+//
+// Capacity rules (many users; the user's points are the only
+// intended user limit — an upstream free-tier limit must never
+// surface as one):
+// - Degrade gracefully across routes: circuit-open, queued-out, or
+//   quota-exhausted routes are skipped/shed to the next route; the
+//   user sees a generic busy error only when every route is out.
+// - A provider-directed Retry-After/reset wait opens that
+//   provider+model circuit immediately for that duration (capped).
+// - Concurrent calls per provider+model are capped with a bounded,
+//   per-user-fair FIFO queue (shared.js); queue timeout/full sheds
+//   to the next route as provider_busy, never trips the circuit.
+// - Between fallbacks, a SMALL retry-after (<=5s) earns a short
+//   jittered pause (<=1s); a large one falls back immediately. The
+//   same provider+model is never re-sent within one request (the
+//   trimmed-payload 400 retry is a different, smaller request).
+// - Paid routes are primary for Pro when paid models are enabled,
+//   and become capacity fallback for every tier only when the
+//   owner also sets FTEEN_PAID_CAPACITY_FALLBACK=1 (explicit spend
+//   decision; zero-spend still wins). See docs/provider-capacity.md.
 
 import { geminiProvider, geminiProApiKey, resolveGeminiProModel } from "./gemini.js";
 import { claudeProvider } from "./claude.js";
@@ -30,13 +50,15 @@ import { metaProvider } from "./meta.js";
 import { cloudflareAiProvider } from "./cloudflare-ai.js";
 import {
   CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_HEAVY_MODEL,
-  GROQ_MODELS, META_ECONOMY_MODEL, META_HEAVY_MODEL, META_PRO_MODEL,
-  OPENROUTER_FREE_MODELS, paidModelsEnabled,
+  CLOUDFLARE_AI_MODELS, GROQ_MODELS, META_ECONOMY_MODEL,
+  META_HEAVY_MODEL, META_PRO_MODEL, OPENROUTER_FREE_MODELS,
+  envFlagOn, paidModelsEnabled,
 } from "./catalog.js";
 
 import {
-  ProviderError, isAbortError, isProviderRejectedError,
-  trimMessagesForRetry,
+  ProviderError, acquireProviderSlot, isAbortError,
+  isProviderRejectedError, providerQueueStats,
+  sanitiseRetryAfterSeconds, trimMessagesForRetry,
 } from "./shared.js";
 export { isProviderRejectedError };
 export const PRIMARY_PROVIDER = geminiProvider;
@@ -59,6 +81,9 @@ const RETRYABLE_CODES = new Set([
   "provider_empty_response",
   "provider_stream_failed",
   "provider_error",
+  // Local queue saturation: shed to the next route instead of
+  // failing the user while another provider may be idle.
+  "provider_busy",
 ]);
 
 export function isRetryableProviderError(err) {
@@ -80,31 +105,262 @@ export function firstChunkTimeoutMs(env) {
 // quota / user latency on every request. Success closes it. This is
 // best-effort per isolate; durable health aggregates live in KV via
 // _health.js. Content-blocked and client aborts never trip it.
+//
+// Duration follows the provider when it tells us: an explicit
+// Retry-After/reset wait opens the circuit immediately for that
+// long (capped at CIRCUIT_MAX_OPEN_MS so one bogus header cannot
+// park a route all day; a probe after the cap costs one request).
+// Without guidance, the legacy rule applies: 3 failures -> 60s.
 const CIRCUIT = new Map();
 const CIRCUIT_FAILURES = 3;
 const CIRCUIT_OPEN_MS = 60_000;
+export const CIRCUIT_MAX_OPEN_MS = 6 * 3600_000;
 export function circuitOpen(providerId, model, now = Date.now()) {
   const entry = CIRCUIT.get(`${providerId}:${model}`);
   return Boolean(entry && entry.openUntil > now);
 }
-export function recordCircuit(providerId, model, ok, now = Date.now()) {
+export function circuitRemainingMs(providerId, model, now = Date.now()) {
+  const entry = CIRCUIT.get(`${providerId}:${model}`);
+  return entry ? Math.max(0, entry.openUntil - now) : 0;
+}
+export function circuitRetryAfterSeconds(providerId, model, now = Date.now()) {
+  const ms = circuitRemainingMs(providerId, model, now);
+  return ms > 0 ? Math.ceil(ms / 1000) : undefined;
+}
+export function recordCircuit(providerId, model, ok, now = Date.now(), err) {
   const key = `${providerId}:${model}`;
   if (ok) { CIRCUIT.delete(key); return; }
   const entry = CIRCUIT.get(key) || { failures: 0, openUntil: 0 };
-  entry.failures += 1;
-  if (entry.failures >= CIRCUIT_FAILURES) {
-    entry.openUntil = now + CIRCUIT_OPEN_MS;
+  const retryAfterSeconds = sanitiseRetryAfterSeconds(err?.retryAfterSeconds);
+  if (retryAfterSeconds > 0) {
+    // Provider-directed cooldown: honour it from the first signal,
+    // and never shorten an already-longer open window.
+    entry.openUntil = Math.max(entry.openUntil,
+      now + Math.min(retryAfterSeconds * 1000, CIRCUIT_MAX_OPEN_MS));
     entry.failures = 0;
+  } else {
+    entry.failures += 1;
+    if (entry.failures >= CIRCUIT_FAILURES) {
+      entry.openUntil = Math.max(entry.openUntil, now + CIRCUIT_OPEN_MS);
+      entry.failures = 0;
+    }
   }
+  if (typeof err?.code === "string") entry.code = err.code;
+  if (typeof err?.limitKind === "string") entry.limitKind = err.limitKind;
   CIRCUIT.set(key, entry);
 }
-export function resetCircuitsForTests() { CIRCUIT.clear(); }
+
+// Lightweight in-isolate outcome counters for headroom monitoring.
+// Counts and timestamps only — no user keys, prompts, or secrets.
+const OUTCOMES = new Map();
+function recordOutcome(entry, kind, err) {
+  const key = `${entry.provider.id}:${entry.model}`;
+  const o = OUTCOMES.get(key) || {
+    attempts: 0, successes: 0, failures: 0, quotaFailures: 0,
+    busySheds: 0, circuitSkips: 0, lastSuccessAt: null,
+    lastFailureAt: null, lastRetryAfterSeconds: null,
+  };
+  if (kind === "attempt") o.attempts += 1;
+  if (kind === "success") { o.successes += 1; o.lastSuccessAt = Date.now(); }
+  if (kind === "failure") {
+    o.failures += 1;
+    o.lastFailureAt = Date.now();
+    if (err?.code === "provider_quota_exceeded") o.quotaFailures += 1;
+    const wait = sanitiseRetryAfterSeconds(err?.retryAfterSeconds);
+    if (wait !== undefined) o.lastRetryAfterSeconds = wait;
+  }
+  if (kind === "busy") o.busySheds += 1;
+  if (kind === "circuit_skip") o.circuitSkips += 1;
+  OUTCOMES.set(key, o);
+}
+export function resetCircuitsForTests() { CIRCUIT.clear(); OUTCOMES.clear(); }
+
+function entryFreeTier(entry) {
+  return entry?.free === true ? true
+    : entry?.premium === true ? false : undefined;
+}
+
+// Fill missing route metadata on an adapter error (never overwrite
+// the adapter's own resolved model / free-tier truth, never add
+// anything beyond provider/model/freeTier tokens).
+function enrichRouteMetadata(err, entry) {
+  if (!err || typeof err !== "object") return err;
+  if (err.providerId === undefined) err.providerId = entry.provider.id;
+  if (err.model === undefined && typeof entry.model === "string") {
+    err.model = entry.model;
+  }
+  const freeTier = entryFreeTier(entry);
+  if (err.freeTier === undefined && freeTier !== undefined) {
+    err.freeTier = freeTier;
+  }
+  return err;
+}
+
+// Fail-fast error when every route's circuit is open. The message
+// stays generic (no free-limit shown to the user); the precise
+// wait and limit kind ride the metadata for internal handling.
+function circuitOpenError(entry, now = Date.now()) {
+  const { provider, model } = entry;
+  const circuit = CIRCUIT.get(`${provider.id}:${model}`);
+  const quota = circuit?.code === "provider_quota_exceeded";
+  return new ProviderError(
+    quota ? 429 : 503,
+    quota ? "provider_quota_exceeded" : "provider_unavailable",
+    "Fateen is handling a lot of requests right now. Please try again in a moment.",
+    undefined,
+    {
+      retryAfterSeconds: circuitRetryAfterSeconds(provider.id, model, now),
+      providerId: provider.id,
+      model,
+      freeTier: entryFreeTier(entry),
+      limitKind: circuit?.limitKind,
+    }
+  );
+}
+
+// Final error after the chain is exhausted. If nothing was even
+// attempted because every circuit is open, report the soonest
+// reopening route (zero upstream calls); if attempts failed but a
+// skipped route reopens sooner, fill in that wait only when the
+// last error carries none of its own.
+function finalProviderError(lastError, skipped) {
+  if (!lastError && skipped.length) {
+    const soonest = skipped.reduce((a, e) =>
+      circuitRemainingMs(e.provider.id, e.model) <
+        circuitRemainingMs(a.provider.id, a.model) ? e : a);
+    return circuitOpenError(soonest);
+  }
+  if (lastError && lastError.retryAfterSeconds === undefined && skipped.length) {
+    const waits = skipped
+      .map((e) => circuitRetryAfterSeconds(e.provider.id, e.model))
+      .filter((v) => v > 0);
+    if (waits.length) lastError.retryAfterSeconds = Math.min(...waits);
+  }
+  return lastError || new ProviderError(
+    503,
+    "provider_not_configured",
+    "No AI provider is configured on the server."
+  );
+}
+
+// Short jittered pause between fallbacks, only when the failed
+// provider asked for a small wait: half-to-full of that wait,
+// capped at 1s, so concurrent requests desynchronise instead of
+// stampeding the next free route in lockstep. A large retry-after
+// means "this route is done for a while" — fall back immediately,
+// and never re-send the same route after waiting it out.
+export const FALLBACK_BACKOFF_SMALL_RETRY_AFTER_SECONDS = 5;
+export const FALLBACK_BACKOFF_MAX_MS = 1_000;
+export function fallbackBackoffMs(err, random = Math.random) {
+  const retryAfterSeconds = sanitiseRetryAfterSeconds(err?.retryAfterSeconds);
+  if (!retryAfterSeconds ||
+      retryAfterSeconds > FALLBACK_BACKOFF_SMALL_RETRY_AFTER_SECONDS) {
+    return 0;
+  }
+  const cap = Math.min(retryAfterSeconds * 1000, FALLBACK_BACKOFF_MAX_MS);
+  const r = typeof random === "function" ? Number(random()) : NaN;
+  const jitter = Number.isFinite(r) ? Math.min(1, Math.max(0, r)) : 0.5;
+  return Math.round(cap * (0.5 + jitter * 0.5));
+}
+
+async function sleepBeforeFallback(ms, signal, sleepImpl) {
+  if (!(ms > 0)) return;
+  if (signal?.aborted) throw signal.reason;
+  if (typeof sleepImpl === "function") return sleepImpl(ms, signal);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ||
+        new DOMException("The request was aborted.", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+function queueOpts(opts, entry, signal) {
+  return {
+    signal,
+    env: opts.env,
+    maxConcurrent: opts.maxConcurrent,
+    maxConcurrentPerUser: opts.maxConcurrentPerUser,
+    queueTimeoutMs: opts.queueTimeoutMs,
+    maxQueue: opts.maxQueue,
+    maxQueuePerUser: opts.maxQueuePerUser,
+    freeTier: entryFreeTier(entry),
+    paid: entry.premium === true,
+    // Opaque per-user fairness bucket (hashed in shared.js). The
+    // caller wires the signed-in/guest identity through opts.
+    fairnessKey: opts.fairnessKey ?? opts.userKey,
+  };
+}
+
+// Headroom snapshot for monitoring/health wiring: per-route circuit
+// + queue + outcome counters and a coarse pressure summary. No
+// secrets, prompts, or user keys — safe to log or expose internally.
+export function providerCapacitySnapshot(chain = [], now = Date.now()) {
+  const routes = (Array.isArray(chain) ? chain : []).map((entry) => {
+    const { provider, model } = entry;
+    const open = circuitOpen(provider.id, model, now);
+    const queue = providerQueueStats(provider.id, model);
+    const outcomes = OUTCOMES.get(`${provider.id}:${model}`) || {
+      attempts: 0, successes: 0, failures: 0, quotaFailures: 0,
+      busySheds: 0, circuitSkips: 0, lastSuccessAt: null,
+      lastFailureAt: null, lastRetryAfterSeconds: null,
+    };
+    const saturated = queue.maxConcurrent != null &&
+      queue.active >= queue.maxConcurrent && queue.queued > 0;
+    return {
+      providerId: provider.id,
+      model,
+      freeTier: entryFreeTier(entry) ?? null,
+      premium: entry.premium === true,
+      circuitOpen: open,
+      retryAfterSeconds: open
+        ? circuitRetryAfterSeconds(provider.id, model, now) : null,
+      queue,
+      outcomes: { ...outcomes },
+      headroom: open ? "circuit_open"
+        : saturated ? "saturated"
+        : queue.queued > 0 ? "queued" : "available",
+    };
+  });
+  const available = routes.filter((r) => !r.circuitOpen).length;
+  const circuitOpenCount = routes.length - available;
+  const queued = routes.reduce((n, r) => n + r.queue.queued, 0);
+  return {
+    routes,
+    summary: {
+      routes: routes.length,
+      availableRoutes: available,
+      circuitOpenRoutes: circuitOpenCount,
+      freeRoutes: routes.filter((r) => r.freeTier === true).length,
+      paidRoutes: routes.filter((r) => r.premium).length,
+      queuedRequests: queued,
+      // healthy: every route open for business; degraded: serving
+      // via fallback/queue; exhausted: no route can take work now.
+      pressure: routes.length === 0 || available === 0 ? "exhausted"
+        : circuitOpenCount > 0 || queued > 0 ? "degraded" : "healthy",
+    },
+  };
+}
 
 // Ordered [{ provider, model, premium?, free? }] attempts.
 // Privacy: sensitive content never goes to Gemini Free or
 // OpenRouter. EEA/CH/UK standard content never goes to Gemini Free.
 // Zero-spend: paid providers (Meta/Claude/Gemini Pro) appear only
-// when paidModelsEnabled(env) — a key alone never spends.
+// when paidModelsEnabled(env) — a key alone never spends. Paid as
+// capacity fallback for every tier additionally requires
+// FTEEN_PAID_CAPACITY_FALLBACK=1, so enabling paid for Pro can
+// never silently start spending on free-tier traffic; when it is
+// on, paid routes sit AFTER the free chain and only serve when
+// free capacity is exhausted (graceful degradation, not a visible
+// free limit). Sensitive content's paid fallback is Claude/Gemini
+// Pro only, matching the sensitive-route privacy rule.
 // Attachments: standard files may use Gemini Free outside blocked
 // regions; sensitive files only paid Claude/Gemini Pro, otherwise
 // the caller reports attachments_unavailable honestly.
@@ -113,6 +369,8 @@ export function buildProviderChain(env, {
   privacy = null,
 } = {}) {
   const paid = paidModelsEnabled(env);
+  const paidCapacityFallback = paid &&
+    envFlagOn(env?.FTEEN_PAID_CAPACITY_FALLBACK);
   const sensitive = privacy?.dataClass === "sensitive";
   const nonStandard = sensitive || privacy?.dataClass === "personal";
   const geminiFreeAllowed = !sensitive &&
@@ -124,20 +382,39 @@ export function buildProviderChain(env, {
       chain.push({ provider, model, ...extra });
     }
   };
+  const pushGeminiPro = () => {
+    const proKey = geminiProApiKey(env);
+    if (!proKey) return;
+    const model = resolveGeminiProModel(env);
+    if (!chain.some((e) => e.provider.id === "gemini" &&
+        e.model === model && e.apiKeyOverride)) {
+      chain.push({ provider: geminiProvider, model,
+        apiKeyOverride: proKey, premium: true });
+    }
+  };
+  // Paid capacity tail: cheapest paid route first (Meta economy,
+  // text only), then Claude, then Gemini Pro. Attachments and
+  // sensitive content skip Meta (no files / not a sensitive route).
+  const pushPaidCapacityFallback = ({ attachments = false } = {}) => {
+    if (!paidCapacityFallback) return;
+    if (!attachments && !sensitive) {
+      push(metaProvider, META_ECONOMY_MODEL, { premium: true });
+    }
+    push(claudeProvider, claudeProvider.resolveModel(env), { premium: true });
+    pushGeminiPro();
+  };
 
   if (hasAttachments) {
     if (!sensitive && geminiFreeAllowed) {
       push(geminiProvider, primaryModel, { free: true });
+      // Free Gemini exhausted -> paid file-capable routes instead
+      // of a visible limit, when capacity fallback is enabled.
+      pushPaidCapacityFallback({ attachments: true });
       return chain;
     }
-    if (paid && tier === "pro") {
+    if (paid && (tier === "pro" || paidCapacityFallback)) {
       push(claudeProvider, claudeProvider.resolveModel(env), { premium: true });
-      const proKey = geminiProApiKey(env);
-      if (proKey) {
-        chain.push({ provider: geminiProvider,
-          model: resolveGeminiProModel(env), apiKeyOverride: proKey,
-          premium: true });
-      }
+      pushGeminiPro();
     }
     return chain;
   }
@@ -146,12 +423,7 @@ export function buildProviderChain(env, {
     push(metaProvider, META_HEAVY_MODEL, { premium: true });
     push(claudeProvider, claudeProvider.resolveModel(env), { premium: true });
     push(metaProvider, META_PRO_MODEL, { premium: true });
-    const proKey = geminiProApiKey(env);
-    if (proKey) {
-      chain.push({ provider: geminiProvider,
-        model: resolveGeminiProModel(env), apiKeyOverride: proKey,
-        premium: true });
-    }
+    pushGeminiPro();
   } else if (paid && tier === "pro") {
     // Ordinary Pro replies: cheapest paid Meta tier first.
     push(metaProvider, META_ECONOMY_MODEL, { premium: true });
@@ -170,6 +442,11 @@ export function buildProviderChain(env, {
   }
   if (heavy) {
     push(cloudflareAiProvider, CLOUDFLARE_AI_DEFAULT_MODEL, { free: true });
+  } else {
+    // Second privacy-safe Cloudflare model as a deeper free route:
+    // model-level capacity failures degrade here before OpenRouter's
+    // small shared daily budget is touched.
+    push(cloudflareAiProvider, CLOUDFLARE_AI_MODELS[2], { free: true });
   }
   if (!nonStandard) {
     // Two exact free models: enough fallback without burning the
@@ -179,6 +456,7 @@ export function buildProviderChain(env, {
     const second = OPENROUTER_FREE_MODELS.find((m) => m !== first);
     if (second) push(openRouterProvider, second, { free: true });
   }
+  pushPaidCapacityFallback();
   return chain;
 }
 
@@ -207,21 +485,58 @@ function timeoutError() {
   );
 }
 
+// Shared trimmed-400 decision: next provider with a smaller valid
+// payload, or one trimmed retry on the same provider when it is the
+// last route. Returns "next" | "retry-same" | null (give up).
+function trimmedRetryPlan(messages, opts, hasNext, alreadyRetried) {
+  const trimmed = trimMessagesForRetry(messages, { budgetChars: 24_000 });
+  const shrank =
+    trimmed.reduce((n, m) => n + m.content.length, 0) <
+    (messages || []).reduce((n, m) => n + (m.content?.length || 0), 0) * 0.9;
+  if (hasNext) return { action: "next", messages: trimmed };
+  if (!alreadyRetried && shrank && !opts.attachments?.length) {
+    return { action: "retry-same", messages: trimmed };
+  }
+  return null;
+}
+
 // Non-streaming: try each provider in order until one answers.
 // Returns { text, providerId, model }. Throws the last error, or a
 // non-retryable error immediately. Client aborts propagate as-is.
+// Circuit-open and duplicate routes are skipped without an upstream
+// call; queue saturation sheds to the next route.
 export async function generateWithFallback(chain, opts) {
   let lastError = null;
   let messages = opts.messages;
   let trimmedSameProviderRetry = false;
+  let pendingBackoffMs = 0;
+  const attempted = new Set();
+  const skipped = [];
   for (let i = 0; i < chain.length; i++) {
-    const { provider, model, apiKeyOverride } = chain[i];
-    if (circuitOpen(provider.id, model) && i + 1 < chain.length) continue;
+    const entry = chain[i];
+    const { provider, model, apiKeyOverride } = entry;
+    const routeKey = `${provider.id}:${model}`;
+    // Never send the same provider+model twice in one request.
+    if (attempted.has(routeKey)) continue;
+    if (circuitOpen(provider.id, model)) {
+      recordOutcome(entry, "circuit_skip");
+      skipped.push(entry);
+      continue;
+    }
     // Fallback models (free tier) have smaller contexts than Gemini:
     // never hand them an untrimmed accumulated history.
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
+    if (pendingBackoffMs > 0) {
+      await sleepBeforeFallback(pendingBackoffMs, opts.signal, opts.backoffSleep);
+      pendingBackoffMs = 0;
+    }
+    attempted.add(routeKey);
+    recordOutcome(entry, "attempt");
     const attempt = attemptSignal(opts.signal);
+    let release = null;
     try {
+      release = await acquireProviderSlot(
+        provider.id, model, queueOpts(opts, entry, attempt.signal));
       const { text } = await provider.generate({
         ...opts,
         messages,
@@ -230,57 +545,101 @@ export async function generateWithFallback(chain, opts) {
         signal: attempt.signal,
       });
       recordCircuit(provider.id, model, true);
+      recordOutcome(entry, "success");
       return { text, providerId: provider.id, model };
     } catch (err) {
       if (opts.signal?.aborted) throw err;
+      enrichRouteMetadata(err, entry);
       if (isProviderRejectedError(err)) {
-        const trimmed = trimMessagesForRetry(messages, { budgetChars: 24_000 });
-        const shrank =
-          trimmed.reduce((n, m) => n + m.content.length, 0) <
-          (messages || []).reduce((n, m) => n + (m.content?.length || 0), 0) * 0.9;
-        if (i + 1 < chain.length) {
-          messages = trimmed; // next provider, smaller valid payload
+        const plan = trimmedRetryPlan(
+          messages, opts, i + 1 < chain.length, trimmedSameProviderRetry);
+        if (plan?.action === "next") {
+          messages = plan.messages;
           lastError = err;
+          pendingBackoffMs = 0;
           continue;
         }
-        if (!trimmedSameProviderRetry && shrank && !opts.attachments?.length) {
+        if (plan?.action === "retry-same") {
           trimmedSameProviderRetry = true;
-          messages = trimmed;
-          i -= 1; // one trimmed retry on the same provider
+          messages = plan.messages;
+          attempted.delete(routeKey); // different, smaller payload
+          i -= 1;
           lastError = err;
+          pendingBackoffMs = 0;
           continue;
         }
         throw err;
       }
       if (!isRetryableProviderError(err)) throw err;
-      recordCircuit(provider.id, model, false);
+      if (err.code === "provider_busy") {
+        // Local saturation, not upstream failure: shed without
+        // tripping the circuit for everyone else.
+        recordOutcome(entry, "busy");
+      } else {
+        recordCircuit(provider.id, model, false, Date.now(), err);
+        recordOutcome(entry, "failure", err);
+      }
       lastError = err;
+      pendingBackoffMs = i + 1 < chain.length
+        ? fallbackBackoffMs(err, opts.randomImpl) : 0;
     } finally {
+      release?.();
       attempt.cleanup();
     }
   }
-  throw lastError || new ProviderError(
-    503,
-    "provider_not_configured",
-    "No AI provider is configured on the server."
-  );
+  throw finalProviderError(lastError, skipped);
 }
 
 // Streaming: pull the first chunk from each provider in order.
 // Resolves { firstChunk, iterator, providerId, model } where iterator
-// yields the remaining chunks. The attempt signal stays linked to the
-// client for the life of the stream; the first-chunk timer does not.
+// yields the remaining chunks. The attempt signal and the queue slot
+// stay held for the life of the stream (a live stream is real
+// upstream pressure); the first-chunk timer does not.
 export async function streamWithFallback(chain, opts) {
   const timeoutMs = opts.firstChunkTimeoutMs ?? firstChunkTimeoutMs(opts.env);
   let lastError = null;
   let messages = opts.messages;
   let trimmedSameProviderRetry = false;
+  let pendingBackoffMs = 0;
+  const attempted = new Set();
+  const skipped = [];
 
   for (let i = 0; i < chain.length; i++) {
-    const { provider, model, apiKeyOverride } = chain[i];
-    if (circuitOpen(provider.id, model) && i + 1 < chain.length) continue;
+    const entry = chain[i];
+    const { provider, model, apiKeyOverride } = entry;
+    const routeKey = `${provider.id}:${model}`;
+    if (attempted.has(routeKey)) continue;
+    if (circuitOpen(provider.id, model)) {
+      recordOutcome(entry, "circuit_skip");
+      skipped.push(entry);
+      continue;
+    }
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
+    if (pendingBackoffMs > 0) {
+      await sleepBeforeFallback(pendingBackoffMs, opts.signal, opts.backoffSleep);
+      pendingBackoffMs = 0;
+    }
+    attempted.add(routeKey);
+    recordOutcome(entry, "attempt");
     const attempt = attemptSignal(opts.signal);
+    let release = null;
+    try {
+      release = await acquireProviderSlot(
+        provider.id, model, queueOpts(opts, entry, attempt.signal));
+    } catch (err) {
+      attempt.cleanup();
+      if (opts.signal?.aborted) throw err;
+      enrichRouteMetadata(err, entry);
+      if (err?.code !== "provider_busy") throw err;
+      recordOutcome(entry, "busy");
+      lastError = err;
+      pendingBackoffMs = 0;
+      continue;
+    }
+    let slotHeld = true;
+    const releaseSlot = () => {
+      if (slotHeld) { slotHeld = false; release?.(); }
+    };
     const iterator = provider
       .stream({ ...opts, messages, model, apiKeyOverride, signal: attempt.signal })
       [Symbol.asyncIterator]();
@@ -302,20 +661,28 @@ export async function streamWithFallback(chain, opts) {
 
       if (!first.done && first.value) {
         recordCircuit(provider.id, model, true);
+        recordOutcome(entry, "success");
         return {
           firstChunk: first.value,
-          iterator: wrapIterator(iterator, attempt.cleanup),
+          iterator: wrapIterator(iterator, () => {
+            attempt.cleanup();
+            releaseSlot();
+          }),
           providerId: provider.id,
           model,
         };
       }
       // Stream ended with no text: retryable, try the next provider.
       attempt.cleanup();
-      lastError = new ProviderError(
+      releaseSlot();
+      lastError = enrichRouteMetadata(new ProviderError(
         502,
         "provider_empty_response",
         "The AI provider returned an empty response. Please try again."
-      );
+      ), entry);
+      recordCircuit(provider.id, model, false, Date.now(), lastError);
+      recordOutcome(entry, "failure", lastError);
+      pendingBackoffMs = 0;
     } catch (err) {
       if (timer) clearTimeout(timer);
       // Best-effort upstream cancel; never block fallback on it.
@@ -325,41 +692,43 @@ export async function streamWithFallback(chain, opts) {
         /* ignore */
       }
       attempt.cleanup();
+      releaseSlot();
       if (opts.signal?.aborted) throw err;
       const failure = timedOut || (isAbortError(err) && attempt.signal.aborted)
         ? timeoutError()
         : err;
+      enrichRouteMetadata(failure, entry);
       if (isProviderRejectedError(failure)) {
         // Pre-first-chunk only (this whole loop is): next provider
         // with a trimmed history, or one trimmed same-provider retry.
-        const trimmed = trimMessagesForRetry(messages, { budgetChars: 24_000 });
-        const shrank =
-          trimmed.reduce((n, m) => n + m.content.length, 0) <
-          (messages || []).reduce((n, m) => n + (m.content?.length || 0), 0) * 0.9;
-        if (i + 1 < chain.length) {
-          messages = trimmed;
+        const plan = trimmedRetryPlan(
+          messages, opts, i + 1 < chain.length, trimmedSameProviderRetry);
+        if (plan?.action === "next") {
+          messages = plan.messages;
           lastError = failure;
+          pendingBackoffMs = 0;
           continue;
         }
-        if (!trimmedSameProviderRetry && shrank && !opts.attachments?.length) {
+        if (plan?.action === "retry-same") {
           trimmedSameProviderRetry = true;
-          messages = trimmed;
+          messages = plan.messages;
+          attempted.delete(routeKey);
           i -= 1;
           lastError = failure;
+          pendingBackoffMs = 0;
           continue;
         }
         throw failure;
       }
       if (!isRetryableProviderError(failure)) throw failure;
-      recordCircuit(provider.id, model, false);
+      recordCircuit(provider.id, model, false, Date.now(), failure);
+      recordOutcome(entry, "failure", failure);
       lastError = failure;
+      pendingBackoffMs = i + 1 < chain.length
+        ? fallbackBackoffMs(failure, opts.randomImpl) : 0;
     }
   }
-  throw lastError || new ProviderError(
-    503,
-    "provider_not_configured",
-    "No AI provider is configured on the server."
-  );
+  throw finalProviderError(lastError, skipped);
 }
 
 function wrapIterator(iterator, cleanup) {

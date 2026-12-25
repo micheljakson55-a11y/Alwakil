@@ -96,14 +96,32 @@ test("task actions mirror the backend state machine exactly", () => {
     { status: "running", needsApproval: true }).includes("approve"));
 });
 
-test("artifact preview: markdown/code/text/html-source, never executed", () => {
+test("artifact preview: markdown/code/text inert, html runnable on demand", () => {
   assert.deepEqual(core.artifactPreview(
     { name: "a.md", mime: "text/markdown", content: "# hi" }),
-    { kind: "markdown", mode: "markdown", previewable: true });
+    { kind: "markdown", mode: "markdown", previewable: true,
+      runnable: false, needsFetch: false });
   const html = core.artifactPreview(
     { name: "a.html", mime: "text/html", content: "<script>alert(1)</script>" });
   assert.equal(html.kind, "html");
-  assert.equal(html.mode, "code"); // escaped source only
+  assert.equal(html.mode, "html"); // source first, Run is explicit
+  assert.equal(html.runnable, true);
+  assert.equal(html.needsFetch, false);
+  // No inline content but a live signed link: previewable via fetch.
+  const signed = core.artifactPreview(
+    { name: "a.html", mime: "text/html", content: "", contentOmitted: true,
+      downloadUrl: "/api/files/file-abc123?t=tok.en_1-2" });
+  assert.deepEqual([signed.previewable, signed.needsFetch], [true, true]);
+  // Expired or foreign links never become a fetch.
+  assert.equal(core.artifactPreview(
+    { name: "a.html", content: "",
+      downloadUrl: "/api/files/file-abc123?t=tok",
+      expiresAt: "2000-01-01T00:00:00.000Z" }).previewable, false);
+  assert.equal(core.artifactPreview(
+    { name: "a.html", content: "",
+      downloadUrl: "https://evil.example/api/files/x?t=y" }).previewable, false);
+  assert.equal(core.artifactPreview(
+    { name: "a.html", content: "", contentOmitted: true }).previewable, false);
   assert.equal(core.artifactPreview(
     { name: "a.py", mime: "text/x-python", content: "print(1)" }).mode, "code");
   assert.equal(core.artifactPreview(
@@ -116,6 +134,71 @@ test("artifact preview: markdown/code/text/html-source, never executed", () => {
   assert.equal(core.artifactPreview(
     { name: "a.txt", mime: "text/plain", content: "aGk=", encoding: "base64" }
   ).previewable, false);
+});
+
+test("html preview document: strict CSP first, cage cannot be weakened", () => {
+  const csp = core.HTML_PREVIEW_CSP;
+  for (const needle of ["default-src 'none'", "script-src 'unsafe-inline'",
+    "style-src 'unsafe-inline'", "img-src data: blob:", "connect-src 'none'",
+    "worker-src 'none'", "frame-src 'none'", "object-src 'none'",
+    "base-uri 'none'", "form-action 'none'"]) {
+    assert.ok(csp.includes(needle), `CSP missing ${needle}`);
+  }
+  assert.ok(!csp.includes("unsafe-eval"));
+  assert.ok(!/https?:/.test(csp), "no external origin may load in the frame");
+  // Full document: CSP meta is the first thing inside <head>, before
+  // any artifact markup; doctype/lang survive.
+  const doc = core.htmlPreviewDocument(
+    '<!doctype html><html lang="ar"><head><title>لعبة</title>' +
+    '<script src="https://evil.example/x.js"></script></head>' +
+    "<body><script>document.body.textContent='hi'</script></body></html>");
+  assert.ok(doc.startsWith('<!doctype html><html lang="ar"><head><meta charset="utf-8">'));
+  assert.ok(doc.indexOf("Content-Security-Policy") < doc.indexOf("<title>"));
+  assert.ok(doc.includes("document.body.textContent='hi'")); // artifact kept
+  // The artifact's own CSP/refresh/base are stripped, ours stands.
+  const hostile = core.htmlPreviewDocument(
+    '<html><head><meta http-equiv="Content-Security-Policy" ' +
+    'content="default-src *"><meta http-equiv="refresh" ' +
+    'content="0;url=https://evil.example"><base href="https://evil.example/">' +
+    "</head><body>x</body></html>");
+  assert.equal((hostile.match(/Content-Security-Policy/g) || []).length, 1);
+  assert.ok(!hostile.includes("default-src *"));
+  assert.ok(!/refresh|<base/i.test(hostile));
+  // Bare fragment is wrapped; html without head gains one.
+  const frag = core.htmlPreviewDocument("<p>مرحبا</p>");
+  assert.ok(frag.startsWith("<!doctype html><html><head>"));
+  assert.ok(frag.includes("<body><p>مرحبا</p></body>"));
+  assert.ok(core.htmlPreviewDocument("<html><body>x</body></html>")
+    .includes("<html><head><meta charset="));
+});
+
+test("signed artifact fetch url: only our signed file links", () => {
+  const ok = { downloadUrl: "/api/files/file-abc123?t=tok.en_1-2" };
+  assert.equal(core.signedArtifactFetchUrl(ok, "https://alwakil.pages.dev"),
+    ok.downloadUrl);
+  assert.equal(core.signedArtifactFetchUrl(
+    { downloadUrl: "https://alwakil.pages.dev/api/files/file-1?t=tok" },
+    "https://alwakil.pages.dev"),
+    "https://alwakil.pages.dev/api/files/file-1?t=tok");
+  for (const bad of [
+    "https://evil.example/api/files/file-1?t=tok",
+    "//evil.example/api/files/file-1?t=tok",
+    "javascript:alert(1)",
+    "/api/files/file-1",                 // no token
+    "/api/files/../chat?t=tok",          // path trick
+    "/api/files/file-1?t=tok&x=1",       // extra params
+    "/api/chat?t=tok",
+    "",
+  ]) {
+    assert.equal(core.signedArtifactFetchUrl(
+      { downloadUrl: bad }, "https://alwakil.pages.dev"), "", bad);
+  }
+  assert.equal(core.signedArtifactFetchUrl(
+    { downloadUrl: ok.downloadUrl, expiresAt: "2999-01-01T00:00:00.000Z" },
+    "", Date.parse("2026-01-01T00:00:00.000Z")), ok.downloadUrl);
+  assert.equal(core.signedArtifactFetchUrl(
+    { downloadUrl: ok.downloadUrl, expiresAt: "2020-01-01T00:00:00.000Z" },
+    "", Date.parse("2026-01-01T00:00:00.000Z")), "");
 });
 
 test("global search: Arabic folding, AND tokens, ranking, highlight", () => {
@@ -156,6 +239,9 @@ test("i18n: new core-ui keys exist in ar and en", async () => {
     "taskPartial", "taskClarify", "taskClarifyPlaceholder", "taskClarifySend",
     "artifactPreview", "artifactHidePreview", "artifactPreviewSource",
     "artifactPreviewTruncated", "artifactPreviewUnavailable",
+    "artifactRunPreview", "artifactSource", "artifactHtmlNote",
+    "artifactPreviewLoading", "artifactPreviewLoadError",
+    "artifactPreviewTooLarge", "artifactPreviewRetry",
     "globalSearch", "searchTitle", "searchPlaceholder", "searchHint",
     "searchNoResults", "searchKindMessage", "searchKindArtifact",
     "searchKindTask", "searchKindMemory", "searchMemoryLocal",
@@ -172,7 +258,7 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
   const css = read("styles.css");
   const sw = read("sw.js");
   // Script order: core-ui before app, both deferred.
-  assert.ok(html.indexOf('src="core-ui.js?v=55"') < html.indexOf('src="app.js?v=55"'));
+  assert.ok(html.indexOf('src="core-ui.js?v=56"') < html.indexOf('src="app.js?v=56"'));
   for (const id of ["searchBtn", "searchPanel", "searchInput",
                     "searchResults", "emptyGreeting"]) {
     assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
@@ -195,23 +281,35 @@ test("wiring: search panel, smart start, preview, clarify, motion, SW", () => {
     "clarifyDrafts", "data-clarify-input"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }
-  // Artifact preview is inert: escaped markdown / textContent <pre>,
-  // no iframe/srcdoc execution anywhere in the frontend.
+  // Artifact preview: escaped markdown / textContent <pre> for inert
+  // kinds; HTML runs only via the sandboxed srcdoc frame below.
   for (const needle of ["buildArtifactPreview", "CORE.artifactPreview",
-    "artifact-preview-code", "expandedArtifacts"]) {
+    "artifact-preview-code", "expandedArtifacts", "buildHtmlPreview",
+    "CORE.htmlPreviewDocument(state.content)",
+    "CORE.signedArtifactFetchUrl(artifact, location.origin)",
+    "fetchHtmlArtifactSource", "artifactRunPreview", "artifactSource",
+    'frame.src = "/preview?v=56"', "fteen-html-preview"]) {
     assert.ok(app.includes(needle), `app missing ${needle}`);
   }
-  assert.ok(!/srcdoc|<iframe/i.test(app), "artifact HTML must never execute");
-  assert.ok(!/srcdoc|<iframe/i.test(html), "no iframes in shell");
+  // Exactly one sandbox token, ever: allow-scripts. Anything else
+  // (allow-same-origin above all) would break the isolation.
+  assert.ok(app.includes('frame.setAttribute("sandbox", "allow-scripts")'));
+  const sandboxSets = app.match(/setAttribute\("sandbox"[^)]*\)/g) || [];
+  assert.deepEqual(sandboxSets,
+    ['setAttribute("sandbox", "allow-scripts")']);
+  assert.equal((app.match(/createElement\("iframe"\)/g) || []).length, 1);
+  assert.ok(!/<iframe/i.test(html), "no iframes in shell markup");
   // Reduced motion collapses all animation/transition.
   assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{\s*\*,\*::before/);
   for (const cls of [".search-result", ".artifact-preview", ".suggestion-sub",
-                     ".task-clarify-form", ".is-state-partial"]) {
+                     ".task-clarify-form", ".is-state-partial",
+                     ".artifact-html-toolbar", ".artifact-html-frame",
+                     ".artifact-html-btn.is-active"]) {
     assert.ok(css.includes(cls), `css missing ${cls}`);
   }
   // SW bumped and precaches the new shell script.
-  assert.match(sw, /alwakil-shell-v55/);
-  assert.ok(sw.includes('"/core-ui.js?v=55"'));
+  assert.match(sw, /alwakil-shell-v56/);
+  assert.ok(sw.includes('"/core-ui.js?v=56"'));
 });
 
 test("quiet progress labels and goals summary", () => {
@@ -227,4 +325,20 @@ test("quiet progress labels and goals summary", () => {
   assert.ok(app.includes("renderIdeas") && app.includes("renderGoals"));
   assert.ok(app.includes("connectorNotConnected"));
   assert.ok(html.includes('id="ideasContent"') && html.includes('id="goalsContent"'));
+});
+
+test("isolated preview shell: own CSP, nested sandbox, no app origin", async () => {
+  const { onRequest } = await import("../functions/preview.js");
+  const res = onRequest({ request: new Request("https://x.test/preview") });
+  assert.equal(res.status, 200);
+  const csp = res.headers.get("content-security-policy");
+  assert.match(csp, /script-src 'self' 'unsafe-inline'/);
+  assert.match(csp, /connect-src 'none'/);
+  assert.match(csp, /frame-ancestors 'self'/);
+  assert.match(await res.text(), /preview\.js\?v=56/);
+  const shell = readFileSync(new URL("../preview.js", import.meta.url), "utf8");
+  assert.match(shell, /setAttribute\("sandbox", "allow-scripts"\)/);
+  assert.ok(!shell.includes("allow-same-origin"));
+  assert.match(readFileSync(new URL("../_headers", import.meta.url), "utf8"),
+    /frame-src 'self'/);
 });

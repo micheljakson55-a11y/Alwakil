@@ -15,10 +15,10 @@ import {
   combinedSignal,
   isAbortError,
   mapHttpError,
+  providerErrorFromResponse,
   sanitizeChatMessages,
   sseData,
   sseEvents,
-  upstreamStatusOf,
 } from "./shared.js";
 
 const API_URL = "https://api.anthropic.com/v1/messages";
@@ -102,9 +102,11 @@ async function callClaude({ env, payload, stream, signal, fetchImpl }) {
       "Could not reach the AI provider. Please try again.");
   }
   if (!response.ok) {
-    const upstreamStatus = await upstreamStatusOf(response);
-    try { await response.body?.cancel(); } catch { /* ignore */ }
-    throw mapHttpError(response.status, upstreamStatus);
+    // Anthropic sends retry-after + anthropic-ratelimit-*-reset on
+    // 429/529; parse them into retryAfterSeconds, discard the rest.
+    throw await providerErrorFromResponse(response, {
+      providerId: "claude", model: payload.model, freeTier: false,
+    });
   }
   return response;
 }
@@ -147,7 +149,10 @@ export const claudeProvider = {
         if (json.type === "error") {
           throw mapHttpError(
             json.error?.type === "overloaded_error" ? 529 : 502,
-            typeof json.error?.type === "string" ? json.error.type : undefined);
+            typeof json.error?.type === "string" ? json.error.type : undefined,
+            { providerId: "claude",
+              model: opts.model || resolveClaudeModel(opts.env),
+              freeTier: false });
         }
         if (json.type === "content_block_delta" &&
             json.delta?.type === "text_delta" &&

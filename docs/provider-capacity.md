@@ -1,0 +1,141 @@
+# Provider capacity — internal design and honest limits
+
+Internal engineering doc. Not user-facing copy: users must never see a
+free-provider limit presented as their limit. The only intended user
+limit is their points balance. Everything below is about absorbing
+upstream scarcity server-side — queue, fall back, degrade gracefully —
+so capacity problems do not surface as sudden outages.
+
+## Honest free-tier ceiling (checked 2026-12-25)
+
+Detail and sources: `docs/free-model-apis.md`. Summary of what the
+current zero-spend stack can actually carry:
+
+| Route | Approx. usable calls/day | Main constraint |
+|---|---:|---|
+| Cloudflare Workers AI | ~100–400 short calls | 10,000 Neurons/day, resets 00:00 UTC |
+| Groq GPT-OSS 120B + 20B | ~160 total | 10 RPM, 100 RPD, 8K TPM, 200K TPD per model |
+| OpenRouter `:free` (no purchase) | 50 | 20 RPM / 50 RPD, failed attempts count, resets midnight UTC |
+| Gemini Free | not counted | limits unpublished/project-specific, reset midnight Pacific, not guaranteed; EEA/CH/UK clients must use Paid Services |
+
+Counted total ≈ **310–610 short calls/day** before retries and agent
+tool loops (an agent task is several model calls, so roughly 40–150
+agent tasks/day). This is a launch/bootstrap stack, not many-user
+capacity. No free route has an SLA. Do not create extra
+accounts/projects/keys to evade a limit.
+
+Consequence: many-user capacity requires paid routes. The code is
+built so turning paid on is a configuration decision, not a rewrite.
+
+## Routing and graceful degradation
+
+Chain order (`buildProviderChain` in `functions/_providers/router.js`),
+privacy gates unchanged (sensitive content never reaches Gemini Free
+or OpenRouter; EEA/CH/UK never Gemini Free):
+
+1. Pro + paid enabled: paid primary first (heavy: Meta Wonder →
+   Claude → Meta Spark → Gemini Pro; ordinary: Meta Ember), then the
+   free chain, then the paid capacity tail if enabled.
+2. Free chain: Gemini Free → Cloudflare AI → Groq 120B → Groq 20B →
+   second Cloudflare model → OpenRouter `:free` ×2 (two models only,
+   to avoid burning the shared 50/day budget on a failure parade).
+3. Paid capacity tail (only with `FTEEN_PAID_CAPACITY_FALLBACK=1`
+   **and** `FTEEN_PAID_MODELS_ENABLED=1`; `FTEEN_ZERO_SPEND=1` always
+   wins): Meta Ember → Claude → Gemini Pro, after the whole free
+   chain. Sensitive content and attachments skip Meta (Claude/Gemini
+   Pro only). Paid therefore serves free-tier traffic only when free
+   capacity is exhausted — spend is explicit and bounded by points.
+
+Degradation behaviour per request:
+
+- Circuit-open, quota-exhausted, or queue-saturated routes are
+  skipped/shed to the next route; no upstream call is wasted
+  rediscovering exhaustion.
+- The same provider+model is never sent twice in one request (the
+  single exception is the trimmed-payload 400 retry, a different,
+  smaller request). A queued request that aborts or times out never
+  runs later.
+- Only when every route is out does the user see an error, and it is
+  a generic "handling a lot of requests" busy message — never a
+  free-tier quota, never an hours-long wait. Precise waits live in
+  internal error metadata (`retryAfterSeconds`, `freeTier`,
+  `limitKind`, `providerId`, `model`, `rateLimit` counters).
+
+## Pressure handling
+
+- **Retry-After/reset parsing** (`functions/_providers/shared.js`):
+  `Retry-After` (seconds or HTTP-date), `retry-after-ms`,
+  `x-ratelimit-reset-{requests,tokens}` durations (Groq/OpenAI),
+  epoch resets, `ratelimit-reset`, Anthropic
+  `anthropic-ratelimit-*-reset` timestamps, and Google RetryInfo
+  `retryDelay` in the error body. All adapters and the agent Gemini
+  transport surface it as `ProviderError.retryAfterSeconds`
+  (clamped to 24h). Raw bodies/headers are never forwarded.
+- **Circuit breaker**: an explicit retry-after opens that
+  provider+model circuit immediately for that duration (capped at
+  6h); otherwise 3 retryable failures → 60s. Success closes it.
+- **Queue/concurrency**: per provider+model cap (free default 2,
+  paid default 8) with a bounded FIFO queue (default 16, 8s wait).
+  Queue timeout/full sheds to the next route as `provider_busy` and
+  does not trip the circuit. Stream slots are held for the stream's
+  life.
+- **Per-user fairness**: within a route, one user gets at most 1
+  concurrent call (default) and a bounded queue share; a freed slot
+  goes to the queued user with the fewest active calls. Fairness
+  keys are hashed before storage and never appear in stats/errors.
+- **Backoff**: between fallbacks, a small retry-after (≤5s) earns a
+  short jittered pause (≤1s) to desynchronise concurrent requests; a
+  large one falls back immediately — the user never waits out an
+  exhausted route, and the exhausted route is not retried.
+
+### Tuning knobs (plain env vars, clamped)
+
+| Var | Default | Meaning |
+|---|---:|---|
+| `ALWAKIL_PROVIDER_CONCURRENCY` | 2 | concurrent calls per free provider+model |
+| `ALWAKIL_PAID_PROVIDER_CONCURRENCY` | 8 | concurrent calls per paid provider+model |
+| `ALWAKIL_PROVIDER_CONCURRENCY_PER_USER` | 1 | concurrent calls per user per route |
+| `ALWAKIL_PROVIDER_QUEUE_TIMEOUT_MS` | 8000 | max queue wait before shedding (0 = until abort) |
+| `ALWAKIL_PROVIDER_QUEUE_MAX` | 16 | queued requests per route |
+| `ALWAKIL_PROVIDER_QUEUE_MAX_PER_USER` | 4 | queued requests per user per route |
+| `FTEEN_PAID_MODELS_ENABLED` | off | paid routes exist at all (Pro primary) |
+| `FTEEN_PAID_CAPACITY_FALLBACK` | off | paid tail serves any tier when free is exhausted |
+| `FTEEN_ZERO_SPEND` | off | hard kill switch for all paid routes |
+
+## Monitoring / headroom
+
+`providerCapacitySnapshot(chain)` (router.js, re-exported from
+`functions/_providers/index.js`) returns per-route circuit state,
+`retryAfterSeconds`, queue `{active, queued, users, maxConcurrent}`,
+outcome counters (attempts/successes/failures/quota/busy sheds/
+circuit skips, last success/failure), a per-route `headroom`
+(`available|queued|saturated|circuit_open`), and a summary
+`pressure` (`healthy|degraded|exhausted`). Counts only — no secrets,
+prompts, or user keys. State is in-isolate and best-effort; durable
+aggregates belong in the existing KV health path.
+
+Operational reading: `degraded` for long stretches = free capacity
+is the bottleneck (enable paid capacity fallback or raise paid
+concurrency); `exhausted` = users are seeing the generic busy error
+now. Watch `quotaFailures` per route against the daily ceilings
+above, especially OpenRouter's 50/day where failed attempts count.
+
+## Wiring still needed outside the provider layer
+
+These need one-line changes in files this work deliberately did not
+touch (`functions/api/chat.js`, `functions/_agent/orchestrator.js`):
+
+1. **Fairness identity**: pass `userKey` (signed-in user id or a
+   stable guest/session id) in the options given to
+   `generateWithFallback`/`streamWithFallback` and to
+   `callGeminiAgent`. Until then each request is its own fairness
+   bucket: global caps and queueing still apply, per-user fairness
+   does not.
+2. **Health exposure**: include `providerCapacitySnapshot(chain)` in
+   the internal health response/logs so headroom is visible before
+   users feel it.
+3. **Paid activation decision**: set `FTEEN_PAID_MODELS_ENABLED=1`
+   (+ provider keys and a provider-side budget cap) for Pro primary,
+   and `FTEEN_PAID_CAPACITY_FALLBACK=1` when free exhaustion should
+   spend rather than shed. Verify points pricing covers the paid
+   tail's cost per request before enabling the latter.

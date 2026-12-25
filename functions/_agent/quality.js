@@ -24,7 +24,7 @@ export function verifyArtifact(a){
   const content=typeof a?.content==="string"?a.content:"";
   add("exists",Boolean(a?.id&&a?.filename));
   add("non_empty",content.length>0,`${content.length} chars`);
-  add("stored_or_downloadable",Boolean(a?.verified&&(a?.downloadUrl||a?.encoding==="base64")),a?.storage||"");
+  add("stored_or_downloadable",Boolean(a?.verified&&(a?.downloadUrl||a?.encoding==="base64"||(a?.storage==="inline"&&content))),a?.storage||"");
   const isHtml=/\.html?$/i.test(a?.filename||"")||/html/.test(a?.mimeType||a?.mime||"");
   if(isHtml&&a?.encoding!=="base64"){
     add("html_doctype",/<!doctype html|<html[\s>]/i.test(content));

@@ -4,8 +4,10 @@
    suggestions (time of day + tasks/memories the app has actually
    loaded), global-search matching over already-loaded local data,
    task display state + the actions the tasks API really accepts,
-   and safe artifact-preview classification (HTML is only ever shown
-   as escaped source, never executed). */
+   and safe artifact-preview classification (HTML source is shown
+   escaped; it runs only on explicit user action, inside a
+   sandbox="allow-scripts" srcdoc iframe carrying the strict CSP
+   built by htmlPreviewDocument below — never in the app origin). */
 (function (global) {
   "use strict";
 
@@ -223,19 +225,100 @@
       return "text";
     return "other";
   }
-  /* Preview is inline and inert: markdown renders through the app's
-     escaped markdown renderer; HTML/code/text show as escaped source
-     in a <pre>. Artifact HTML is NEVER executed or iframed. */
-  function artifactPreview(artifact) {
+  /* Preview classification. Markdown renders through the app's escaped
+     markdown renderer; code/text show as escaped source in a <pre>.
+     HTML is "runnable": source first (escaped), and only when the user
+     presses Run does app.js put htmlPreviewDocument(content) into an
+     iframe with sandbox="allow-scripts" and nothing else (opaque
+     origin: no app DOM/storage/cookies, no forms/popups/top-nav).
+     HTML with no inline content is still previewable when a live
+     signed download URL can be fetched for the source (see
+     signedArtifactFetchUrl); an expired link is not. */
+  function artifactPreview(artifact, opts) {
+    opts = opts || {};
     var kind = artifactKind(artifact);
     var hasContent = !!(artifact && typeof artifact.content === "string" &&
       artifact.content.length && !artifact.contentOmitted &&
       artifact.encoding !== "base64");
+    if (kind === "html") {
+      var fetchable = !hasContent &&
+        !!signedArtifactFetchUrl(artifact, opts.origin || "", opts.now);
+      return { kind: kind, mode: (hasContent || fetchable) ? "html" : null,
+        previewable: !!(hasContent || fetchable), runnable: true,
+        needsFetch: fetchable };
+    }
     var mode = kind === "markdown" ? "markdown"
-      : kind === "html" || kind === "code" ? "code"
+      : kind === "code" ? "code"
       : kind === "text" ? "text" : null;
     return { kind: kind, mode: hasContent ? mode : null,
-      previewable: !!(hasContent && mode) };
+      previewable: !!(hasContent && mode), runnable: false,
+      needsFetch: false };
+  }
+  /* Only our own signed file links may be fetched for preview source:
+     /api/files/<id>?t=<token>, relative or absolute on the app origin.
+     Anything else (external, protocol-relative, javascript:, a path
+     trick) returns "" and the UI must not fetch it. An expired signed
+     link (expiresAt in the past) is likewise refused up front. */
+  function signedArtifactFetchUrl(artifact, origin, now) {
+    var url = artifact && typeof artifact.downloadUrl === "string"
+      ? artifact.downloadUrl : "";
+    if (!url) return "";
+    if (artifact.expiresAt) {
+      var exp = Date.parse(artifact.expiresAt);
+      var at = typeof now === "number" ? now : Date.now();
+      if (!isFinite(exp) || exp <= at) return "";
+    }
+    if (/^\/api\/files\/[A-Za-z0-9-]+\?t=[A-Za-z0-9_.-]+$/.test(url))
+      return url;
+    if (origin && url.indexOf(origin + "/api/files/") === 0 &&
+        /^\/api\/files\/[A-Za-z0-9-]+\?t=[A-Za-z0-9_.-]+$/
+          .test(url.slice(origin.length)))
+      return url;
+    return "";
+  }
+  /* CSP for the srcdoc preview document, injected as a <meta> before
+     any artifact markup can load or run anything. Inline script/style
+     only (that is the artifact itself); every network channel is
+     closed (connect-src 'none', no external img/font/media/frame/
+     worker/object), forms and <base> are dead, and data:/blob: are
+     the only subresources (canvas exports, inline images). No
+     'unsafe-eval'. NOTE: a srcdoc document also inherits the app
+     page's CSP, so until the shell CSP is revisited by its owner,
+     production may still block the inline scripts — the frame then
+     renders HTML/CSS only and never becomes less safe. */
+  var HTML_PREVIEW_CSP = "default-src 'none'; " +
+    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+    "img-src data: blob:; font-src data:; media-src data: blob:; " +
+    "connect-src 'none'; worker-src 'none'; frame-src 'none'; " +
+    "object-src 'none'; base-uri 'none'; form-action 'none'";
+  function htmlPreviewDocument(content) {
+    var src = String(content == null ? "" : content);
+    /* The artifact must not weaken or redirect its own cage: drop its
+       CSP metas (ours is authoritative), meta-refresh navigations and
+       <base> (base-uri 'none' already neuters it; belt and braces). */
+    src = src.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?\s*(?:content-security-policy|refresh)\b[^>]*>/gi, "");
+    src = src.replace(/<base\b[^>]*>/gi, "");
+    var meta = '<meta charset="utf-8">' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<meta http-equiv="Content-Security-Policy" content="' +
+      HTML_PREVIEW_CSP + '">';
+    var head = /<head\b[^>]*>/i.exec(src);
+    if (head) {
+      var at = head.index + head[0].length;
+      return src.slice(0, at) + meta + src.slice(at);
+    }
+    var html = /<html\b[^>]*>/i.exec(src);
+    if (html) {
+      var atHtml = html.index + html[0].length;
+      return src.slice(0, atHtml) + "<head>" + meta + "</head>" +
+        src.slice(atHtml);
+    }
+    /* Bare fragment (or doctype-only): wrap it in a minimal document.
+       A leading doctype is kept so standards mode is preserved. */
+    var doctype = /^\s*<!doctype[^>]*>/i.exec(src);
+    var body = doctype ? src.slice(doctype[0].length) : src;
+    return "<!doctype html><html><head>" + meta + "</head><body>" +
+      body + "</body></html>";
   }
 
   /* ---------------- smart start suggestions ---------------- */
@@ -462,6 +545,9 @@
     taskActionsFor: taskActionsFor,
     artifactKind: artifactKind,
     artifactPreview: artifactPreview,
+    signedArtifactFetchUrl: signedArtifactFetchUrl,
+    htmlPreviewDocument: htmlPreviewDocument,
+    HTML_PREVIEW_CSP: HTML_PREVIEW_CSP,
     timeBucket: timeBucket,
     smartSuggestions: smartSuggestions,
     cleanTaskLabel: cleanTaskLabel,

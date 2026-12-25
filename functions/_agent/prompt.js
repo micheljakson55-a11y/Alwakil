@@ -6,8 +6,9 @@
 // most reliably) but is explicitly Arabic-first for the user-facing
 // answer. Budgets are injected so the model can pace itself.
 
-export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } = {}) {
+export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fileDeliverable = null } = {}) {
   const hasTools = toolNames.length > 0;
+  const hasCreateFile = toolNames.includes("create_file");
   const lines = [
     "## How you work (agent mode)",
     "- Language: answer in the user's language. When the user writes Arabic, answer in clear Arabic (match their dialect if they use one, otherwise Modern Standard Arabic). When the language is unclear, default to Arabic. Keep code, URLs, file names and product names as they are.",
@@ -20,6 +21,16 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [] } =
       "- Never repeat an identical tool call: its result is already above. If a call failed, read its error code and hint, then fix the arguments, try a different query or source, or explain the limit honestly. Never invent a tool result, a source, or claim a step succeeded when it did not.",
       `- Budget: at most ${maxSteps} tool rounds and ${maxToolCalls} tool calls in this task. Spend them on what matters; when you have enough, stop calling tools and answer.`
     );
+  }
+  if (hasCreateFile) {
+    lines.push(
+      "- File deliverables: when the user asks you to make, build, save, download or export a game, website, app, file, report, document, spreadsheet or presentation (in Arabic or English: اصنع/سوي/احفظ لعبة/موقع/تطبيق/ملف/تقرير), you MUST call create_file with the complete content. Never paste the HTML/code/report as your chat answer instead of creating the file, and never claim a file exists before create_file returns it. For a game, website or app, create ONE self-contained .html file (inline CSS/JS, no external assets). For a report/document use md, docx or pdf as asked; spreadsheet xlsx/csv; presentation pptx. After create_file succeeds, answer in one short line naming the file — do not repeat its contents."
+    );
+    if (fileDeliverable) {
+      lines.push(
+        `- This request IS a file deliverable (${fileDeliverable.deliverable || "file"}${fileDeliverable.formatHint ? `, format ${fileDeliverable.formatHint}` : ""}${fileDeliverable.followup ? ", a follow-up asking to save the previous code" : ""}): your first tool call must be create_file with the full content${fileDeliverable.followup ? " of the code from the previous answer" : ""}. Do not answer with code text first.`
+      );
+    }
   }
   lines.push(
     "- Final answer: lead with the answer itself, then only the detail that helps. Be concise; use short bullets or a small table for lists and comparisons. Do not narrate your tool use or internal steps. Never repeat the user's request back, never pad with praise or filler, and do not re-explain what you just did.",

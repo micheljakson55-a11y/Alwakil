@@ -14,5 +14,6 @@ export const metaProvider = createOpenAiCompatProvider({
   modelEnv: "META_MODEL",
   maxTokensField: "max_completion_tokens",
   allowedModels: META_MODELS,
+  freeTier: false,
 });
 export default metaProvider;

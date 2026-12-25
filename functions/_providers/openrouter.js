@@ -17,6 +17,7 @@ export const openRouterProvider = createOpenAiCompatProvider({
   modelEnv: "OPENROUTER_MODEL",
   maxTokensField: "max_tokens",
   allowedModels: OPENROUTER_FREE_MODELS,
+  freeTier: true,
   extraHeaders: {
     "HTTP-Referer": "https://alwakil.pages.dev",
     "X-Title": "Fteen",
