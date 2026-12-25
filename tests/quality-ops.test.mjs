@@ -1,6 +1,7 @@
 // Improvement plan item 5b/5c: structured log sink + per-run quality
 // fields, and env-configured agent model routing.
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createChatLog } from "../functions/_security/log.js";
 import { logSinkConfig, shipLogLine, toSinkRecord } from "../functions/_security/log-sink.js";
@@ -162,4 +163,11 @@ test("log line: trace is capped and a completed run stays ok with no stop_reason
   assert.equal(line.stop_reason, null);
   assert.equal(line.trace.length, 12);
   assert.equal(line.trace_truncated, 3);
+});
+
+test("identity prompt: one name only, chosen companion name wins (Hark #45.1)", () => {
+  const src = readFileSync(new URL("../functions/api/chat.js", import.meta.url), "utf8");
+  assert.ok(!src.includes("You are Fteen (فطين)"), "no duplicated-name identity line");
+  assert.match(src, /never duplicate it in parentheses/);
+  assert.match(src, /companion name the user chose/);
 });

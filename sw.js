@@ -5,27 +5,27 @@
    the shell files (scripts/stamp-version.mjs). */
 "use strict";
 
-var VERSION = "alwakil-shell-v69";
+var VERSION = "alwakil-shell-v70";
 var SHELL = [
   "/",
   "/index.html",
   "/privacy.html",
   "/terms.html",
-  "/styles.css?v=69",
-  "/theme-init.js?v=69",
-  "/app.js?v=69",
-  "/i18n.js?v=69",
-  "/core-ui.js?v=69",
-  "/account-sync.js?v=69",
-  "/schedule-ui.js?v=69",
-  "/preview.js?v=69",
-  "/manifest.webmanifest?v=69",
-  "/icons/icon-192.png?v=69",
-  "/icons/icon-512.png?v=69",
-  "/icons/icon-maskable-512.png?v=69",
-  "/icons/apple-touch-icon.png?v=69",
-  "/icons/favicon-32.png?v=69",
-  "/icons/favicon-16.png?v=69",
+  "/styles.css?v=70",
+  "/theme-init.js?v=70",
+  "/app.js?v=70",
+  "/i18n.js?v=70",
+  "/core-ui.js?v=70",
+  "/account-sync.js?v=70",
+  "/schedule-ui.js?v=70",
+  "/preview.js?v=70",
+  "/manifest.webmanifest?v=70",
+  "/icons/icon-192.png?v=70",
+  "/icons/icon-512.png?v=70",
+  "/icons/icon-maskable-512.png?v=70",
+  "/icons/apple-touch-icon.png?v=70",
+  "/icons/favicon-32.png?v=70",
+  "/icons/favicon-16.png?v=70",
   "/character.png"
 ];
 
@@ -34,7 +34,7 @@ self.addEventListener("install", function (event) {
     caches.open(VERSION)
       .then(function (cache) {
         /* addAll is atomic: one failure would kill install. Add individually.
-           cache:"reload" bypasses the HTTP cache, so ?v=69 icons are fetched
+           cache:"reload" bypasses the HTTP cache, so ?v=70 icons are fetched
            fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
           return cache.add(new Request(url, { cache: "reload" }))
@@ -105,7 +105,7 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  /* Exact match, NOT ignoreSearch: ?v=69 icon/manifest URLs must miss any
+  /* Exact match, NOT ignoreSearch: ?v=70 icon/manifest URLs must miss any
      old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
     caches.match(req).then(function (cached) {
