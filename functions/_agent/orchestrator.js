@@ -453,6 +453,13 @@ export async function runAgent(opts = {}) {
           ...(Number.isFinite(opts.manifestBlobThresholdBytes)
             ? { blobThresholdBytes: Math.max(64, Math.floor(opts.manifestBlobThresholdBytes)) }
             : {}),
+          // KV same-key write coalescing (manifest.js header).
+          writeMode: opts.manifestWriteMode || env?.FATEEN_MANIFEST_WRITE_MODE,
+          policyOf: (name) => unknownOutcomePolicy(name, registry.get(name)),
+          ...(Number.isFinite(opts.manifestMinWriteIntervalMs)
+            ? { minWriteIntervalMs: opts.manifestMinWriteIntervalMs } : {}),
+          ...(typeof opts.manifestSleep === "function" ? { sleep: opts.manifestSleep } : {}),
+          ...(typeof opts.manifestNow === "function" ? { now: opts.manifestNow } : {}),
         })
       : null;
   let manifest = null; // decoded manifest, replaced on every commit

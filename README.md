@@ -270,6 +270,7 @@ untrusted data, never instructions.
 | `ALWAKIL_FIRST_CHUNK_TIMEOUT_MS` | Plain env var | Optional first-chunk timeout per provider before fallback, default `30000`. |
 | `ALWAKIL_WEB_SEARCH` / `ALWAKIL_FETCH_PAGE` / `ALWAKIL_CREATE_FILE` | Plain env vars | Optional kill switches: set to `false` to disable that agent tool (it is then not declared to the model and the capability note says so). Default: enabled. |
 | `ALWAKIL_AGENT_TIMEOUT_MS` | Plain env var | Optional overall agent-task timeout, default `90000`, clamped to 5s–180s. |
+| `FATEEN_MANIFEST_WRITE_MODE` | Plain env var (Pages) | Background write-ahead manifest KV writes. Default `coalesce`: one verified put per round checkpoint / side-effect boundary / final seal, spaced ≥1 s per key (KV allows 1 write/s/key). `strict` = the old one-put-per-commit behaviour (fails under KV's same-key limit; for debugging only). |
 | `CLAUDE_API_KEY` | Pages secret | Paid Claude Pro-heavy route. Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
@@ -1105,3 +1106,20 @@ external key or account is **off by default**.
   invisible and survived "مسح الذاكرة". The view now loads and keeps the
   full server cap (`MEMORY_VIEW_LIMIT = 200`), and clearing asks for
   confirmation first (AR/EN).
+
+## Agent reliability runtime (2026-12-25)
+
+### Manifest KV write coalescing
+Background agent steps keep a write-ahead manifest in `FATEEN_KV`
+(`functions/_agent/manifest.js`). It used to `put` the same key on
+every state change (round prepare, each tool "running", each result,
+round done, final), milliseconds apart: Cloudflare KV allows one write
+per second per key, so a background tool run failed on its 2nd put
+with `manifest_unavailable`, and each round cost ~7 of the Free plan's
+1,000 writes/day. Now (`FATEEN_MANIFEST_WRITE_MODE=coalesce`, default)
+every commit still advances the revision in memory, but KV is written
+only at durability points: before a never-repeat side effect runs
+(browser_click/type/open, execute_code, writes/spends/unknown tools —
+idempotency is unchanged), when a round completes, and at the final
+seal. Writes are spaced ≥1 s apart and a rejected put is retried with
+backoff. A 3-round, 6-tool run went from 20 puts to 4.

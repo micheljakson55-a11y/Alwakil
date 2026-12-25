@@ -56,11 +56,15 @@ function tool(name, handler, over = {}) {
     ...over,
   };
 }
+// The strict-write-ahead suite below pins writeMode "strict" (one
+// verified put per commit). Coalesced writes (the production default)
+// are covered in tests/manifest-coalesce.test.mjs.
 function agentOpts({ kv, registry, fetchImpl, projectContext = BG, ...rest }) {
   return {
     env: { GEMINI_API_KEY: "test-key", ...(kv ? { FATEEN_KV: kv } : {}) },
     model: "gemini-test", systemPrompt: "sys",
     messages: [{ role: "user", content: "go" }],
+    manifestWriteMode: "strict",
     fetchImpl, registry, projectContext, ...rest,
   };
 }
@@ -155,7 +159,7 @@ test("unknown outcome policy per op", () => {
 // ------------------------------------------------------- store unit
 test("manifest store: >32KiB blob first, SHA verified, checksum, cap, stale re-read", async () => {
   const kv = kvMock();
-  const store = createManifestStore({ kv, ...BG });
+  const store = createManifestStore({ kv, ...BG, writeMode: "strict" });
   const big = "x".repeat(MANIFEST_BLOB_THRESHOLD_BYTES + 5000);
   const manifest = await store.newManifest({
     initialContents: [{ role: "user", parts: [{ text: big }] }],
@@ -188,7 +192,7 @@ test("manifest store: >32KiB blob first, SHA verified, checksum, cap, stale re-r
 
   // Size cap: refuse before any put, no truncation.
   const kv2 = kvMock();
-  const capped = createManifestStore({ kv: kv2, ...BG, maxBytes: 2048 });
+  const capped = createManifestStore({ kv: kv2, ...BG, writeMode: "strict", maxBytes: 2048 });
   const m2 = await capped.newManifest({
     initialContents: [{ role: "user", parts: [{ text: "y".repeat(5000) }] }],
   });
@@ -198,7 +202,7 @@ test("manifest store: >32KiB blob first, SHA verified, checksum, cap, stale re-r
 
   // Stale re-read after commit -> retryable, unverified revision.
   const kv3 = kvMock();
-  const store3 = createManifestStore({ kv: kv3, ...BG });
+  const store3 = createManifestStore({ kv: kv3, ...BG, writeMode: "strict" });
   const m3 = await store3.newManifest({ initialContents: [{ role: "user", parts: [{ text: "hi" }] }] });
   const origGet = kv3.get.bind(kv3);
   let staleOnce = true;
@@ -332,7 +336,7 @@ test("completed round recovery: no Gemini regen of round, handler not repeated",
 
 // ------------------------------------------------------- seeding
 async function seedManifest(kv, invocations, { modelContent } = {}) {
-  const store = createManifestStore({ kv, ...BG });
+  const store = createManifestStore({ kv, ...BG, writeMode: "strict" });
   const manifest = await store.newManifest({
     initialContents: [{ role: "user", parts: [{ text: "go" }] }],
     model: "gemini-test", maxSteps: 8, maxToolCalls: 16,
@@ -562,7 +566,7 @@ test("corrupt manifest load refuses with zero model/tool execution", async () =>
   const kv = kvMock();
   let runs = 0, modelCalls = 0;
   const registry = createToolRegistry([tool("probe_read", async () => { runs++; return {}; })]);
-  const store = createManifestStore({ kv, ...BG });
+  const store = createManifestStore({ kv, ...BG, writeMode: "strict" });
   await store.commit(await store.newManifest({
     initialContents: [{ role: "user", parts: [{ text: "go" }] }],
   }));
@@ -598,7 +602,7 @@ test("foreground (owner-only scope) and background without KV write no manifest"
 
 test("blob-ref-shaped data is data, not a ref; non-canonical prepared args refused", async () => {
   const kv = kvMock();
-  const store = createManifestStore({ kv, ...BG });
+  const store = createManifestStore({ kv, ...BG, writeMode: "strict" });
   const refShaped = { $manifestBlob: "a".repeat(64), encoding: "json", bytes: 3 };
   await seedManifest(kv, [{ name: "probe_read", args: refShaped }]);
   assert.deepEqual(
