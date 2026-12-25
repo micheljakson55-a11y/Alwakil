@@ -113,25 +113,28 @@ export async function acquireProviderSlot(providerId, model, opts = {}) {
   }
   const leaseId = result.leaseId;
   let released = false;
-  let reported = false;
+  let pendingOutcome;
   const renewTimer = setInterval(() => {
     coordinatorCall(stub, "/renew", { leaseId, leaseMs: LEASE_MS })
       .catch(() => {});
   }, RENEW_MS);
   renewTimer.unref?.();
+  // Outcome + release are ONE atomic coordinator operation: a
+  // separate fire-and-forget /report could land after /release had
+  // already pumped the next ticket past a just-opened circuit.
+  // report() therefore only stashes; release() sends it once.
   const release = (outcome) => {
     if (released) return;
     released = true;
     clearInterval(renewTimer);
     coordinatorCall(stub, "/release", {
       leaseId,
-      outcome: reported ? undefined : outcome,
+      outcome: outcome ?? pendingOutcome,
     }).catch(() => {});
   };
   release.report = (outcome) => {
-    if (reported || released || !outcome) return;
-    reported = true;
-    coordinatorCall(stub, "/report", { outcome }).catch(() => {});
+    if (released || !outcome) return;
+    pendingOutcome = outcome;
   };
   release.coordinated = true;
   return release;

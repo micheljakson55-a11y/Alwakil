@@ -643,8 +643,8 @@ export async function streamWithFallback(chain, opts) {
       continue;
     }
     let slotHeld = true;
-    const releaseSlot = () => {
-      if (slotHeld) { slotHeld = false; release?.(); }
+    const releaseSlot = (outcome) => {
+      if (slotHeld) { slotHeld = false; release?.(outcome); }
     };
     const iterator = provider
       .stream({ ...opts, messages, model, apiKeyOverride, signal: attempt.signal })
@@ -666,14 +666,24 @@ export async function streamWithFallback(chain, opts) {
       if (timer) clearTimeout(timer);
 
       if (!first.done && first.value) {
-        recordCircuit(provider.id, model, true);
-        recordOutcome(entry, "success");
-        release?.report?.({ ok: true });
+        // First chunk is not success: the coordinated outcome is
+        // reported atomically with release when the stream actually
+        // completes (ok), fails (failure), or is abandoned (neutral).
         return {
           firstChunk: first.value,
-          iterator: wrapIterator(iterator, () => {
+          iterator: wrapIterator(iterator, (outcome) => {
             attempt.cleanup();
-            releaseSlot();
+            if (outcome?.ok === true) {
+              recordCircuit(provider.id, model, true);
+              recordOutcome(entry, "success");
+            } else if (outcome?.ok === false) {
+              recordCircuit(provider.id, model, false, Date.now(), outcome.err);
+              recordOutcome(entry, "failure", outcome.err);
+            }
+            releaseSlot(outcome?.ok === undefined ? undefined
+              : { ok: outcome.ok, code: outcome.err?.code,
+                  retryAfterSeconds: outcome.err?.retryAfterSeconds,
+                  limitKind: outcome.err?.limitKind });
           }),
           providerId: provider.id,
           model,
@@ -681,12 +691,12 @@ export async function streamWithFallback(chain, opts) {
       }
       // Stream ended with no text: retryable, try the next provider.
       attempt.cleanup();
-      releaseSlot();
       lastError = enrichRouteMetadata(new ProviderError(
         502,
         "provider_empty_response",
         "The AI provider returned an empty response. Please try again."
       ), entry);
+      releaseSlot({ ok: false, code: lastError.code });
       recordCircuit(provider.id, model, false, Date.now(), lastError);
       recordOutcome(entry, "failure", lastError);
       pendingBackoffMs = 0;
@@ -699,12 +709,19 @@ export async function streamWithFallback(chain, opts) {
         /* ignore */
       }
       attempt.cleanup();
-      releaseSlot();
-      if (opts.signal?.aborted) throw err;
+      if (opts.signal?.aborted) { releaseSlot(); throw err; }
       const failure = timedOut || (isAbortError(err) && attempt.signal.aborted)
         ? timeoutError()
         : err;
       enrichRouteMetadata(failure, entry);
+      // Coordinated outcome: retryable upstream failures trip the
+      // DO circuit; provider-rejected (400/content) stays neutral.
+      releaseSlot(isRetryableProviderError(failure) &&
+        !isProviderRejectedError(failure) && failure.code !== "provider_busy"
+        ? { ok: false, code: failure.code,
+            retryAfterSeconds: failure.retryAfterSeconds,
+            limitKind: failure.limitKind }
+        : undefined);
       if (isProviderRejectedError(failure)) {
         // Pre-first-chunk only (this whole loop is): next provider
         // with a trimmed history, or one trimmed same-provider retry.
@@ -740,20 +757,20 @@ export async function streamWithFallback(chain, opts) {
 
 function wrapIterator(iterator, cleanup) {
   let cleaned = false;
-  const done = () => {
+  const done = (outcome) => {
     if (!cleaned) {
       cleaned = true;
-      cleanup();
+      cleanup(outcome);
     }
   };
   return {
     async next() {
       try {
         const result = await iterator.next();
-        if (result.done) done();
+        if (result.done) done({ ok: true });
         return result;
       } catch (err) {
-        done();
+        done({ ok: false, err });
         throw err;
       }
     },
@@ -761,7 +778,7 @@ function wrapIterator(iterator, cleanup) {
       try {
         return await iterator.return?.(value);
       } finally {
-        done();
+        done(); // client disconnect: neutral, never trips circuit
       }
     },
     [Symbol.asyncIterator]() {

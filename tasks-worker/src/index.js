@@ -1276,8 +1276,11 @@ function configFromEnv(env = {}) {
     maxConcurrentTasksPerUser: num(env.MAX_CONCURRENT_TASKS_PER_USER, DEFAULT_CONFIG.maxConcurrentTasksPerUser),
     queueConcurrency: num(env.QUEUE_CONCURRENCY, DEFAULT_CONFIG.queueConcurrency),
     maxScanKeys: num(env.MAX_SCAN_KEYS, DEFAULT_CONFIG.maxScanKeys),
-    leaseMs: num(env.LEASE_MS, DEFAULT_CONFIG.leaseMs),
     fetchTimeoutMs: num(env.FETCH_TIMEOUT_MS, DEFAULT_CONFIG.fetchTimeoutMs),
+    // Lease must outlive the fetch it guards, or another tick steals
+    // the step mid-execution and side effects duplicate.
+    leaseMs: Math.max(num(env.LEASE_MS, DEFAULT_CONFIG.leaseMs),
+      num(env.FETCH_TIMEOUT_MS, DEFAULT_CONFIG.fetchTimeoutMs) + 30_000),
     maxAttempts: num(env.MAX_ATTEMPTS, DEFAULT_CONFIG.maxAttempts),
     retryBaseMs: num(env.RETRY_BASE_MS, DEFAULT_CONFIG.retryBaseMs),
     backgroundToken: env.FATEEN_BACKGROUND_TOKEN || "",
@@ -1295,10 +1298,22 @@ export default {
       while (cursor < messages.length) {
         const msg = messages[cursor++];
         try {
-          const onlyKey = msg.body?.guestId && msg.body?.taskId ? `task:${msg.body.guestId}:${msg.body.taskId}` : undefined;
+          if (!msg.body?.guestId || !msg.body?.taskId) {
+            msg.ack(); // malformed: drop, never fall through to full scan
+            continue;
+          }
+          const onlyKey = `task:${msg.body.guestId}:${msg.body.taskId}`;
           const summary = await runTick({ kv: env.FATEEN_KV, config: cfg, onlyKey });
+          if (summary.skipped?.overlap) {
+            msg.retry({ delaySeconds: 15 }); // lost wakeup if acked
+            continue;
+          }
           const pending = summary.outcomes.some((o) => o.outcome === "pending");
-          if (pending && env.TASK_QUEUE) await env.TASK_QUEUE.send(msg.body);
+          if (pending && env.TASK_QUEUE) {
+            // Backpressure: next step requeues with delay instead of
+            // one task monopolizing queue concurrency step-after-step.
+            await env.TASK_QUEUE.send(msg.body, { delaySeconds: 5 });
+          }
           msg.ack();
         } catch (err) {
           // Bounded retry delay: transient KV/provider pressure backs

@@ -185,3 +185,46 @@ test("tasks worker runs selected tasks in bounded parallel", async () => {
   assert.ok(maxInFlight > 1, `expected parallelism, saw ${maxInFlight}`);
   assert.ok(maxInFlight <= 4);
 });
+
+test("queued ticket is not granted when release opens the circuit", () => {
+  const one = { maxConcurrent: 1 };
+  let r = acq(createCoordinatorState(), "ticket-a", "u1", T0, one);
+  r = acq(r.state, "ticket-b", "u2", T0, one);
+  assert.equal(r.result.status, "queued");
+  r = coordinatorRelease(r.state, { leaseId: "lease-ticket-a",
+    outcome: { ok: false, code: "provider_rate_limited",
+      retryAfterSeconds: 120 } }, T0 + 100);
+  const b = coordinatorPoll(r.state, { ticketId: "ticket-b" }, T0 + 200);
+  assert.notEqual(b.result.status, "granted"); // circuit-aware pump
+});
+
+test("half-open grants exactly one probe; stale success cannot close circuit", () => {
+  let s = createCoordinatorState();
+  let r = acq(s, "ticket-a", "u1", T0); s = r.state;
+  r = coordinatorRelease(s, { leaseId: "lease-ticket-a",
+    outcome: { ok: false, code: "provider_rate_limited",
+      retryAfterSeconds: 60 } }, T0); s = r.state;
+  // Stale success (no probe lease) does not clear the open circuit.
+  s = coordinatorReport(s, { outcome: { ok: true } }, T0 + 1000).state;
+  r = acq(s, "ticket-b", "u2", T0 + 2000);
+  assert.equal(r.result.status, "circuit_open");
+  // After cooldown: one probe only, second waiter stays queued.
+  r = acq(r.state, "ticket-b", "u2", T0 + 61_000);
+  assert.equal(r.result.status, "granted");
+  r = acq(r.state, "ticket-c", "u3", T0 + 61_000);
+  assert.equal(r.result.status, "queued");
+  // Probe success closes circuit and pumps the waiter.
+  r = coordinatorRelease(r.state, { leaseId: "lease-ticket-b",
+    outcome: { ok: true } }, T0 + 62_000);
+  const c = coordinatorPoll(r.state, { ticketId: "ticket-c" }, T0 + 62_001);
+  assert.equal(c.result.status, "granted");
+});
+
+test("caller cannot raise route limits after initialization", () => {
+  let r = acq(createCoordinatorState(), "ticket-a", "u1", T0,
+    { maxConcurrent: 1 });
+  r = acq(r.state, "ticket-b", "u2", T0, { maxConcurrent: 32 });
+  assert.equal(r.result.status, "queued"); // cap stays 1
+  assert.equal(
+    coordinatorSnapshot(r.state, T0).result.queue.maxConcurrent, 1);
+});

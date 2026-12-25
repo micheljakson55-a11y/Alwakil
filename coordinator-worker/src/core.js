@@ -21,7 +21,9 @@ export function createCoordinatorState() {
     limits: { maxConcurrent: 2, maxConcurrentPerUser: 1, maxQueue: 16, maxQueuePerUser: 4 },
     leases: {},       // leaseId -> {bucket, expiresAt, grantedAt}
     tickets: {},      // ticketId -> {bucket, seq, createdAt, lastSeenAt, expiresAt, leaseId?}
-    circuit: { failures: 0, openUntil: 0, code: null, limitKind: null },
+    circuit: { failures: 0, openUntil: 0, code: null, limitKind: null,
+      halfOpen: false, probeLeaseId: null },
+    limitsVersion: 0,
     outcomes: {
       attempts: 0, successes: 0, failures: 0, quotaFailures: 0,
       busySheds: 0, circuitSkips: 0, lastSuccessAt: null,
@@ -65,13 +67,27 @@ export function pruneCoordinatorState(rawState, now = Date.now()) {
     }
   }
   if (state.circuit.openUntil && state.circuit.openUntil <= now) {
-    state.circuit.openUntil = 0; changed = true;
+    // Cooldown elapsed: half-open. Exactly one probe lease may test
+    // the provider; full concurrency resumes only on probe success.
+    state.circuit.openUntil = 0;
+    state.circuit.halfOpen = true;
+    state.circuit.probeLeaseId = null;
+    changed = true;
+  }
+  if (state.circuit.halfOpen && state.circuit.probeLeaseId &&
+      !state.leases[state.circuit.probeLeaseId]) {
+    state.circuit.probeLeaseId = null; changed = true;
   }
   return { state, changed };
 }
 
 function pump(state, now, leaseMs) {
   const granted = [];
+  // Open circuit grants nothing — including tickets queued before it
+  // opened. Half-open grants exactly one probe.
+  if (state.circuit.openUntil > now) return granted;
+  if (state.circuit.halfOpen && state.circuit.probeLeaseId &&
+      state.leases[state.circuit.probeLeaseId]) return granted;
   while (Object.keys(state.leases).length < state.limits.maxConcurrent) {
     const active = activeByBucket(state);
     const waiting = Object.entries(state.tickets)
@@ -92,6 +108,10 @@ function pump(state, now, leaseMs) {
     ticket.leaseId = leaseId;
     ticket.lastSeenAt = now;
     granted.push(ticketId);
+    if (state.circuit.halfOpen) {
+      state.circuit.probeLeaseId = leaseId;
+      break;
+    }
   }
   return granted;
 }
@@ -119,14 +139,23 @@ function ticketView(state, ticketId, now) {
 
 export function coordinatorAcquire(rawState, input = {}, now = Date.now()) {
   const { state } = pruneCoordinatorState(rawState, now);
-  state.limits = {
-    maxConcurrent: clamp(input.maxConcurrent, state.limits.maxConcurrent, 1, 32),
-    maxConcurrentPerUser: clamp(input.maxConcurrentPerUser,
-      state.limits.maxConcurrentPerUser, 1, 8),
-    maxQueue: clamp(input.maxQueue, state.limits.maxQueue, 0, 256),
-    maxQueuePerUser: clamp(input.maxQueuePerUser,
-      state.limits.maxQueuePerUser, 0, 32),
-  };
+  // Limits are authoritative route config, not caller input: the
+  // first acquire initializes them; afterwards only a higher
+  // limitsVersion (deploy/admin config) may change them. A paid
+  // caller can never raise a free route's cap, or vice versa.
+  const version = clamp(input.limitsVersion, 0, 0, 1_000_000);
+  if (state.seq === 0 && !Object.keys(state.tickets).length ||
+      version > (state.limitsVersion || 0)) {
+    state.limits = {
+      maxConcurrent: clamp(input.maxConcurrent, state.limits.maxConcurrent, 1, 32),
+      maxConcurrentPerUser: clamp(input.maxConcurrentPerUser,
+        state.limits.maxConcurrentPerUser, 1, 8),
+      maxQueue: clamp(input.maxQueue, state.limits.maxQueue, 0, 256),
+      maxQueuePerUser: clamp(input.maxQueuePerUser,
+        state.limits.maxQueuePerUser, 0, 32),
+    };
+    if (version > 0) state.limitsVersion = version;
+  }
   const ticketId = cleanId(input.ticketId);
   if (!ticketId) return { state, changed: true, result: { status: "invalid" } };
   const existing = state.tickets[ticketId];
@@ -181,7 +210,12 @@ export function coordinatorCancel(rawState, input = {}, now = Date.now()) {
   const { state } = pruneCoordinatorState(rawState, now);
   const ticketId = cleanId(input.ticketId);
   const ticket = ticketId && state.tickets[ticketId];
-  if (ticket && !ticket.leaseId) delete state.tickets[ticketId];
+  if (ticket) {
+    // Cancel also releases a granted-but-not-started lease, so an
+    // abort racing the grant does not orphan the slot for leaseMs.
+    if (ticket.leaseId) delete state.leases[ticket.leaseId];
+    delete state.tickets[ticketId];
+  }
   pump(state, now, 120_000);
   return { state, changed: true, result: { status: "cancelled" } };
 }
@@ -201,7 +235,15 @@ export function coordinatorReport(rawState, input = {}, now = Date.now()) {
   if (outcome.ok === true) {
     state.outcomes.successes += 1;
     state.outcomes.lastSuccessAt = now;
-    state.circuit = { failures: 0, openUntil: 0, code: null, limitKind: null };
+    // A stale success from a lease granted before the circuit opened
+    // must not close it; only the half-open probe's success does.
+    const isProbe = state.circuit.halfOpen &&
+      input.leaseId && input.leaseId === state.circuit.probeLeaseId;
+    if (isProbe || (!state.circuit.halfOpen &&
+        state.circuit.openUntil <= now)) {
+      state.circuit = { failures: 0, openUntil: 0, code: null,
+        limitKind: null, halfOpen: false, probeLeaseId: null };
+    }
   } else if (outcome.ok === false) {
     state.outcomes.failures += 1;
     state.outcomes.lastFailureAt = now;
@@ -214,9 +256,14 @@ export function coordinatorReport(rawState, input = {}, now = Date.now()) {
       state.circuit.openUntil = Math.max(state.circuit.openUntil,
         now + Math.min(retry, 6 * 3600) * 1000);
       state.circuit.failures = 0;
-    } else if (++state.circuit.failures >= 3) {
+    } else if (state.circuit.halfOpen || ++state.circuit.failures >= 3) {
+      // Probe failure reopens immediately.
       state.circuit.openUntil = Math.max(state.circuit.openUntil, now + 60_000);
       state.circuit.failures = 0;
+    }
+    if (state.circuit.openUntil > now) {
+      state.circuit.halfOpen = false;
+      state.circuit.probeLeaseId = null;
     }
     state.circuit.code = typeof outcome.code === "string"
       ? outcome.code.slice(0, 80) : null;

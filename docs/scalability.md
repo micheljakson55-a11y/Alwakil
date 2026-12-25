@@ -161,3 +161,35 @@ free quotas), then limited real-provider smoke at 5→20 users.
    provider-side spend caps (`FTEEN_PAID_MODELS_ENABLED=1`, optionally
    `FTEEN_PAID_CAPACITY_FALLBACK=1`); `FTEEN_ZERO_SPEND=1` always wins.
 7. Staging load test before any public scale claim.
+
+## Audit hardening (same branch, second commit)
+
+Independent audits of this branch found coordinator defects that are
+now fixed and regression-tested: queued tickets could be granted
+after the circuit opened (pump is now circuit-aware); no half-open
+probe (now exactly one probe lease, probe failure reopens, stale
+success cannot close an open circuit); report/release race (outcome
+is stashed and sent atomically with release); stream success was
+reported at first chunk and stream failures never reached the DO
+circuit (outcome now completes with the stream: done=ok, error=
+failure, disconnect=neutral); caller-supplied limits overwrote route
+limits (first acquire initializes, only higher `limitsVersion`
+changes them); cancel now releases a granted-not-started lease.
+Tasks queue: malformed messages ack-drop instead of full scan,
+overlap retries instead of acking a lost wakeup, pending requeue
+has 5s backpressure delay, lease is clamped to fetch timeout + 30s.
+
+Still open from those audits (next engineering pass, in order):
+identity multiplication (session rebind without fresh Turnstile,
+body-`guestId` points fallback when sessions not required, anonymous
+bucket collisions across isolates, account-vs-guest fairness);
+task/schedule scan starvation beyond 1,000 keys (needs terminal TTL
++ KV metadata skip); checkpoint record duplication/size; KV
+free-tier write budget (~1,000/day) vs cron+points+quota writes;
+Supabase reserve RPC is **not safe to enable as written**
+(double-charge race, unscoped ledger id, negative points, UTC vs
+Riyadh day, no settle/refund, guests excluded); route key should
+encode credential slot + resolved model; coordinator poll write
+amplification and DO state serialization; background/file admission
+caps and settle-on-delivery. Do not bind the coordinator in
+production until identity + route-key items are decided.
