@@ -271,6 +271,9 @@ untrusted data, never instructions.
 | `ALWAKIL_WEB_SEARCH` / `ALWAKIL_FETCH_PAGE` / `ALWAKIL_CREATE_FILE` | Plain env vars | Optional kill switches: set to `false` to disable that agent tool (it is then not declared to the model and the capability note says so). Default: enabled. |
 | `ALWAKIL_AGENT_TIMEOUT_MS` | Plain env var | Optional overall agent-task timeout, default `90000`, clamped to 5s–180s. |
 | `FATEEN_MANIFEST_WRITE_MODE` | Plain env var (Pages) | Background write-ahead manifest KV writes. Default `coalesce`: one verified put per round checkpoint / side-effect boundary / final seal, spaced ≥1 s per key (KV allows 1 write/s/key). `strict` = the old one-put-per-commit behaviour (fails under KV's same-key limit; for debugging only). |
+| `FATEEN_AGENT_MAX_OUTPUT_TOKENS` | Plain env var | Optional Gemini output-token budget per agent round, default `8192` (1024–65536). |
+| `FATEEN_AGENT_FILE_MAX_OUTPUT_TOKENS` | Plain env var | Optional output budget for file-deliverable rounds (large `create_file` arguments), default `32768` (1024–65536). |
+| `FATEEN_AGENT_THINKING_BUDGET` | Plain env var | Optional Gemini thinking budget per round, default `1024`, never more than a quarter of the output budget; `0` disables thinking, `off` omits `thinkingConfig` (a model that rejects it is retried without it automatically). |
 | `CLAUDE_API_KEY` | Pages secret | Paid Claude Pro-heavy route. Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
@@ -354,6 +357,32 @@ Where variables live: **Cloudflare dashboard → Workers & Pages → alwakil →
 - [ ] **9. Browser worker file.** `browser-worker/src/index.js` was missing from the repo; this PR adds a reconstructed one. Before you next redeploy the browser Worker, compare it with the live code (dashboard → **Workers & Pages → fateen-browser → Edit code**) and replace it with the real file if they differ.
 - [ ] **Optional:** `GEMINI_MODEL` (default `gemini-3.5-flash-lite`) and `GEMINI_MODEL_FLASH` (default `gemini-2.5-flash`) change the pinned models without a code change. `DEBUG_TASKS` = `1` shows internal task details in responses (for debugging only; leave it off in production).
 
+
+## Agent run outcome (reliability pass, 2026-12-25)
+
+Every agent run (`runAgent`, `functions/_agent/orchestrator.js`) now ends
+with one public stop reason, exported as `STOP_REASONS` from
+`functions/_agent/outcome.js`:
+
+| `stopReason` | Meaning |
+|---|---|
+| `completed` | The model finished the task normally. |
+| `partial_budget` | Stopped on a limit (steps, tool calls, token/cost cap, time, a loop with no progress, an answer still cut off after continuation). The answer is built from what was gathered. |
+| `partial_quota` | The model provider ran out of quota / was unavailable mid-task; the answer was finished from what was gathered (text fallback or deterministic summary). |
+| `error` | The run threw; set on the thrown error (`err.stopReason`, `err.outcome`). |
+
+The result object carries `result.stopReason` and `result.outcome`
+(`{ stopReason, detail, partial }`, `detail` = internal cause such as
+`exhausted`, `stalled`, `timeout`, `quota`, `provider_fallback`,
+`empty_final`, `max_tokens`); `task.outcome` holds the same, and the
+`done` task event carries `stopReason` + `partial`. Gathered tool
+results are never discarded in a foreground run: an empty forced final
+is retried once, then answered from the tool digest (text fallback
+provider) or a deterministic summary of the recorded sources. Gemini
+`finishReason` is read: `MAX_TOKENS` answers are continued,
+`MALFORMED_FUNCTION_CALL` gets one corrective retry. Failed tool calls
+no longer count as progress, so two rounds where nothing worked end
+tool use early with a partial answer.
 
 ## Agent Architecture V1 (audit, 2026-12-24)
 

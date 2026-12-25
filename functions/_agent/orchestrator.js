@@ -62,6 +62,19 @@
 // {ops,success,failed,rateLimitEvents,totalMs}; internal transient
 // retries inside the browser adapter count as the one logical op.
 //
+// Outcome contract (reliability pass 2026-12-25, ./outcome.js): every
+// returned result carries `stopReason` (completed | partial_budget |
+// partial_quota) and `outcome` { stopReason, detail, partial }; a
+// thrown error carries stopReason "error". In a foreground run,
+// gathered tool results are never discarded: an empty forced final is
+// retried once and then answered from the tool digest or a
+// deterministic summary; quota/5xx after tools with no text fallback,
+// and the task deadline after tools, end as labelled partial answers.
+// Background (manifest) runs keep throwing retryably for those, since
+// their work is durable and the worker's retry resumes it. Gemini
+// finishReason is read (MAX_TOKENS continue/retry, malformed call
+// retry); failed tool calls are not progress for the stall guard.
+//
 // Failure contract: thrown errors get `.task` (local task state),
 // `.artifacts`, `.toolsUsed` and `.preToolFailure` attached.
 // preToolFailure=true means Gemini failed before any tool ran and no
@@ -116,7 +129,13 @@ import {
 import { ProviderError } from "../_providers/shared.js";
 import { isProviderRejectedError, isRetryableProviderError } from "../_providers/router.js";
 import { sanitizeChatMessages, trimMessagesForRetry } from "../_providers/shared.js";
-import { buildAgentPayload, callGeminiAgent } from "./gemini.js";
+import {
+  buildAgentPayload, callGeminiAgent, agentGenerationConfig,
+  FINISH_MAX_TOKENS, MALFORMED_CALL_FINISH_REASONS,
+} from "./gemini.js";
+import {
+  STOP_REASONS, buildOutcome, synthesizePartialAnswer,
+} from "./outcome.js";
 import { createTaskStore } from "./storage.js";
 import { composeAgentSystemPrompt, FINAL_ANSWER_NUDGES } from "./prompt.js";
 import {
@@ -169,6 +188,22 @@ const MODEL_RETRY_CODES = new Set([
   "provider_error",
 ]);
 const DEFAULT_BROWSER_CLEANUP_TIMEOUT_MS = 10_000;
+// MAX_TOKENS on a text answer: continue it at most this many times.
+const MAX_ANSWER_CONTINUATIONS = 2;
+// Corrective user turns for model-output problems (finishReason).
+export const MODEL_OUTPUT_NUDGES = {
+  malformed:
+    "Your last tool call was malformed and could not be read. Call the tool again with valid JSON arguments that match its schema exactly. Keep large text arguments compact.",
+  malformedFinal:
+    "Your last reply was empty or tried to call a tool. Tools are off now: reply with your final answer as plain text.",
+  cutOff:
+    "Your previous reply was cut off before anything usable was produced. Reply again more compactly. If you are creating a large file, keep it self-contained but concise.",
+  continueAnswer:
+    "Your answer was cut off. Continue exactly where you stopped, without repeating anything already written and without any preamble.",
+  emptyFinal:
+    "You returned an empty answer. Write the final answer now as plain text from the tool results above, in the user's language. Say plainly what is still missing.",
+};
+export { STOP_REASONS };
 const RATE_LIMIT_CODES = new Set([
   "browser_quota_exhausted",
   "rate_limited",
@@ -531,6 +566,16 @@ export async function runAgent(opts = {}) {
   // deliverable lands as a downloadable artifact, never pasted code.
   const fileDeliverable = detectFileDeliverable(messages);
   const createFileDeclared = declarations.some((d) => d.name === "create_file");
+  // Output budgets (gemini.js agentGenerationConfig): file rounds get
+  // the large budget so create_file arguments are not cut off.
+  const genNormal = agentGenerationConfig(env);
+  const genFile = agentGenerationConfig(env, { file: true });
+  const roundGen = fileDeliverable && createFileDeclared ? genFile : genNormal;
+  const browserForceNames = declarations
+    .map((d) => d.name).filter((name) => name === "browser_open");
+  // Set once Gemini rejects a payload carrying thinkingConfig (a model
+  // without thinking support): later calls omit it.
+  let thinkingDisabled = false;
   const selectedSkills = selectSkills([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)});
   const agentSystemPrompt = composeAgentSystemPrompt(
     `${systemPrompt || ""}${attachmentGuard}${skillContext([...(messages||[])].reverse().find(m=>m?.role==="user")?.content||"",{enabledTools:declarations.map(d=>d.name)})}`, {
@@ -671,7 +716,7 @@ export async function runAgent(opts = {}) {
   const runSignal = controller.signal;
   const remainingMs = () => Math.max(1_000, timeoutMs - (Date.now() - startedAt));
 
-  const callModelOnce = async (contents, toolMode, allowedFunctionNames = null) => {
+  const callModelOnce = async (contents, toolMode, allowedFunctionNames = null, gen = genNormal) => {
     const payload = buildAgentPayload({
       systemPrompt: agentSystemPrompt,
       messages: historyMessages,
@@ -680,6 +725,8 @@ export async function runAgent(opts = {}) {
       functionDeclarations: declarations,
       toolMode,
       allowedFunctionNames,
+      maxOutputTokens: gen.maxOutputTokens,
+      thinkingBudget: thinkingDisabled ? null : gen.thinkingBudget,
     });
     const reply = await callGeminiAgent({
       env,
@@ -701,6 +748,7 @@ export async function runAgent(opts = {}) {
       outputChars: (reply.text || "").length +
         JSON.stringify(reply.functionCalls || []).length,
     });
+    reply.model = effectiveModel;
     return reply;
   };
 
@@ -708,15 +756,29 @@ export async function runAgent(opts = {}) {
   // then call Gemini. After a tool has run there is no plain-chat
   // fallback for the whole request, so one transient failure is
   // retried here before giving up (see MODEL_RETRY_CODES).
-  const callModel = async (contents, toolMode, allowedFunctionNames = null) => {
+  const callModel = async (contents, toolMode, allowedFunctionNames = null, gen = genNormal) => {
     const compacted = compactContents(contents);
     if (compacted.compacted > 0) {
       task.context.toolResultsCompacted += compacted.compacted;
     }
     try {
-      return await callModelOnce(compacted.contents, toolMode, allowedFunctionNames);
-    } catch (err) {
+      return await callModelOnce(compacted.contents, toolMode, allowedFunctionNames, gen);
+    } catch (firstErr) {
+      let err = firstErr;
       if (runSignal.aborted) throw err;
+      if (err?.thinkingRejected && !thinkingDisabled) {
+        // A model without thinking support rejects thinkingConfig
+        // with a 400: drop it for the rest of the run, retry once.
+        thinkingDisabled = true;
+        task.modelRetries += 1;
+        emit({ event: "step", status: "retrying", phase: "model", error: { code: "thinking_config_rejected" } });
+        try {
+          return await callModelOnce(compacted.contents, toolMode, allowedFunctionNames, gen);
+        } catch (retryErr) {
+          if (runSignal.aborted || !isProviderRejectedError(retryErr)) throw retryErr;
+          err = retryErr;
+        }
+      }
       if (isProviderRejectedError(err)) {
         // Deterministic payload rejection (shape/size): retrying the
         // identical contents — as the worker's step retries did —
@@ -733,7 +795,7 @@ export async function runAgent(opts = {}) {
             (task.context.providerRejectedRetries || 0) + 1;
           task.context.toolResultsCompacted += shrunk.compacted;
           emit({ event: "step", status: "retrying", phase: "model", error: { code: err.code } });
-          return callModelOnce(shrunk.contents, toolMode, allowedFunctionNames);
+          return callModelOnce(shrunk.contents, toolMode, allowedFunctionNames, gen);
         }
         throw err;
       }
@@ -741,8 +803,80 @@ export async function runAgent(opts = {}) {
       task.modelRetries += 1;
       emit({ event: "step", status: "retrying", phase: "model", error: { code: err.code } });
       await abortableDelay(MODEL_RETRY_DELAY_MS, runSignal);
-      return callModelOnce(compacted.contents, toolMode, allowedFunctionNames);
+      return callModelOnce(compacted.contents, toolMode, allowedFunctionNames, gen);
     }
+  };
+
+  // callModel + finishReason handling. Gemini reports why a reply
+  // ended; the old loop ignored it, so a truncated answer was accepted
+  // as complete and a malformed function call read as "no tools".
+  //  - MALFORMED_FUNCTION_CALL / UNEXPECTED_TOOL_CALL with nothing
+  //    usable: one corrective retry (valid JSON args, or plain text
+  //    when tools are off).
+  //  - MAX_TOKENS with nothing usable (thinking or a cut-off function
+  //    call ate the budget): one retry with a doubled output budget
+  //    and a small thinking budget.
+  //  - MAX_TOKENS on a text answer: continue it (tools off) up to
+  //    MAX_ANSWER_CONTINUATIONS times and join the parts. Still cut
+  //    off afterwards -> task.truncated (outcome partial_budget).
+  // A continuation that fails keeps the text gathered so far.
+  const withNudge = (contents, text) => [...contents, { role: "user", parts: [{ text }] }];
+  const noteFinishIssue = (finishReason, action) => {
+    (task.finishIssues ||= []).push({ finishReason, action });
+    task.modelRetries += 1;
+    emit({ event: "step", status: "retrying", phase: "model", error: { code: String(finishReason).toLowerCase() } });
+  };
+  const callModelChecked = async (contents, toolMode, allowedFunctionNames = null, gen = genNormal) => {
+    let reply = await callModel(contents, toolMode, allowedFunctionNames, gen);
+    const empty = (r) => !r.functionCalls.length && !String(r.text || "").trim();
+    if (MALFORMED_CALL_FINISH_REASONS.has(reply.finishReason) && empty(reply)) {
+      noteFinishIssue(reply.finishReason, "retry");
+      reply = await callModel(
+        withNudge(contents, toolMode === "NONE" ? MODEL_OUTPUT_NUDGES.malformedFinal : MODEL_OUTPUT_NUDGES.malformed),
+        toolMode, allowedFunctionNames, gen);
+    }
+    if (reply.finishReason === FINISH_MAX_TOKENS && empty(reply)) {
+      noteFinishIssue(reply.finishReason, "retry_bigger");
+      const bigger = {
+        maxOutputTokens: Math.min(65_536, gen.maxOutputTokens * 2),
+        thinkingBudget: gen.thinkingBudget === null ? null : Math.min(256, gen.thinkingBudget),
+      };
+      reply = await callModel(withNudge(contents, MODEL_OUTPUT_NUDGES.cutOff),
+        toolMode, allowedFunctionNames, bigger);
+    }
+    if (reply.finishReason === FINISH_MAX_TOKENS && !reply.functionCalls.length &&
+        String(reply.text || "").trim()) {
+      let text = reply.text;
+      let continued = 0;
+      let last = reply;
+      while (last.finishReason === FINISH_MAX_TOKENS && continued < MAX_ANSWER_CONTINUATIONS &&
+             !runSignal.aborted) {
+        continued += 1;
+        task.answerContinuations = (task.answerContinuations || 0) + 1;
+        emit({ event: "step", status: "retrying", phase: "continue", error: { code: "max_tokens" } });
+        try {
+          last = await callModel([
+            ...contents,
+            { role: "model", parts: [{ text }] },
+            { role: "user", parts: [{ text: MODEL_OUTPUT_NUDGES.continueAnswer }] },
+          ], "NONE", null, gen);
+        } catch (err) {
+          if (runSignal.aborted) throw err;
+          last = { finishReason: FINISH_MAX_TOKENS, text: "", functionCalls: [] };
+          break;
+        }
+        text += last.text || "";
+        if (!String(last.text || "").trim()) break;
+      }
+      reply = {
+        ...reply,
+        text,
+        finishReason: last.finishReason,
+        modelContent: { role: "model", parts: [{ text }] },
+      };
+      if (last.finishReason === FINISH_MAX_TOKENS) task.truncated = true;
+    }
+    return reply;
   };
 
   // One logical browser op: usage accounting + session tracking.
@@ -1123,7 +1257,10 @@ export async function runAgent(opts = {}) {
       emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: record.attempts, durationMs: record.durationMs, error: record.error, ...toolEventFields(inv) });
       rememberCall(inv, tool, false, response);
       save();
-      return { responsePart, record, progress: true };
+      // A refused/invalid call produced nothing new: not progress, so
+      // a model that keeps failing with different bad args stalls out
+      // instead of burning the whole budget.
+      return { responsePart, record, progress: false, failed: true };
     }
 
     // Recovery of a running/unknown invocation whose outcome may
@@ -1148,7 +1285,7 @@ export async function runAgent(opts = {}) {
         emit({ event: "tool", status: "failed", step: stepRecord.step, tool: inv.name, attempts: record.attempts, durationMs: record.durationMs, error, ...toolEventFields(inv) });
         rememberCall(inv, tool, false, response);
         save();
-        return { responsePart, record, progress: true };
+        return { responsePart, record, progress: false, failed: true };
       }
       // Repeatable op: fall through and execute it again.
     }
@@ -1290,7 +1427,7 @@ export async function runAgent(opts = {}) {
         });
         rememberCall(inv, tool, false, response);
         save();
-        return { responsePart, record, progress: true };
+        return { responsePart, record, progress: false, failed: true };
       }
     }
   }
@@ -1414,9 +1551,7 @@ export async function runAgent(opts = {}) {
         // no re-execution, no duplicate events/records (recovery
         // reconstruction already restored them).
         responseParts[index] = cloneJson(stored.responsePart);
-        if (stored.disposition !== "duplicate" && stored.disposition !== "limit") {
-          progress = true;
-        }
+        if (stored.state === "completed") progress = true;
       } else {
         pending.push({ inv, index });
       }
@@ -1490,6 +1625,18 @@ export async function runAgent(opts = {}) {
     }
     const toolCallsLeft = maxToolCalls - task.steps.reduce((n, s) => n + s.tools.length, 0);
     const stepsLeft = maxSteps - stepRecord.step;
+    if (responseParts.length > 0 && !progress) {
+      // Loop guard nudge: the model sees, on the round itself, that
+      // nothing worked and that one more such round ends tool use.
+      const last = responseParts[responseParts.length - 1].functionResponse;
+      last.response = {
+        ...last.response,
+        loopGuard: {
+          noProgress: true,
+          note: "Nothing new came out of this round (every call failed or repeated). Change approach: a different query, source or tool. Another round without progress ends tool use.",
+        },
+      };
+    }
     if (responseParts.length > 0 && (stepsLeft <= 1 || toolCallsLeft <= 0)) {
       const last = responseParts[responseParts.length - 1].functionResponse;
       last.response = {
@@ -1798,6 +1945,26 @@ export async function runAgent(opts = {}) {
     }
   }
 
+  const arabicRun = () => /[\u0600-\u06FF]/.test(
+    [...(messages || [])].reverse().find((m) => m?.role === "user")?.content || "")
+    || !/[A-Za-z]/.test([...(messages || [])].reverse().find((m) => m?.role === "user")?.content || "");
+  const synthesizeFromRun = (reason) => synthesizePartialAnswer({
+    sources: task.sources, steps: task.steps, artifacts,
+    arabic: arabicRun(), reason,
+  });
+  // Empty final answer after tools ran: the text fallback provider
+  // writes it from the tool digest when one is configured, else a
+  // deterministic partial answer from the recorded results.
+  async function salvagePartialAnswer(contents, reason) {
+    if (typeof fallbackGenerate === "function" && !runSignal.aborted) {
+      const text = await finishWithFallback(
+        Object.assign(new ProviderError(502, "provider_empty_response", "empty"), { salvage: true }),
+        contents);
+      if (text) return text;
+    }
+    return synthesizeFromRun(reason);
+  }
+
   // Outcome is captured, not returned/thrown, until the finally
   // below has closed any open browser session — so task state,
   // events and the returned snapshot all include the cleanup.
@@ -1994,11 +2161,18 @@ export async function runAgent(opts = {}) {
             const forceCreateFile = Boolean(fileDeliverable) &&
               createFileDeclared && artifacts.length === 0 &&
               !createFileAttempted;
-            const forceTool = step === 1 && declarations.length &&
+            // Browser wording forces a browser tool on step 1 — only
+            // when one is actually declared, and only that tool (ANY +
+            // allowedFunctionNames). It used to force ANY with no
+            // restriction, so with no browser configured the model
+            // was made to call some unrelated tool.
+            const forceBrowser = step === 1 && browserForceNames.length > 0 &&
               /(browser|متصفح|screenshot|لقطة شاشة)/i.test(String(lastUser));
             const reply = forceCreateFile
-              ? await callModel(contents, "ANY", ["create_file"])
-              : await callModel(contents, forceTool ? "ANY" : "AUTO");
+              ? await callModelChecked(contents, "ANY", ["create_file"], genFile)
+              : forceBrowser
+                ? await callModelChecked(contents, "ANY", browserForceNames, roundGen)
+                : await callModelChecked(contents, "AUTO", null, roundGen);
             if (reply.functionCalls.length === 0) {
               finalText = reply.text || "";
               stepRecord.status = "completed";
@@ -2075,8 +2249,23 @@ export async function runAgent(opts = {}) {
           const finalContents = stopReason
             ? [...contents, { role: "user", parts: [{ text: FINAL_ANSWER_NUDGES[stopReason] }] }]
             : contents;
-          const reply = await callModel(finalContents, "NONE");
+          const reply = await callModelChecked(finalContents, "NONE", null, roundGen);
           finalText = reply.text || "";
+          if (!finalText.trim() && toolsUsed && !runSignal.aborted) {
+            // Thinking models sometimes return nothing (or only a
+            // function call) with tools off: one stronger nudge.
+            task.modelRetries += 1;
+            emit({ event: "step", status: "retrying", phase: "final", error: { code: "empty_final" } });
+            const again = await callModelChecked(
+              withNudge(finalContents, MODEL_OUTPUT_NUDGES.emptyFinal), "NONE", null, roundGen);
+            finalText = again.text || "";
+          }
+          if (!finalText.trim() && toolsUsed) {
+            // Never throw gathered work away: a text fallback from the
+            // tool digest, else a deterministic partial answer.
+            stopReason = stopReason || "empty_final";
+            finalText = await salvagePartialAnswer(contents, STOP_REASONS.PARTIAL_BUDGET);
+          }
           verifyRecord.status = "completed";
           emit({ event: "step", status: "completed", step: verifyRecord.step, phase: "final" });
         }
@@ -2096,11 +2285,26 @@ export async function runAgent(opts = {}) {
             const fallbackText = await finishWithFallback(err, contents);
             if (fallbackText === null) throw err;
             finalText = fallbackText;
+            stopReason = "provider_fallback";
           }
         } else {
           const fallbackText = await finishWithFallback(err, contents);
-          if (fallbackText === null) throw err;
-          finalText = fallbackText;
+          if (fallbackText !== null) {
+            finalText = fallbackText;
+            stopReason = "provider_fallback";
+          } else if (toolsUsed && !runSignal.aborted && !manifestStore &&
+                     (isRetryableProviderError(err) || isProviderRejectedError(err))) {
+            // Provider out of quota/unavailable mid-task and no text
+            // fallback: keep the gathered work as a labelled partial
+            // answer instead of throwing it away. (Background runs
+            // keep throwing retryably: their work is durable in the
+            // manifest and the worker's retry resumes from it.)
+            finalText = synthesizeFromRun(STOP_REASONS.PARTIAL_QUOTA);
+            stopReason = "quota";
+            task.fallback = { provider: "none", model: null, reason: err.code || "provider_error" };
+          } else {
+            throw err;
+          }
         }
         if (stopReason) task.stopReason = stopReason;
         emit({event:"step",status:"completed",phase:task.toolEngine||"fallback",provider:task.provider});
@@ -2204,7 +2408,15 @@ export async function runAgent(opts = {}) {
   } catch (err) {
     const cancelled = Boolean(signal?.aborted);
     let failure = err;
-    if (timedOut && !cancelled) {
+    if (timedOut && !cancelled && toolsUsed && !manifestStore &&
+        !(finalText || "").trim()) {
+      // The task deadline hit after tools ran: return what was
+      // gathered as a labelled partial answer (no network needed)
+      // instead of discarding the run.
+      finalText = synthesizeFromRun(STOP_REASONS.PARTIAL_BUDGET);
+      task.stopReason = "timeout";
+      failure = null;
+    } else if (timedOut && !cancelled) {
       failure = new AgentError(
         504,
         "agent_timeout",
@@ -2215,7 +2427,7 @@ export async function runAgent(opts = {}) {
         name: "AbortError",
       });
     }
-    pendingFailure = { failure, cancelled, timedOut };
+    if (failure) pendingFailure = { failure, cancelled, timedOut };
   } finally {
     // Stop the task deadline/cancel wiring first: cleanup gets its
     // own fresh timeout and must run to completion (best effort)
@@ -2225,7 +2437,7 @@ export async function runAgent(opts = {}) {
     try {
       await cleanupBrowserSession(
         !pendingFailure
-          ? "task_completed"
+          ? (timedOut ? "task_timed_out" : "task_completed")
           : pendingFailure.cancelled
             ? "task_cancelled"
             : pendingFailure.timedOut
@@ -2277,14 +2489,26 @@ export async function runAgent(opts = {}) {
     // honest retryable manifest error, not an unsealed answer).
     failure.preToolFailure =
       !toolsUsed && !cancelled && !(failure instanceof ManifestError);
+    // Public outcome on the thrown error too (see ./outcome.js).
+    task.outcome = buildOutcome({ detail: "error" });
+    failure.outcome = task.outcome;
+    failure.stopReason = task.outcome.stopReason;
+    failure.task.outcome = task.outcome;
     throw failure;
   }
 
   task.status = "completed";
   task.durationMs = Date.now() - startedAt;
+  // One public stop reason per run (./outcome.js): completed |
+  // partial_budget | partial_quota (| error on throw). `detail` keeps
+  // the internal cause. A fallback-provider finish is partial, never
+  // "completed" (it used to be labelled completed).
+  task.outcome = buildOutcome({
+    detail: task.stopReason || (task.truncated ? "max_tokens" : null),
+  });
   task.structuredResult = structuredSpecialistResult({
     specialist,
-    status: task.stopReason ? "partial" : "completed",
+    status: task.outcome.partial ? "partial" : "completed",
     text: finalText,
     sources: task.sources,
     artifacts,
@@ -2296,6 +2520,7 @@ export async function runAgent(opts = {}) {
   save();
   emit({
     event: "done", status: "completed",
+    stopReason: task.outcome.stopReason, partial: task.outcome.partial,
     stepsUsed: task.stepsUsed, toolCalls: task.toolCalls,
     artifacts: task.artifacts, durationMs: task.durationMs,
     browserUsage: { ...task.browserUsage },
@@ -2312,5 +2537,10 @@ export async function runAgent(opts = {}) {
     usage: task.usage,
     task: JSON.parse(JSON.stringify(task)),
     toolsUsed,
+    // Public run outcome: stopReason is one of STOP_REASONS
+    // (completed | partial_budget | partial_quota); outcome adds
+    // { detail, partial }. Consumers branch on stopReason.
+    stopReason: task.outcome.stopReason,
+    outcome: task.outcome,
   };
 }
