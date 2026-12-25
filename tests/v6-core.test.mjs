@@ -182,7 +182,7 @@ test("classify: V6 objective/DAG/budget metadata, routing unchanged", () => {
   assert.deepEqual(c.plan.map((s) => s.id),
     c.plan.map((_, i) => `step-${i + 1}`));
   assert.deepEqual(c.plan[1].dependsOn, ["step-1"]);
-  assert.equal(c.plan.at(-1).kind, "verify");
+  assert.equal(c.plan.at(-1).kind, "summary", "model-planned shape ends in summary (#35)");
 
   const gated = classifyRequest("Send an email to Sara about the meeting");
   const gate = gated.plan.find((s) => s.requiresApproval);
