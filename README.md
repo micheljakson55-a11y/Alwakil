@@ -1015,3 +1015,5 @@ routes to paid Claude / Gemini Pro once the owner adds paid keys
 Saudi/Gulf later; Lemon Squeezy dormant adapter) and webhooks are
 built and mock-tested but **no real payment is taken** until the
 owner completes provider/legal setup — see `docs/subscriptions.md`.
+Free-provider limits/terms and the zero-spend router plan are audited in
+`docs/free-model-apis.md` (checked 2026-12-25).
