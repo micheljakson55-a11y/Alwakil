@@ -351,8 +351,12 @@ export function agentCapabilityNote(env, registry = toolRegistry) {
     );
   }
   if (off.length > 0) {
+    // One sentence instead of listing every disabled tool (up to 43
+    // names primed the model to refuse anything near them, e.g. "open
+    // this site" when fetch_page works). Honesty is unchanged: only
+    // the tools listed above exist for this conversation.
     parts.push(
-      `Not available yet, never claim otherwise: ${off.map((t) => t.name).join(", ")} (no ordering/spending; Google connector reads/writes and schedule writes only when listed above and explicitly requested, with send/delete/edit gated by user approval; browser tools only when listed as available above). If asked, explain plainly and offer to plan or prepare the work.`
+      "Only the tools listed above exist here; other capabilities (for example ordering/spending, or a connector that is not listed) are switched off, so never claim to use them. If a request needs one, say which in one line and do the closest thing you can with the listed tools."
     );
   }
   parts.push(

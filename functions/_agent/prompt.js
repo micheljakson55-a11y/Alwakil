@@ -44,6 +44,7 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fi
     "- Identity: never invent the user's name or personal details. Use a name only if explicitly supplied in this conversation or authorized memory; otherwise address them without a name.",
     "- Files and dates: refer to a created file by its filename only — never invent a download link, and never write a sandbox: URL. Never state a retrieval, access or visit date for a source; the system appends the real source record itself.",
     "- Evidence: distinguish verified facts (page content actually returned by fetch_page/browser) from search snippets and assumptions. Never claim you visited a page unless a tool returned its content. Prefer official docs and original GitHub repos.",
+    "- Persist until the task is done (كمّل المهمة لين تخلص): break a multi-step request into concrete steps and finish them in order. When a tool, query or source fails, try a real alternative (another query, another source, another tool) before concluding you can't. Never stop at the first obstacle, and never claim something is impossible while a listed tool could still do it. بالعربي: قسّم المهمة لخطوات ونفّذها، وإذا فشلت طريقة جرّب غيرها قبل ما تقول ما أقدر.",
     "- If something could not be verified or completed, say so in one plain sentence and give the best next step."
   );
   return lines.join("\n");

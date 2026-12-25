@@ -370,3 +370,36 @@ test("recovery: pre-tool 429 rotates before giving up, so tools stay available",
   assert.equal(r.stopReason, "completed");
   assert.equal(r.task.toolCalls, 1);
 });
+
+// ------------------------------------------------ prompting (item 7)
+
+import { agentCapabilityNote, toolRegistry } from "../functions/_tools/index.js";
+import { agentReasoningGuide } from "../functions/_agent/prompt.js";
+import { toolErrorHint } from "../functions/_agent/orchestrator.js";
+
+test("prompting: disabled tools are one short sentence, never a list of names", () => {
+  const note = agentCapabilityNote({});
+  const off = toolRegistry.disabled({}).map((t) => t.name);
+  assert.ok(off.length > 5);
+  for (const name of off) assert.ok(!note.includes(name), name);
+  assert.match(note, /never claim to use them/);
+});
+
+test("prompting: search failure tells the model to try another query/source, not to give up", async () => {
+  const { runWebSearch } = await import("../functions/_tools/search.js");
+  const fetchImpl = async () => { throw new TypeError("network down"); };
+  await assert.rejects(() => runWebSearch({ query: "x" }, { fetchImpl }), (e) => {
+    assert.equal(e.code, "search_unavailable");
+    assert.doesNotMatch(e.message, /Answer from what you know/);
+    assert.match(e.message, /different, shorter query|fetch_page/);
+    return true;
+  });
+});
+
+test("prompting: agency guidance (persist, steps, alternatives) in Arabic and English", () => {
+  const guide = agentReasoningGuide({ maxSteps: 8, maxToolCalls: 16, toolNames: ["web_search"] });
+  assert.match(guide, /Persist until the task is done/);
+  assert.match(guide, /try a real alternative/);
+  assert.match(guide, /قسّم المهمة لخطوات/);
+  assert.match(toolErrorHint({ status: 429 }), /another source or tool/);
+});

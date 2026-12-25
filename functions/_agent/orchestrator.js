@@ -280,9 +280,9 @@ export function toolErrorHint(err) {
   if (code === "recoverable_unknown") return "This action may already have happened and was not repeated. Do not claim it succeeded or failed; verify the current state another way or tell the user plainly that the outcome is unknown.";
   if (code === "tool_not_configured" || status === 503) return "This capability is not available right now. Do not retry; tell the user plainly and offer an alternative.";
   if (status === 403 || /approval/.test(code)) return "This action is not permitted. Do not retry; explain and offer to prepare it instead.";
-  if (status === 429 || RATE_LIMIT_CODES.has(code)) return "Rate limited. Do not retry now; answer with what you have.";
+  if (status === 429 || RATE_LIMIT_CODES.has(code)) return "Rate limited. Do not retry this call now; use another source or tool if one can do it, otherwise answer with what you have and say what is missing.";
   if (status === 404) return "Not found. Check the URL or identifier, or try another source.";
-  if (typeof status === "number" && status >= 500) return "Temporary failure (already retried). Try a different source or answer with what you have.";
+  if (typeof status === "number" && status >= 500) return "Temporary failure (already retried). Try a different source or tool; if none can do it, answer with what you have and say what is missing.";
   return "Read the error, then adjust or answer honestly with what you have.";
 }
 
