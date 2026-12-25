@@ -48,12 +48,12 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
-   "usageMini","chatTitle","settingsModelSelect",
+   "usageMini","chatTitle","settingsBack","settingsTitle","settingsPlanName","settingsPlanPoints","settingsPlanFill","settingsThemeValue","settingsLangValue","settingsMemoryValue","notificationStatus","notificationEnableBtn","installStatus",
    "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","installBtn","installDesc","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
+   "dataNote","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","installBtn","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar","sidebarPlan","billingBalance","planGrid","pointsCosts","checkoutNote",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","libraryView","connectorsView","ideasContent","goalsContent","schedulesContent","libraryContent","connectorsContent","edgeSwipe","sidebarPin","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
@@ -123,7 +123,7 @@
   if (prefs.theme !== "light" && prefs.theme !== "dark") {
     prefs.theme = window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
   }
-  if (ALLOWED_MODELS.indexOf(prefs.model) === -1) prefs.model = ALLOWED_MODELS[0];
+  prefs.model = ALLOWED_MODELS[0]; /* model routing is internal; no picker */
   prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
   prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.installBannerDismissed = prefs.installBannerDismissed === true;
@@ -142,7 +142,8 @@
   prefs.chatIntroDone = prefs.chatIntroDone === true;
   prefs.chatIntroStep = prefs.chatIntroStep === "choose" ? "choose" : "name";
   prefs.memories = Array.isArray(prefs.memories) ? prefs.memories.filter(function (m) {
-    return m && typeof m.text === "string" && m.text.trim();
+    return m && typeof m.text === "string" && m.text.trim() &&
+      m.kind !== "task_summary" && !/^task summary\s*:/i.test(m.text.trim());
   }).slice(0, 50).map(function (m) {
     var mem = { id: typeof m.id === "string" && m.id ? m.id : "mem-" + Math.random().toString(36).slice(2, 9),
       text: m.text.trim().slice(0, 160), createdAt: typeof m.createdAt === "number" ? m.createdAt : Date.now() };
@@ -334,13 +335,9 @@
       var fill = document.createElement("i"); fill.style.width = pct + "%"; bar.appendChild(fill);
       els.usageMini.append(span, bar);
     }
-    if (els.usageBox) {
-      els.usageBox.textContent = "";
-      var strong = document.createElement("strong"); strong.textContent = label;
-      var bar2 = document.createElement("div"); bar2.className = "usage-bar";
-      var fill2 = document.createElement("i"); fill2.style.width = pct + "%"; bar2.appendChild(fill2);
-      els.usageBox.append(strong, bar2);
-    }
+    if (els.settingsPlanName) els.settingsPlanName.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
+    if (els.settingsPlanPoints) els.settingsPlanPoints.textContent = label;
+    if (els.settingsPlanFill) els.settingsPlanFill.style.width = pct + "%";
     if (els.sidebarPlan) {
       els.sidebarPlan.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
     }
@@ -505,6 +502,7 @@
     renderIdeas(); renderGoals(); renderLibrary(); renderConnectors(); if (window.FATEEN_SCHEDULES) window.FATEEN_SCHEDULES.render();
     document.dispatchEvent(new CustomEvent("fateen:lang"));
     renderMessages();
+    renderSettingsChrome();
     renderUsage();
     renderAttachPreview();
     renderInstall();
@@ -530,7 +528,13 @@
   }
   function applyTheme() {
     document.documentElement.dataset.theme = prefs.theme;
-    els.themeSelect.value = prefs.theme;
+    if (els.themeSelect) els.themeSelect.value = prefs.theme;
+    document.querySelectorAll("[data-theme-choice]").forEach(function (btn) {
+      var active = btn.getAttribute("data-theme-choice") === prefs.theme;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    if (els.settingsThemeValue) els.settingsThemeValue.textContent = t(prefs.theme === "light" ? "themeLight" : "themeDark");
     document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) {
       m.removeAttribute("media");
       m.setAttribute("content", prefs.theme === "dark" ? "#000000" : "#fafafa");
@@ -538,10 +542,49 @@
   }
   function setLang(lang) { stopDictation(); prefs.lang = lang === "en" ? "en" : "ar"; savePrefs(); applyI18n(); }
   function setTheme(theme) { prefs.theme = theme === "light" ? "light" : "dark"; savePrefs(); applyTheme(); }
-  function setModel(model) {
-    if (ALLOWED_MODELS.indexOf(model) === -1) model = ALLOWED_MODELS[0];
-    prefs.model = model; savePrefs();
-    els.settingsModelSelect.value = model;
+  /* Settings navigation: root rows -> one focused page. Account and
+     subscription keep their existing panels and return here on close. */
+  var settingsPage = "root";
+  function renderNotificationSettings() {
+    if (!els.notificationStatus) return;
+    var supported = "Notification" in window;
+    var perm = supported ? Notification.permission : "unsupported";
+    els.notificationStatus.textContent = t(
+      perm === "granted" ? "notificationsGranted" :
+      perm === "denied" ? "notificationsDenied" :
+      perm === "default" ? "notificationsDefault" : "notificationsUnsupported");
+    if (els.notificationEnableBtn) els.notificationEnableBtn.hidden = perm !== "default";
+  }
+  function renderSettingsChrome() {
+    if (els.settingsLangValue) els.settingsLangValue.textContent =
+      (prefs.lang === "ar" ? t("langAr") : t("langEn"));
+    if (els.settingsMemoryValue) els.settingsMemoryValue.textContent =
+      t("memoriesCount").replace("{count}", String((prefs.memories || []).length));
+    if (els.settingsThemeValue) els.settingsThemeValue.textContent =
+      t(prefs.theme === "light" ? "themeLight" : "themeDark");
+    renderNotificationSettings();
+    if (settingsPage !== "root") {
+      var page = $("settingsPage-" + settingsPage);
+      if (page && els.settingsTitle) els.settingsTitle.textContent = t(page.getAttribute("data-settings-title"));
+    } else if (els.settingsTitle) els.settingsTitle.textContent = t("settings");
+  }
+  function showSettingsPage(page, focus) {
+    settingsPage = page || "root";
+    var root = $("settingsRoot");
+    if (root) root.hidden = settingsPage !== "root";
+    document.querySelectorAll(".settings-page[id^='settingsPage-']").forEach(function (el) {
+      el.hidden = el.id !== "settingsPage-" + settingsPage;
+    });
+    if (els.settingsBack) els.settingsBack.hidden = settingsPage === "root";
+    renderSettingsChrome();
+    var panel = document.querySelector("#settingsPanel .panel");
+    if (panel) panel.scrollTop = 0;
+    if (focus !== false) {
+      var target = settingsPage === "root"
+        ? document.querySelector("#settingsRoot .settings-plan")
+        : els.settingsBack;
+      if (target) target.focus();
+    }
   }
 
   /* ---------------- safe markdown ---------------- */
@@ -836,6 +879,11 @@
     var text = typeof raw.text === "string" ? raw.text
       : typeof raw.content === "string" ? raw.content : "";
     text = text.replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    if (raw.kind === "task_summary" || /^task summary\s*:/i.test(text)) {
+      /* Legacy junk: hide it and delete its server copy. */
+      if (typeof raw.id === "string" && raw.id) syncMemoryDelete(raw.id.slice(0, 120));
+      return null;
+    }
     var id = typeof raw.id === "string" && raw.id ? raw.id.slice(0, 120) : "";
     if (!text || !id) return null;
     var createdAt = typeof raw.createdAt === "number" && isFinite(raw.createdAt)
@@ -899,7 +947,7 @@
   }
   function addMemory(text) {
     text = String(text || "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
-    if (text.length < 3) return false;
+    if (text.length < 3 || /^task summary\s*:/i.test(text)) return false;
     if (prefs.memories.some(function (m) { return normMemory(m.text) === normMemory(text); })) return false;
     var mem = { id: uid(), text: text, createdAt: Date.now() };
     prefs.memories.unshift(mem);
@@ -909,6 +957,8 @@
     return true;
   }
   function renderMemories() {
+    if (els.settingsMemoryValue) els.settingsMemoryValue.textContent =
+      t("memoriesCount").replace("{count}", String((prefs.memories || []).length));
     if (!els.memoryList) return;
     els.memoryList.textContent = "";
     if (!prefs.memories.length) {
@@ -1594,7 +1644,6 @@
     return row;
   }
   function renderTaskHistory() {
-    renderBrowserUsage(); /* dashboard derives from this same history */
     [[els.sidebarTaskList, 5], [els.settingsTaskList, MAX_TASK_HISTORY],
      [els.panelTaskList, MAX_TASK_HISTORY]].forEach(function (pair) {
       var box = pair[0];
@@ -2222,115 +2271,6 @@
     ensureServerTaskPolling();
   }
 
-  /* Browser usage dashboard (Settings): derived ONLY from local task
-     history. Per task, task.browserUsage wins field-by-field; anything
-     it omits is inferred from browser_* tool records (older history
-     only kept them as step labels, so those count too, minus duration).
-     Worker isolate usage is deliberately NOT fetched: that needs a
-     secret, and no secret belongs in the browser. */
-  function browserToolRecords(task) {
-    var records = (task.tools || []).filter(function (tool) {
-      return /^browser_[a-z_]+$/.test(tool.name);
-    });
-    if (records.length) return records;
-    var fromSteps = (task.steps || []).filter(function (st) {
-      return /^browser_[a-z_]+$/.test(st.label);
-    }).map(function (st) { return { name: st.label, status: st.status }; });
-    if (fromSteps.length) return fromSteps;
-    if (/^browser_[a-z_]+$/.test(task.tool || ""))
-      return [{ name: task.tool, status: task.status }];
-    return [];
-  }
-  function aggregateBrowserUsage(history) {
-    var totals = { activeSessions: 0, totalExecutionMs: 0, hasDuration: false,
-      successful: 0, failed: 0, rateLimitEvents: 0, hasActivity: false };
-    (history || []).forEach(function (task) {
-      if (!task || typeof task !== "object") return;
-      var records = browserToolRecords(task);
-      var inferred = { activeSessions: 0, totalExecutionMs: null,
-        successful: 0, failed: 0, rateLimitEvents: 0 };
-      var opens = 0, closes = 0;
-      records.forEach(function (tool) {
-        if (tool.status === "completed") {
-          inferred.successful += 1;
-          if (tool.name === "browser_open") opens += 1;
-          if (tool.name === "browser_close") closes += 1;
-        } else if (tool.status === "error") inferred.failed += 1;
-        if (tool.statusCode === 429 || isRateLimitCode(tool.errorCode, ""))
-          inferred.rateLimitEvents += 1;
-        if (typeof tool.durationMs === "number") {
-          inferred.totalExecutionMs = (inferred.totalExecutionMs || 0) + tool.durationMs;
-        }
-      });
-      /* A session counts active only while its task is still live and
-         it was opened more often than closed; a finished task's
-         leftover session is the Worker's to expire, not ours to claim. */
-      if (!isTerminalTask(task.status))
-        inferred.activeSessions = Math.max(0, opens - closes);
-      var usage = sanitizeBrowserUsage(task.browserUsage);
-      function pick(key) {
-        return (usage && usage[key] != null) ? usage[key] : inferred[key];
-      }
-      totals.activeSessions += pick("activeSessions");
-      totals.successful += pick("successful");
-      totals.failed += pick("failed");
-      totals.rateLimitEvents += pick("rateLimitEvents");
-      var ms = pick("totalExecutionMs");
-      if (ms != null) { totals.totalExecutionMs += ms; totals.hasDuration = true; }
-      if (records.length || totals.activeSessions || totals.successful ||
-          totals.failed || totals.rateLimitEvents || totals.totalExecutionMs)
-        totals.hasActivity = true;
-    });
-    return totals;
-  }
-  function formatBrowserDuration(totals) {
-    if (!totals.hasDuration) return "\u2014"; /* activity, but no timing recorded */
-    var ms = totals.totalExecutionMs;
-    var value = ms, unit = "millisecond";
-    if (ms >= 3600000) { value = ms / 3600000; unit = "hour"; }
-    else if (ms >= 60000) { value = ms / 60000; unit = "minute"; }
-    else if (ms >= 1000) { value = ms / 1000; unit = "second"; }
-    try {
-      return new Intl.NumberFormat(prefs.lang === "ar" ? "ar" : "en",
-        { style: "unit", unit: unit, unitDisplay: "short",
-          maximumFractionDigits: value < 10 && unit !== "millisecond" ? 1 : 0 }).format(value);
-    } catch (e) {
-      return Math.round(value * 10) / 10 + " " +
-        ({ millisecond: "ms", second: "s", minute: "min", hour: "h" })[unit];
-    }
-  }
-  function renderBrowserUsage() {
-    if (!els.browserUsageBox) return;
-    var totals = aggregateBrowserUsage(taskHistory);
-    els.browserUsageBox.textContent = "";
-    if (!totals.hasActivity) {
-      var empty = document.createElement("p");
-      empty.className = "browser-usage-empty";
-      empty.textContent = t("browserUsageEmpty");
-      els.browserUsageBox.appendChild(empty);
-      return;
-    }
-    var count = function (n) {
-      try { return new Intl.NumberFormat(prefs.lang === "ar" ? "ar" : "en").format(n); }
-      catch (e) { return String(n); }
-    };
-    var grid = document.createElement("dl");
-    grid.className = "browser-usage-grid";
-    [["browserUsageActiveSessions", count(totals.activeSessions), false],
-     ["browserUsageTotalTime", formatBrowserDuration(totals), false],
-     ["browserUsageSuccessful", count(totals.successful), false],
-     ["browserUsageFailed", count(totals.failed), totals.failed > 0],
-     ["browserUsageRateLimit", count(totals.rateLimitEvents), totals.rateLimitEvents > 0]
-    ].forEach(function (row) {
-      var stat = document.createElement("div");
-      stat.className = "browser-usage-stat" + (row[2] ? " is-alert" : "");
-      var dt = document.createElement("dt"); dt.textContent = t(row[0]);
-      var dd = document.createElement("dd"); dd.textContent = row[1];
-      stat.append(dt, dd); grid.appendChild(stat);
-    });
-    els.browserUsageBox.appendChild(grid);
-  }
-
   function buildMessage(chat, msg, idx) {
     var wrap = document.createElement("article");
     wrap.className = "msg msg-" + (msg.role === "user" ? "user" : "assistant");
@@ -2667,6 +2607,7 @@
     }
     if (result.kind === "memory") {
       openPanel("settingsPanel");
+      showSettingsPage("memory", false);
       var rows = els.memoryList ? els.memoryList.querySelectorAll(".memory-item") : [];
       (prefs.memories || []).forEach(function (mem, i) {
         if (mem.id !== result.memoryId || !rows[i]) return;
@@ -3707,7 +3648,7 @@
         entry.status = "error";
         if (data.error && data.error.message) st.message = cleanTaskStr(data.error.message, 500);
       }
-      /* Timing/error code feed the browser-usage dashboard; the raw
+      /* Timing/error code stay on the task record; the raw
          summary/args never persist. */
       if (typeof data.durationMs === "number") entry.durationMs = data.durationMs;
       if (data.error && (data.error.code || data.error.message)) {
@@ -4379,16 +4320,18 @@
      Closing via ✕/backdrop/Escape consumes that entry with history.back()
      (its popstate is suppressed so it can't double-close/reopen). */
   var openPanelId = null;
+  var panelReturnTo = null;
   var panelHistoryPushed = false;
   var suppressNextPop = false;
-  function openPanel(id) {
+  function openPanel(id, options) {
     stopDictation();
+    panelReturnTo = options && options.returnTo ? options.returnTo : null;
     var backdrop = $(id);
     if (!backdrop) return;
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
     if (id === "tasksPanel") startServerTaskPolling(); /* fresh history + poll */
     else stopServerTaskPolling();
-    if (id === "settingsPanel") { renderBrowserUsage(); loadServerMemories(); fetchBilling(); } /* fresh on open */
+    if (id === "settingsPanel") { showSettingsPage("root", false); loadServerMemories(); fetchBilling(); } /* fresh on open */
     if (id === "subscriptionPanel") { renderBillingPanel(); fetchBilling(); }
     var wasOpen = !!openPanelId;
     if (!wasOpen) lastFocused = document.activeElement;
@@ -4406,6 +4349,12 @@
     closeSidebar();
   }
   function closePanels(keepFocus, viaPopstate) {
+    if (panelReturnTo && openPanelId && openPanelId !== panelReturnTo) {
+      var backTo = panelReturnTo;
+      panelReturnTo = null;
+      openPanel(backTo);
+      return;
+    }
     stopServerTaskPolling();
     var wasOpen = !!openPanelId;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
@@ -4434,10 +4383,26 @@
   }
   window.addEventListener("popstate", function () {
     if (suppressNextPop) { suppressNextPop = false; return; }
-    if (openPanelId) closePanels(false, true);
+    if (openPanelId === "settingsPanel" && settingsPage !== "root") showSettingsPage("root");
+    else if (openPanelId) closePanels(false, true);
   });
   document.querySelectorAll("[data-open-panel]").forEach(function (btn) {
-    btn.addEventListener("click", function () { openPanel(btn.getAttribute("data-open-panel")); });
+    btn.addEventListener("click", function () {
+      var fromSettings = !!btn.closest("#settingsPanel");
+      openPanel(btn.getAttribute("data-open-panel"),
+        fromSettings ? { returnTo: "settingsPanel" } : null);
+    });
+  });
+  document.querySelectorAll("[data-settings-page]").forEach(function (btn) {
+    btn.addEventListener("click", function () { showSettingsPage(btn.getAttribute("data-settings-page")); });
+  });
+  if (els.settingsBack) els.settingsBack.addEventListener("click", function () { showSettingsPage("root"); });
+  document.querySelectorAll("[data-theme-choice]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setTheme(btn.getAttribute("data-theme-choice")); });
+  });
+  if (els.notificationEnableBtn) els.notificationEnableBtn.addEventListener("click", function () {
+    if (!("Notification" in window)) return;
+    Notification.requestPermission().then(renderNotificationSettings).catch(renderNotificationSettings);
   });
   document.querySelectorAll(".panel-backdrop").forEach(function (backdrop) {
     backdrop.addEventListener("click", function (e) { if (e.target === backdrop) closePanels(); });
@@ -4459,7 +4424,11 @@
   });
   document.addEventListener("keydown", function (e) {
     if (document.body.classList.contains("ftue-open")) return;
-    if (e.key === "Escape") { if (openPanelId) closePanels(); else closeSidebar(); }
+    if (e.key === "Escape") {
+      if (openPanelId === "settingsPanel" && settingsPage !== "root") showSettingsPage("root");
+      else if (openPanelId) closePanels();
+      else closeSidebar();
+    }
     /* Ctrl/⌘+K: global search over chat, tasks, files and memories. */
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault(); openPanel("searchPanel");
@@ -4476,7 +4445,6 @@
   if (els.langToggle) els.langToggle.addEventListener("click", function () { setLang(prefs.lang === "ar" ? "en" : "ar"); });
   els.themeSelect.addEventListener("change", function () { setTheme(els.themeSelect.value); });
   els.langSelect.addEventListener("change", function () { setLang(els.langSelect.value); });
-  els.settingsModelSelect.addEventListener("change", function () { setModel(els.settingsModelSelect.value); });
 
   var savedTimer = null;
   function memoryChanged() {
@@ -4571,7 +4539,7 @@
       exportedAt: new Date().toISOString(),
       /* guest id deliberately NOT exported: it is the future account-claim
          key and must never leave this device. */
-      prefs: { lang: prefs.lang, theme: prefs.theme, model: prefs.model,
+      prefs: { lang: prefs.lang, theme: prefs.theme,
                memoryName: prefs.memoryName, memoryStyle: prefs.memoryStyle, companionName: prefs.companionName, timezone: prefs.timezone, memories: prefs.memories },
       chats: chats.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt,
@@ -4805,15 +4773,20 @@
     if (!els.installBtn) return;
     if (standalone) {
       els.installBtn.hidden = true;
-      if (els.installDesc) els.installDesc.textContent = t("installed");
+      if (els.installStatus) els.installStatus.textContent = t("installed");
       return;
     }
-    if (deferredInstall) { els.installBtn.hidden = false; return; }
+    if (deferredInstall) {
+      els.installBtn.hidden = false;
+      if (els.installStatus) els.installStatus.textContent = t("installAvailable");
+      return;
+    }
     /* iOS Safari has no beforeinstallprompt: show honest manual steps. */
     var ua = navigator.userAgent || "";
     var isIos = /iphone|ipad|ipod/i.test(ua) ||
       (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-    if (isIos && els.installDesc) els.installDesc.textContent = t("installIos");
+    if (els.installStatus) els.installStatus.textContent =
+      isIos ? t("installIos") : t("installManual");
     els.installBtn.hidden = true;
   }
   var installAccepted = false;
@@ -5056,7 +5029,6 @@
   els.memoryName.value = prefs.memoryName;
   els.memoryStyle.value = prefs.memoryStyle;
   applyTheme();
-  setModel(prefs.model);
   syncBackgroundTasksToConversation({ skipRender: true }); /* cache restore */
   applyI18n();
   autoResize();

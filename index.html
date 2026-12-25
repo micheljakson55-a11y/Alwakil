@@ -41,7 +41,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap">
-<link rel="stylesheet" href="styles.css?v=49">
+<link rel="stylesheet" href="styles.css?v=50">
 </head>
 <body>
 <a class="skip-link" id="skipLink" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
@@ -351,152 +351,229 @@
   </main>
 </div>
 
-<!-- Settings panel -->
+<!-- Settings: grouped rows; every row opens one focused page -->
 <div class="panel-backdrop" id="settingsPanel" hidden>
-  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-    <header class="panel-head">
+  <section class="panel settings-panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <header class="panel-head settings-head">
+      <button type="button" class="icon-btn settings-back" id="settingsBack" hidden data-i18n-aria="back" aria-label="رجوع">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
       <h2 id="settingsTitle" data-i18n="settings">الإعدادات</h2>
       <button type="button" class="icon-btn" data-close-panel data-i18n-aria="close" aria-label="إغلاق">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </header>
 
-    <section class="settings-group" aria-labelledby="sg-settingsAccount">
-      <h3 class="settings-group-title" id="sg-settingsAccount" data-i18n="settingsAccount">الحساب والاشتراك</h3>
-      <div class="settings-card">        <button type="button" class="settings-row" data-open-panel="profilePanel"><span data-i18n="profile">حسابي</span><span class="settings-chev" aria-hidden="true">›</span></button>
-        <button type="button" class="settings-row" data-open-panel="subscriptionPanel"><span data-i18n="subscription">الاشتراك والنقاط</span><span class="settings-chev" aria-hidden="true">›</span></button>
-        <button type="button" class="settings-row" data-view-target="connectors"><span data-i18n="connectors">ربط التطبيقات</span><span class="settings-chev" aria-hidden="true">›</span></button>
-      </div>
-    </section>
-    <section class="settings-group" aria-labelledby="sg-settingsAppearance">
-      <h3 class="settings-group-title" id="sg-settingsAppearance" data-i18n="settingsAppearance">المظهر واللغة</h3>
-      <div class="settings-card">    <div class="field">
-      <label for="themeSelect" data-i18n="theme">المظهر</label>
-      <select id="themeSelect" class="input">
-        <option value="dark" data-i18n="themeDark">داكن</option>
-        <option value="light" data-i18n="themeLight">فاتح</option>
-      </select>
+    <div class="settings-page" id="settingsRoot">
+      <button type="button" class="settings-plan" data-open-panel="subscriptionPanel">
+        <span class="settings-plan-main">
+          <strong id="settingsPlanName">المجانية</strong>
+          <small id="settingsPlanPoints">نقاط فطين</small>
+          <span class="usage-bar" aria-hidden="true"><i id="settingsPlanFill"></i></span>
+        </span>
+        <span class="settings-plan-action" data-i18n="upgradePro">الترقية إلى Pro</span>
+      </button>
+
+      <section class="settings-group" aria-labelledby="sg-settingsAccount">
+        <h3 class="settings-group-title" id="sg-settingsAccount" data-i18n="settingsAccount">الحساب</h3>
+        <div class="settings-card">
+          <button type="button" class="settings-row" data-open-panel="profilePanel">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span>
+            <span class="settings-row-label" data-i18n="profile">حسابي</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-open-panel="subscriptionPanel">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/></svg></span>
+            <span class="settings-row-label" data-i18n="subscription">الاشتراك والنقاط</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-view-target="connectors">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg></span>
+            <span class="settings-row-label" data-i18n="connectors">ربط التطبيقات</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-group" aria-labelledby="sg-settingsPersonal">
+        <h3 class="settings-group-title" id="sg-settingsPersonal" data-i18n="settingsPersonal">التخصيص</h3>
+        <div class="settings-card">
+          <button type="button" class="settings-row" data-settings-page="appearance">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z"/></svg></span>
+            <span class="settings-row-label" data-i18n="theme">المظهر</span>
+            <span class="settings-row-value" id="settingsThemeValue"></span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="language">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg></span>
+            <span class="settings-row-label" data-i18n="languageTimezone">اللغة والمنطقة الزمنية</span>
+            <span class="settings-row-value" id="settingsLangValue"></span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="memory">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6-.9.9-1.4 2-1.4 3.4h-6c0-1.4-.5-2.5-1.4-3.4C6.2 14.2 5 12.4 5 10a7 7 0 0 1 7-7zM9 22h6"/></svg></span>
+            <span class="settings-row-label" data-i18n="settingsMemory">فطين والذاكرة</span>
+            <span class="settings-row-value" id="settingsMemoryValue"></span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="notifications">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16H6c1.5-1.7 2-3.4 2-6a4 4 0 0 1 8 0c0 2.6.5 4.3 2 6zM10 20a2.2 2.2 0 0 0 4 0"/></svg></span>
+            <span class="settings-row-label" data-i18n="notifications">الإشعارات</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="settings-group" aria-labelledby="sg-settingsMore">
+        <h3 class="settings-group-title" id="sg-settingsMore" data-i18n="settingsMore">المزيد</h3>
+        <div class="settings-card">
+          <button type="button" class="settings-row" data-settings-page="data">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span>
+            <span class="settings-row-label" data-i18n="settingsData">البيانات والخصوصية</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="support">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.7M12 17h.01"/></svg></span>
+            <span class="settings-row-label" data-i18n="settingsSupport">الدعم والقانوني</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="app">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg></span>
+            <span class="settings-row-label" data-i18n="settingsApp">التطبيق</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="settings-row" data-settings-page="owner">
+            <span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 15c3-2 5 2 8 0s5 2 8 0V5c-3 2-5-2-8 0S7 3 4 5"/></svg></span>
+            <span class="settings-row-label" data-i18n="ownerHealthTitle">صحة فطين (للمالك)</span><span class="settings-chev" aria-hidden="true">›</span>
+          </button>
+        </div>
+      </section>
     </div>
-    <div class="field">
-      <label for="langSelect" data-i18n="language">اللغة</label>
-      <select id="langSelect" class="input">
-        <option value="ar" data-i18n="langAr">العربية</option>
-        <option value="en" data-i18n="langEn">English</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="timezoneSelect" data-i18n="timezone">المنطقة الزمنية</label>
-      <select id="timezoneSelect" class="input"></select>
-    </div>
-    <details class="advanced-options">
-      <summary data-i18n="advancedOptions">خيارات متقدمة</summary>
-      <div class="field">
-        <label for="settingsModelSelect" data-i18n="model">النموذج</label>
-      <select id="settingsModelSelect" class="input">
-        <option value="gemini-flash-lite-latest" data-i18n="modelFast">Gemini Flash Lite — سريع</option>
-        <option value="gemini-2.5-flash" data-i18n="modelFlash">Gemini 2.5 Flash — أذكى</option>
-        <option value="claude" disabled data-i18n="modelClaudeSoon">Claude — قريباً</option>
-        <option value="openai" disabled data-i18n="modelOpenAISoon">OpenAI — قريباً</option>
+
+    <div class="settings-page" id="settingsPage-appearance" data-settings-title="theme" hidden>
+      <div class="settings-card settings-form-card">
+        <div class="settings-choice" role="group" data-i18n-aria="theme" aria-label="المظهر">
+          <div class="segmented">
+            <button type="button" data-theme-choice="dark" data-i18n="themeDark">داكن</button>
+            <button type="button" data-theme-choice="light" data-i18n="themeLight">فاتح</button>
+          </div>
+        </div>
+        <select id="themeSelect" class="visually-hidden" tabindex="-1" aria-hidden="true">
+          <option value="dark">داكن</option><option value="light">فاتح</option>
         </select>
       </div>
-    </details>
+    </div>
 
-      </div>
-    </section>
-    <section class="settings-group" aria-labelledby="sg-settingsMemory">
-      <h3 class="settings-group-title" id="sg-settingsMemory" data-i18n="settingsMemory">فطين والذاكرة</h3>
-      <div class="settings-card">    <div class="field">
-      <label for="memoryName" data-i18n="memoryName">اسمك (اختياري)</label>
-      <input id="memoryName" class="input" type="text" maxlength="60" autocomplete="name"
-             data-i18n-placeholder="memoryNamePlaceholder" placeholder="مثال: عبدالرحمن">
-    </div>
-    <div class="field">
-      <label for="memoryStyle" data-i18n="memoryStyle">أسلوب الرد المفضل</label>
-      <select id="memoryStyle" class="input">
-        <option value="" data-i18n="styleDefault">افتراضي</option>
-        <option value="concise" data-i18n="styleConcise">مختصر ومباشر</option>
-        <option value="detailed" data-i18n="styleDetailed">مفصّل مع أمثلة</option>
-        <option value="friendly" data-i18n="styleFriendly">ودود وبسيط</option>
-        <option value="formal" data-i18n="styleFormal">رسمي واحترافي</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="companionSelect" data-i18n="companionNameTitle">اسم رفيقك</label>
-      <select id="companionSelect" class="input"></select>
-    </div>
-    <p class="sync-note" id="memorySyncNote" role="status" aria-live="polite"></p>
-    <div class="memory-list" id="memoryList"></div>
-    <div class="memory-add">
-      <input id="memoryAddInput" class="input" type="text" maxlength="160" data-i18n-placeholder="memoryAddPlaceholder" placeholder="أضف معلومة ليتذكرها">
-      <button type="button" class="btn btn-ghost" id="memoryAddBtn" data-i18n="memoryAdd">إضافة</button>
-    </div>
-    <p class="saved-note" id="savedNote" role="status" aria-live="polite"></p>
-
-      </div>
-    </section>
-    <section class="settings-group" aria-labelledby="sg-settingsData">
-      <h3 class="settings-group-title" id="sg-settingsData" data-i18n="settingsData">البيانات والخصوصية</h3>
-      <div class="settings-card">    <div class="btn-row">
-      <button type="button" class="btn btn-ghost" id="exportBtn" data-i18n="exportData">تصدير المحادثات</button>
-      <button type="button" class="btn btn-ghost" id="importBtn" data-i18n="importData">استيراد المحادثات</button>
-      <input type="file" id="importInput" hidden accept="application/json,.json">
-    </div>
-    <div class="btn-row btn-row-spaced">
-      <button type="button" class="btn btn-ghost" id="clearMemoryBtn" data-i18n="clearMemory">مسح الذاكرة</button>
-      <button type="button" class="btn btn-ghost btn-danger-text" id="clearChatsBtn" data-i18n="clearMainChat">مسح المحادثة الرئيسية</button>
-      <button type="button" class="btn btn-ghost btn-danger-text" id="clearAllBtn" data-i18n="clearAllData">مسح كل بيانات الجهاز</button>
-    </div>
-    <p class="saved-note" id="dataNote" role="status" aria-live="polite"></p>
-
-    <div class="btn-row">
-      <button type="button" class="btn btn-ghost btn-danger-text" id="deleteServerBtn" data-i18n="deleteServerData">حذف بيانات الخادم</button>
-    </div>
-    <p class="saved-note" id="serverDataNote" role="status" aria-live="polite"></p>
-      </div>
-    </section>
-    <section class="settings-group" aria-labelledby="sg-settingsSupport">
-      <h3 class="settings-group-title" id="sg-settingsSupport" data-i18n="settingsSupport">الدعم</h3>
-      <div class="settings-card">    <div class="field">
-      <label for="feedbackInput" data-i18n="feedbackTitle">أرسل ملاحظة</label>
-      <textarea id="feedbackInput" class="input" rows="3" maxlength="2000" dir="auto"
-        data-i18n-placeholder="feedbackPlaceholder" placeholder="ملاحظتك عن فطين… لا ترسل كلمات مرور أو أسراراً"></textarea>
-    </div>
-    <div class="btn-row">
-      <button type="button" class="btn btn-ghost" id="feedbackBtn" data-i18n="feedbackSend">إرسال الملاحظة</button>
-    </div>
-    <p class="saved-note" id="feedbackNote" role="status" aria-live="polite"></p>
-    <p class="panel-desc">
-      <a href="/privacy.html" data-i18n="ftuePrivacy">الخصوصية</a>
-      <span aria-hidden="true">·</span>
-      <a href="/terms.html" data-i18n="ftueTerms">الشروط</a>
-    </p>
-
-      </div>
-    </section>
-    <details class="settings-group settings-owner">
-      <summary class="settings-group-title" data-i18n="ownerHealthTitle">للمالك</summary>
-      <div class="settings-card">    <div class="field">
-      <label for="ownerTokenInput" data-i18n="ownerToken">سر المالك</label>
-      <input id="ownerTokenInput" class="input" type="password" autocomplete="off" dir="ltr">
-    </div>
-    <div class="btn-row">
-      <button type="button" class="btn btn-ghost" id="ownerHealthBtn" data-i18n="ownerHealthLoad">عرض الصحة</button>
-    </div>
-    <div class="owner-health" id="ownerHealthBox" aria-live="polite"></div>
-
-      </div>
-    </details>
-    <section class="settings-group" aria-labelledby="sg-settingsApp">
-      <h3 class="settings-group-title" id="sg-settingsApp" data-i18n="settingsApp">التطبيق</h3>
-      <div class="settings-card">
-        <div class="btn-row">
-          <button type="button" class="btn btn-ghost" id="replayIntroBtn" data-i18n="replayIntroBtn">عرض الصفحة التعريفية</button>
-          <button type="button" class="btn btn-primary" id="installBtn" hidden data-i18n="installBtn">تثبيت التطبيق</button>
+    <div class="settings-page" id="settingsPage-language" data-settings-title="languageTimezone" hidden>
+      <div class="settings-card settings-form-card">
+        <div class="field">
+          <label for="langSelect" data-i18n="language">اللغة</label>
+          <select id="langSelect" class="input">
+            <option value="ar" data-i18n="langAr">العربية</option>
+            <option value="en" data-i18n="langEn">English</option>
+          </select>
         </div>
-        <p class="panel-desc" id="installDesc" data-i18n="installDesc">ثبّت فطين على شاشتك الرئيسية لوصول أسرع وتجربة تطبيق كاملة.</p>
+        <div class="field">
+          <label for="timezoneSelect" data-i18n="timezone">المنطقة الزمنية</label>
+          <select id="timezoneSelect" class="input"></select>
+        </div>
       </div>
-    </section>
-    <button type="button" class="btn btn-ghost panel-close-bottom" data-close-panel data-i18n="close">إغلاق</button>
+    </div>
+
+    <div class="settings-page" id="settingsPage-memory" data-settings-title="settingsMemory" hidden>
+      <div class="settings-card settings-form-card">
+        <div class="field">
+          <label for="memoryName" data-i18n="memoryName">اسمك</label>
+          <input id="memoryName" class="input" type="text" maxlength="60" autocomplete="name"
+                 data-i18n-placeholder="memoryNamePlaceholder" placeholder="مثال: عبدالرحمن">
+        </div>
+        <div class="field">
+          <label for="memoryStyle" data-i18n="memoryStyle">أسلوب الرد</label>
+          <select id="memoryStyle" class="input">
+            <option value="" data-i18n="styleDefault">افتراضي</option>
+            <option value="concise" data-i18n="styleConcise">مختصر ومباشر</option>
+            <option value="detailed" data-i18n="styleDetailed">مفصّل مع أمثلة</option>
+            <option value="friendly" data-i18n="styleFriendly">ودود وبسيط</option>
+            <option value="formal" data-i18n="styleFormal">رسمي واحترافي</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="companionSelect" data-i18n="companionNameTitle">اسم رفيقك</label>
+          <select id="companionSelect" class="input"></select>
+        </div>
+      </div>
+      <h3 class="settings-subhead" data-i18n="memoriesTitle">ما يتذكره فطين عنك</h3>
+      <div class="settings-card settings-form-card">
+        <div class="memory-list" id="memoryList"></div>
+        <div class="memory-add">
+          <input id="memoryAddInput" class="input" type="text" maxlength="160" data-i18n-placeholder="memoryAddPlaceholder" placeholder="أضف معلومة ليتذكرها">
+          <button type="button" class="btn btn-primary" id="memoryAddBtn" data-i18n="memoryAdd">إضافة</button>
+        </div>
+        <p class="settings-status" id="memorySyncNote" role="status" aria-live="polite"></p>
+        <p class="settings-status" id="savedNote" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+
+    <div class="settings-page" id="settingsPage-notifications" data-settings-title="notifications" hidden>
+      <div class="settings-card">
+        <div class="settings-info-row">
+          <span data-i18n="notificationsInApp">إشعارات داخل فطين</span>
+          <strong data-i18n="notificationsOn">مفعّلة</strong>
+        </div>
+        <div class="settings-info-row">
+          <span data-i18n="notificationsBrowser">إشعارات المتصفح</span>
+          <strong id="notificationStatus"></strong>
+        </div>
+        <button type="button" class="settings-row" id="notificationEnableBtn" hidden>
+          <span class="settings-row-label" data-i18n="notificationsEnable">تفعيل إشعارات المتصفح</span><span class="settings-chev" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="settings-row" data-view-target="schedules">
+          <span class="settings-row-label" data-i18n="notificationsOpen">التذكيرات والإشعارات</span><span class="settings-chev" aria-hidden="true">›</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="settings-page" id="settingsPage-data" data-settings-title="settingsData" hidden>
+      <div class="settings-card">
+        <button type="button" class="settings-row" id="exportBtn"><span class="settings-row-label" data-i18n="exportData">تصدير المحادثات</span><span class="settings-chev" aria-hidden="true">›</span></button>
+        <button type="button" class="settings-row" id="importBtn"><span class="settings-row-label" data-i18n="importData">استيراد المحادثات</span><span class="settings-chev" aria-hidden="true">›</span></button>
+        <input type="file" id="importInput" hidden accept="application/json,.json">
+      </div>
+      <div class="settings-card settings-danger-card">
+        <button type="button" class="settings-row" id="clearMemoryBtn"><span class="settings-row-label" data-i18n="clearMemory">مسح الذاكرة</span></button>
+        <button type="button" class="settings-row" id="clearChatsBtn"><span class="settings-row-label" data-i18n="clearMainChat">مسح المحادثة الرئيسية</span></button>
+        <button type="button" class="settings-row" id="deleteServerBtn"><span class="settings-row-label" data-i18n="deleteServerData">حذف بيانات الخادم</span></button>
+        <button type="button" class="settings-row" id="clearAllBtn"><span class="settings-row-label" data-i18n="clearAllData">مسح كل بيانات الجهاز</span></button>
+      </div>
+      <p class="settings-status" id="dataNote" role="status" aria-live="polite"></p>
+      <p class="settings-status" id="serverDataNote" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="settings-page" id="settingsPage-support" data-settings-title="settingsSupport" hidden>
+      <div class="settings-card settings-form-card">
+        <div class="field">
+          <label for="feedbackInput" data-i18n="feedbackTitle">أرسل ملاحظة</label>
+          <textarea id="feedbackInput" class="input" rows="4" maxlength="2000" dir="auto"
+            data-i18n-placeholder="feedbackPlaceholder" placeholder="ملاحظتك عن فطين…"></textarea>
+        </div>
+        <button type="button" class="btn btn-primary settings-wide-btn" id="feedbackBtn" data-i18n="feedbackSend">إرسال</button>
+        <p class="settings-status" id="feedbackNote" role="status" aria-live="polite"></p>
+      </div>
+      <div class="settings-card">
+        <a class="settings-row" href="/privacy.html"><span class="settings-row-label" data-i18n="ftuePrivacy">الخصوصية</span><span class="settings-chev" aria-hidden="true">›</span></a>
+        <a class="settings-row" href="/terms.html"><span class="settings-row-label" data-i18n="ftueTerms">الشروط</span><span class="settings-chev" aria-hidden="true">›</span></a>
+      </div>
+    </div>
+
+    <div class="settings-page" id="settingsPage-app" data-settings-title="settingsApp" hidden>
+      <div class="settings-card">
+        <button type="button" class="settings-row" id="installBtn" hidden><span class="settings-row-label" data-i18n="installBtn">تثبيت التطبيق</span><span class="settings-chev" aria-hidden="true">›</span></button>
+        <div class="settings-info-row" id="installStatusRow"><span data-i18n="installApp">تثبيت فطين</span><strong id="installStatus"></strong></div>
+        <button type="button" class="settings-row" id="replayIntroBtn"><span class="settings-row-label" data-i18n="replayIntroBtn">عرض الصفحة التعريفية</span><span class="settings-chev" aria-hidden="true">›</span></button>
+      </div>
+      <p class="settings-version">Fteen · v50</p>
+    </div>
+
+    <div class="settings-page" id="settingsPage-owner" data-settings-title="ownerHealthTitle" hidden>
+      <div class="settings-card settings-form-card">
+        <div class="field">
+          <label for="ownerTokenInput" data-i18n="ownerToken">سر المالك</label>
+          <input id="ownerTokenInput" class="input" type="password" autocomplete="off" dir="ltr">
+        </div>
+        <button type="button" class="btn btn-primary settings-wide-btn" id="ownerHealthBtn" data-i18n="ownerHealthLoad">عرض الصحة</button>
+        <div class="owner-health" id="ownerHealthBox" aria-live="polite"></div>
+      </div>
+    </div>
   </section>
 </div>
 
@@ -600,7 +677,7 @@
 
 <script src="i18n.js" defer></script>
 <script src="core-ui.js" defer></script>
-<script src="app.js?v=49" defer></script>
+<script src="app.js?v=50" defer></script>
 <script src="account-sync.js" defer></script>
 <script src="schedule-ui.js" defer></script>
 </body>

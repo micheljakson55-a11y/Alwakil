@@ -15,7 +15,7 @@
 //                    Gemini tool calling is available)
 //     "guestId":     "guest-<uuid>" (optional; enables KV memories —
 //                    relevant saved memories are injected, and after a
-//                    successful agent run a task-summary memory plus
+//                    successful agent run task-history mirrors plus
 //                    task/artifact/checkpoint records are saved)
 //     "background":  true (optional; background-task execution — skips
 //                    memory retrieval and saving entirely)
@@ -83,7 +83,7 @@
 //     quota (see _security/gate.js).
 //
 // V4 memory: with a guestId and the FATEEN_KV binding (see _db.js), a successful
-// agent run also persists a task-summary memory (secrets redacted),
+// agent run persists task history only (never a task-summary memory),
 // the completed task, artifact metadata and a final checkpoint, and
 // reports it as {memory:{saved:true,...}} (JSON) or an SSE
 // {"type":"memory",...} event. Without KV, chat still answers and
@@ -153,7 +153,6 @@ import {
 import {
   createArtifact as storeArtifact,
   createCheckpoint as storeCheckpoint,
-  createMemory as storeMemory,
   createTask as storeTask,
   isStorageConfigured,
   isValidGuestId,
@@ -494,10 +493,11 @@ async function fetchSavedMemories(env, parsed) {
   }
 }
 
-// After a successful agent run: save a task-summary memory (secrets
-// redacted), mirror the completed task, record artifact metadata and
-// a final checkpoint. Returns the {memory} report for the response,
-// or null when memory does not apply (no guestId / background run).
+// After a successful agent run: mirror the completed task, artifact
+// metadata and a final checkpoint. Task history is deliberately NOT
+// saved as memory: memory is only durable facts/preferences/goals the
+// user can inspect and edit. Returns a small report for the response,
+// or null when this does not apply (no guestId / background run).
 async function persistAgentSuccess(env, parsed, result) {
   if (!parsed.guestId || parsed.background) return null;
   if (!isStorageConfigured(env)) {
@@ -509,18 +509,6 @@ async function persistAgentSuccess(env, parsed, result) {
     .replace(/\s+/g, " ").trim().slice(0, 500);
   if (!question || !answer) return { saved: false, reason: "nothing_to_save" };
   try {
-    const { memory, deduped } = await storeMemory(
-      env,
-      parsed.guestId,
-      {
-        text: `Task summary: asked "${question}" — result: ${answer}`.slice(0, 1000),
-        kind: "task_summary",
-        source: "agent",
-      },
-      { onSecret: "redact" }
-    );
-    // Task / artifact / checkpoint mirrors are secondary: each is
-    // best-effort so one failure cannot lose the memory report.
     const rawTask = result?.task;
     if (rawTask?.id) {
       try {
@@ -548,9 +536,9 @@ async function persistAgentSuccess(env, parsed, result) {
           label: "Completed",
           state: { artifactIds: (result.artifacts || []).map((a) => a.id).filter(Boolean) },
         }).catch(() => {});
-      } catch { /* memory already saved; mirrors are best-effort */ }
+      } catch { /* task mirrors are best-effort; chat already succeeded */ }
     }
-    return { saved: true, id: memory.id, ...(deduped ? { deduped: true } : {}) };
+    return { saved: false, reason: "task_history_only" };
   } catch {
     return { saved: false, reason: "storage_failed" };
   }

@@ -227,7 +227,13 @@ function clampLimit(value, fallback, max) {
 }
 
 // ---------------------------------------------------------------- memories
-const MEMORY_KINDS = new Set(["fact", "preference", "goal", "task_summary", "note"]);
+const MEMORY_KINDS = new Set(["fact", "preference", "goal", "note"]);
+// Legacy agent task summaries are task history, not user memory. They
+// are rejected on write and purged lazily when an old list is read.
+export function isTaskSummaryMemory(memory) {
+  return !!memory && (memory.kind === "task_summary" ||
+    /^task summary\s*:/i.test(String(memory.text || "").trim()));
+}
 const MEMORY_SOURCES = new Set(["user", "chat", "agent", "system"]);
 
 const memKey = (user, id) => `mem:${user}:${id}`;
@@ -254,6 +260,9 @@ function cleanMemoryText(text, onSecret) {
   if (cleaned.length < 3) throw validation('"text" is too short to remember (min 3 characters).');
   if (cleaned.length > LIMITS.maxMemoryChars) {
     throw validation(`"text" is too long (max ${LIMITS.maxMemoryChars} characters).`);
+  }
+  if (/^task summary\s*:/i.test(cleaned)) {
+    throw validation("Task summaries belong in task history, not memory.");
   }
   if (containsSecret(cleaned)) {
     if (onSecret !== "redact") {
@@ -335,8 +344,16 @@ export async function createMemory(env, user, input = {}, options = {}) {
 export async function listMemories(env, user, { limit } = {}) {
   const kv = requireKv(env);
   requireGuestId(user);
-  return listByIndex(kv, memIndexKey(user), (id) => memKey(user, id),
-    clampLimit(limit, 50, LIMITS.maxMemoriesPerUser));
+  const all = await listByIndex(kv, memIndexKey(user), (id) => memKey(user, id),
+    LIMITS.maxMemoriesPerUser);
+  const clean = [];
+  for (const memory of all) {
+    if (isTaskSummaryMemory(memory)) {
+      await kv.delete(memKey(user, memory.id)).catch(() => {});
+      await indexRemove(kv, memIndexKey(user), memory.id).catch(() => {});
+    } else clean.push(memory);
+  }
+  return clean.slice(0, clampLimit(limit, 50, LIMITS.maxMemoriesPerUser));
 }
 
 export async function getMemory(env, user, id) {
@@ -386,8 +403,8 @@ function tokensOf(text) {
 
 // Memories relevant to a query (chat injection): token overlap first,
 // then newest fact/preference/goal memories as standing context.
-// task_summary records only surface on actual overlap, so old task
-// chatter doesn't crowd every prompt.
+// Only durable user facts/preferences/goals/notes live here; task
+// history is stored separately and never injected as memory.
 export async function relevantMemories(env, user, query, { limit = 8 } = {}) {
   const all = await listMemories(env, user, { limit: LIMITS.maxMemoriesPerUser });
   const queryTokens = tokensOf(query || "");

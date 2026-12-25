@@ -230,7 +230,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -414,7 +414,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو فطين؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -461,7 +461,7 @@ test("icon cache-bust v23 icons, SW v37: every reference versioned, old caches p
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
     assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v49/);
+  assert.match(sw, /alwakil-shell-v50/);
   assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
   for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
@@ -537,7 +537,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarMain", "sidebarTools", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -593,7 +593,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(!html.includes('id="sidebarTaskList"'), "no clutter history in sidebar");
   assert.ok(!html.includes('id="settingsTaskList"'), "no duplicate history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -604,49 +604,34 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
     assert.ok(t.ar[k] && t.en[k], `i18n ${k}`);
 });
 
-test("browser usage dashboard: local history only, no worker secret", async () => {
+test("settings: grouped rows, focused pages, no model picker or filler", async () => {
   const html = read("index.html"), app = read("app.js"), css = read("styles.css");
-  // Removed from Settings (clutter); derivation stays for task cards.
-  assert.ok(!html.includes('id="browserUsageBox"'), "no usage dashboard clutter in settings");
-  assert.ok(!html.includes('id="usageBox"'), "points live in subscription, not settings");
-  // Derivation: browserUsage preferred, browser_* records inferred,
-  // legacy step labels counted, rate limits + open/close sessions.
-  for (const needle of [
-    "function sanitizeBrowserUsage", "function sanitizeToolRecords",
-    "function aggregateBrowserUsage", "function renderBrowserUsage",
-    "task.browserUsage", "browser_open", "browser_close",
-    "too_many_sessions", "action_limit", "statusCode === 429",
-    "browserUsageEmpty", "hasActivity",
-  ]) assert.ok(app.includes(needle), `missing ${needle}`);
-  assert.match(app, /\/\^browser_\[a-z_\]\+\$\//);
-  // Refresh on Settings open + whenever task history re-renders.
-  assert.match(app, /id === "settingsPanel"\) \{ renderBrowserUsage\(\); loadServerMemories\(\); fetchBilling\(\); \} \/\* fresh on open \*\//);
-  assert.match(app, /function renderTaskHistory\(\) \{\s*renderBrowserUsage\(\);/);
-  // No secret / no worker fetch from the browser; session tokens and
-  // tool args/summaries are never persisted by the sanitisers.
-  assert.ok(!/BROWSER_(WORKER|RUNTIME)_(SECRET|TOKEN|KEY)/.test(app + html));
-  assert.ok(!/fetch\([^)]*(browser|isolate|usage)/i.test(app), "no usage fetch");
-  const sanitisers = app.slice(app.indexOf("function sanitizeBrowserUsage"),
-    app.indexOf("function sanitizeArtifactName"));
-  assert.ok(!/argsPreview|summary:/.test(sanitisers), "args/summary not persisted");
-  assert.match(sanitisers, /never retain the tokens/);
-  // RTL-safe grid (logical, auto-fit) + empty state styling.
-  for (const cls of [".browser-usage-box{", ".browser-usage-grid{",
-    ".browser-usage-stat dd{", ".browser-usage-empty{"])
-    assert.ok(css.includes(cls), `missing ${cls}`);
-  assert.match(css, /\.browser-usage-grid\{[^}]*auto-fit/);
-  assert.ok(!/\.browser-usage[^}]*margin-(left|right)/.test(css), "logical props only");
-  // i18n ar/en for every dashboard string (parity test covers equality).
+  const settings = html.slice(html.indexOf('id="settingsPanel"'), html.indexOf('id="tasksPanel"'));
+  for (const page of ["appearance", "language", "memory", "notifications", "data", "support", "app", "owner"]) {
+    assert.ok(settings.includes(`data-settings-page="${page}"`), `row ${page}`);
+    assert.ok(settings.includes(`id="settingsPage-${page}"`), `page ${page}`);
+  }
+  for (const panel of ["profilePanel", "subscriptionPanel"])
+    assert.ok(settings.includes(`data-open-panel="${panel}"`), `settings opens ${panel}`);
+  assert.ok(settings.includes('data-view-target="connectors"'));
+  assert.ok(settings.includes('id="settingsBack"') && settings.includes('id="settingsPlanPoints"'));
+  assert.match(app, /function showSettingsPage/);
+  assert.match(app, /returnTo: "settingsPanel"/);
+  assert.match(app, /settingsPage !== "root"/);
+  for (const gone of ["settingsModelSelect", "advancedOptions", "modelFast", "browserUsageBox",
+    "renderBrowserUsage", "aggregateBrowserUsage", "installDesc"])
+    assert.ok(!settings.includes(gone) && !app.includes(gone), `gone ${gone}`);
+  assert.ok(!/Gemini Flash Lite —|Claude — قريباً|OpenAI — قريباً/.test(settings));
+  assert.match(css, /\.settings-row-icon\{/);
+  assert.match(css, /\.settings-plan\{/);
+  assert.match(css, /html\[dir="rtl"\] \.settings-chev/);
   await import("../i18n.js");
   const tr = globalThis.ALWAKIL_I18N;
-  for (const k of ["browserUsageTitle", "browserUsageDesc", "browserUsageEmpty",
-    "browserUsageActiveSessions", "browserUsageTotalTime", "browserUsageSuccessful",
-    "browserUsageFailed", "browserUsageRateLimit", "browserUsageWorkerNote"]) {
+  for (const k of ["back", "languageTimezone", "notifications", "notificationsBrowser",
+    "settingsPersonal", "settingsMore", "memoriesCount"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
-    assert.ok(k === "browserUsageTitle" || k === "browserUsageDesc" || k === "browserUsageWorkerNote" || app.includes(`"${k}"`), `${k} used or retired with settings clutter`);
-  }
-  assert.match(tr.en.browserUsageWorkerNote, /isolate.*not fetched.*secret/i);
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.ok(!tr.ar.advancedOptions && !tr.en.advancedOptions);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
 });
 
 test("V4 task center + memory sync + guestId in chat", async () => {
@@ -667,7 +652,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
   assert.match(app, /function guestQuery\(\) \{ return "guestId=" \+ encodeURIComponent\(guest\.id\); \}/);
   assert.match(app, /id === "tasksPanel"\) startServerTaskPolling\(\);/);
   assert.match(app, /else stopServerTaskPolling\(\);/);
-  assert.match(app, /function closePanels\(keepFocus, viaPopstate\) \{\s*stopServerTaskPolling\(\);/);
+  assert.match(app, /function closePanels\(keepFocus, viaPopstate\) \{[\s\S]*?stopServerTaskPolling\(\);/);
   assert.match(app, /openPanelId === "tasksPanel" \|\| hasNonterminalServerTask\(\)\)\s*fetchServerTasks\(\);/);
   assert.match(app, /setInterval\(function \(\) \{[\s\S]*?\}, 5000\)/);
   // create + cancel/resume/approve actions, status-driven
@@ -718,7 +703,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "memorySyncing", "memorySynced", "memoryLocalOnly"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.match(tr.en.memoryLocalOnly, /this device only/i);
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
 });
 
 test("V5 main conversation central: background tasks inline", async () => {
@@ -775,7 +760,7 @@ test("V5 main conversation central: background tasks inline", async () => {
   // compact progress label on the existing card + inline alignment
   assert.ok(!app.includes("task-status-pill"), "no status pill or visible percentage");
   assert.ok(css.includes(".msg .server-task.is-inline{"), "inline card css");
-  assert.match(read("sw.js"), /alwakil-shell-v49/);
+  assert.match(read("sw.js"), /alwakil-shell-v50/);
 });
 
 test("IA refresh: library/connectors independent, benefit ideas, grouped settings, swipe + rail", async () => {
@@ -788,7 +773,7 @@ test("IA refresh: library/connectors independent, benefit ideas, grouped setting
   assert.ok(!app.includes("connectorsSection"), "connectors not inside ideas");
   for (const k of ["ideaGmailUseTitle","ideaCalendarUseTitle","ideaDriveUseTitle","ideaWhatsAppTitle","ideaBillsTitle","ideaTasksTitle"])
     assert.ok(app.includes(k), `benefit card ${k}`);
-  for (const g of ["settingsAccount","settingsAppearance","settingsMemory","settingsData","settingsSupport","settingsApp"])
+  for (const g of ["settingsAccount","settingsPersonal","settingsMemory","settingsData","settingsSupport","settingsApp","settingsMore"])
     assert.ok(html.includes(`data-i18n="${g}"`), `settings group ${g}`);
   assert.match(css, /\.settings-card\{/);
   assert.ok(html.includes('id="edgeSwipe"'), "edge swipe zone");

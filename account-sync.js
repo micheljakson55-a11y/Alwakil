@@ -76,7 +76,10 @@
     });
     if (JSON.stringify(chats) !== JSON.stringify(local.chats)) { save(KEYS.chats, chats); changed = true; }
     var prefs = Object.assign({}, remote.prefs || {}, local.prefs || {});
-    prefs.memories = unionById((local.prefs || {}).memories, (remote.prefs || {}).memories).slice(0, 50);
+    prefs.memories = unionById((local.prefs || {}).memories, (remote.prefs || {}).memories)
+      .filter(function (m) { return m && m.kind !== "task_summary" && !/^task summary\s*:/i.test(String(m.text || "").trim()); })
+      .slice(0, 50);
+    delete prefs.model; /* model routing is internal */
     if (!prefs.memoryName && remote.prefs) prefs.memoryName = remote.prefs.memoryName || "";
     if (JSON.stringify(prefs) !== JSON.stringify(local.prefs)) { save(KEYS.prefs, prefs); changed = true; }
     return changed;

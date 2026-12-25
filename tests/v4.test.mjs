@@ -148,16 +148,24 @@ test("db memories: secrets rejected by default, redacted on request", async () =
 });
 
 test("db memories: relevant ranking prefers overlap, standing context fills", async () => {
-  const { env } = envWithKv();
+  const { env, kv } = envWithKv();
   await createMemory(env, GUEST, { text: "User is learning Spanish verbs", kind: "goal" });
   await createMemory(env, GUEST, { text: "User drinks coffee every morning", kind: "preference" });
-  await createMemory(env, GUEST, {
-    text: "Task summary: asked about taxes — result: filed", kind: "task_summary", source: "agent",
-  });
+  await assert.rejects(
+    () => createMemory(env, GUEST, {
+      text: "Task summary: asked about taxes — result: filed", kind: "task_summary", source: "agent",
+    }), /must be one of|Task summaries/);
+  // Legacy junk already in KV is purged on read, never injected.
+  kv.store.set(`mem:${GUEST}:legacy-junk`, JSON.stringify({
+    id: "legacy-junk", userId: GUEST, kind: "task_summary", source: "agent",
+    text: "Task summary: asked \"coffee\" — result: old", createdAt: new Date().toISOString(),
+  }));
+  const idx = JSON.parse(kv.store.get(`mem-index:${GUEST}`) || "[]");
+  kv.store.set(`mem-index:${GUEST}`, JSON.stringify(["legacy-junk", ...idx]));
   const hits = await relevantMemories(env, GUEST, "What coffee should I buy?");
   assert.match(hits[0].text, /coffee/);
   assert.ok(!hits.some((m) => m.kind === "task_summary"),
-    "task summaries need real overlap to surface");
+    "legacy task summaries are purged, never surfaced");
 });
 
 test("db tasks: create/list/get/update/delete + key layout", async () => {
@@ -412,7 +420,7 @@ function chat(body, env, headers = {}) {
   });
 }
 
-test("chat: guestId injects relevant memories and saves task summary", async () => {
+test("chat: guestId injects relevant memories and saves task history only", async () => {
   const { env, kv } = envWithKv();
   env.GEMINI_API_KEY = "test-key";
   await createMemory(env, GUEST, {
@@ -427,8 +435,7 @@ test("chat: guestId injects relevant memories and saves task summary", async () 
     }, env);
     assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.memory.saved, true);
-    assert.ok(data.memory.id);
+    assert.deepEqual(data.memory, { saved: false, reason: "task_history_only" });
     assert.ok(
       JSON.stringify(requests[0].body).includes("User drinks coffee every morning"),
       "saved memory injected into the model request"
@@ -436,9 +443,9 @@ test("chat: guestId injects relevant memories and saves task summary", async () 
   });
 
   const memories = await listMemories(env, GUEST);
-  const summary = memories.find((m) => m.kind === "task_summary");
-  assert.ok(summary, "task summary memory saved after agent success");
-  assert.match(summary.text, /coffee roast/);
+  assert.equal(memories.length, 1, "only the durable preference remains");
+  assert.ok(!memories.some((m) => m.kind === "task_summary" || /^Task summary:/i.test(m.text)),
+    "agent success never creates task-summary memory");
   for (const value of kv.store.values()) {
     assert.ok(!value.includes("supersecretvalue123"), "secret never reaches KV");
   }
@@ -502,7 +509,7 @@ test("chat: guestId without KV answers honestly; bad guestId rejected", async ()
   assert.equal(res.status, 400);
 });
 
-test("chat: streaming agent success emits memory event", async () => {
+test("chat: streaming agent success emits task-history-only memory event", async () => {
   const { env } = envWithKv();
   env.GEMINI_API_KEY = "test-key";
   await withGemini("Streamed answer.", async () => {
@@ -513,10 +520,10 @@ test("chat: streaming agent success emits memory event", async () => {
     assert.equal(res.status, 200);
     const body = await res.text();
     assert.match(body, /Streamed answer\./);
-    assert.match(body, /"type":"memory","saved":true/);
+    assert.match(body, /"type":"memory","saved":false,"reason":"task_history_only"/);
     assert.match(body, /\[DONE\]/);
   });
-  assert.ok((await listMemories(env, GUEST)).some((m) => m.kind === "task_summary"));
+  assert.equal((await listMemories(env, GUEST)).length, 0);
 });
 
 test("tasks: retried create with same clientRequestId dedupes, no duplicate", async () => {
