@@ -1076,3 +1076,24 @@ external key or account is **off by default**.
   write per reply (free plan: 1,000/day). Account deletion removes it.
 - **HSTS** (`max-age=31536000; includeSubDomains`) on static assets
   and every API response, alongside the existing headers.
+
+### 5. Quality
+- **Saudi-dialect eval set** `evals/saudi-arabic.json` (42 cases:
+  chat, research, coding, files, browser, analysis, approvals,
+  schedules, long tasks, privacy). CI (`tests/evals-saudi.test.mjs`)
+  checks routing properties offline and runs a sample through
+  `/api/chat` with a mocked provider (Arabic, sanitized). 10 cases are
+  marked `knownGap` — real misroutes found by the set (e.g. "جدول"
+  read as a schedule, ID/card numbers not classified sensitive,
+  restaurant booking not flagged consequential); fixing one makes the
+  test ask you to drop its flag. Live run (spends quota):
+  `EVAL_BASE_URL=https://alwakil.pages.dev EVAL_LIMIT=10 npm run eval:live`.
+- **Logging:** the per-request JSON line now carries `tool_failures`
+  (tool + error code), `tokens_in/out`, `tokens_estimated`, `cost_usd`
+  (null unless rates are configured). Optional collector:
+  `LOG_SINK_URL` (https) + `LOG_SINK_TOKEN`, `LOG_SINK_SAMPLE`;
+  errors are never sampled out. Workers Logs/Logpush get the same line.
+- **Model routing:** `AGENT_MODEL_COMPLEX` (e.g. `gemini-2.5-flash`)
+  is used only for multi-step/tool/heavy requests; `AGENT_MODEL_SIMPLE`
+  optionally for simple chat. Unset = gemini-3.5-flash-lite for all
+  (unchanged); the paid Pro route still wins when it applies.

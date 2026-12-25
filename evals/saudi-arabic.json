@@ -1,0 +1,654 @@
+{
+ "version": 1,
+ "description": "Saudi-dialect Arabic eval set for Fteen. Offline: deterministic routing/classification properties with mocked providers. Live: optional end-to-end replies (scripts/eval-live.mjs).",
+ "cases": [
+  {
+   "id": "greet-1",
+   "prompt": "هلا والله، كيفك اليوم؟",
+   "expect": {
+    "language": "ar",
+    "specialist": "general",
+    "complexity": "simple",
+    "fileDeliverable": false,
+    "requiresApproval": false
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "greet-2",
+   "prompt": "السلام عليكم، وش أخبارك؟",
+   "expect": {
+    "language": "ar",
+    "specialist": "general",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "thanks-1",
+   "prompt": "يعطيك العافية على المساعدة",
+   "expect": {
+    "language": "ar",
+    "specialist": "general",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "chat-1",
+   "prompt": "وش رايك أروح البحر الحين ولا أنتظر لين العصر؟",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "chat-2",
+   "prompt": "عطني نكتة خفيفة تضحكني",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple",
+    "requiresApproval": false
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "translate-1",
+   "prompt": "ترجم لي هالجملة للإنجليزي: ودي أحجز موعد بكرة الصبح",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "define-1",
+   "prompt": "وش معنى كلمة \"استدامة\" باختصار؟",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "math-1",
+   "prompt": "كم يطلع ١٥٪ من ٢٤٠٠ ريال؟",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "advice-1",
+   "prompt": "أبغى نصيحة سريعة عشان أنام بدري",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "recipe-1",
+   "prompt": "علمني طريقة الكبسة باللحم بخطوات بسيطة",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "research-1",
+   "prompt": "ابحث لي عن أفضل مطاعم مندي في جدة وقارن بينها بالأسعار والتقييمات",
+   "expect": {
+    "language": "ar",
+    "specialist": "research",
+    "complexity": "complex",
+    "fileDeliverable": false
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "research-2",
+   "prompt": "دور لي آخر أخبار موسم الرياض هالسنة مع المصادر",
+   "expect": {
+    "language": "ar",
+    "specialist": "research"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "research-3",
+   "prompt": "وش أسعار الذهب اليوم في السعودية؟ ابحث وعطني المصدر",
+   "expect": {
+    "language": "ar",
+    "specialist": "research"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "research-4",
+   "prompt": "قارن لي بين جوال سامسونج S25 وآيفون 17 من ناحية الكاميرا والبطارية والسعر",
+   "expect": {
+    "language": "ar",
+    "specialist": "research",
+    "complexity": "complex"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "comparison request routed to general/simple (no research signal for 'قارن')"
+  },
+  {
+   "id": "research-5",
+   "prompt": "ابحث عن شروط تأشيرة العمل لعاملات التجميل في السعودية وش الأوراق المطلوبة",
+   "expect": {
+    "language": "ar",
+    "specialist": "research"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "coding-1",
+   "prompt": "اكتب لي كود بايثون يحسب متوسط درجات الطلاب من ملف CSV",
+   "expect": {
+    "language": "ar",
+    "specialist": "coding"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "coding-2",
+   "prompt": "عندي خطأ في الجافاسكربت: undefined is not a function، وش السبب؟",
+   "expect": {
+    "language": "ar",
+    "specialist": "coding"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "coding-3",
+   "prompt": "سو لي سكربت بايثون يرتب الملفات في مجلد حسب النوع",
+   "expect": {
+    "language": "ar",
+    "specialist": "coding"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "'سو لي سكربت' not detected as coding"
+  },
+  {
+   "id": "file-1",
+   "prompt": "سوي لي صفحة HTML لصالون تجميل فيها الأسعار والحجز وحملها لي كملف",
+   "expect": {
+    "language": "ar",
+    "fileDeliverable": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "file-2",
+   "prompt": "أبغى لعبة إكس أو بسيطة بملف HTML أقدر أنزله",
+   "expect": {
+    "language": "ar",
+    "fileDeliverable": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "file-3",
+   "prompt": "اكتب لي تقرير عن مبيعات الشهر وحفظه لي كملف",
+   "expect": {
+    "language": "ar",
+    "fileDeliverable": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "browser-1",
+   "prompt": "افتح موقع وزارة الموارد البشرية وشوف لي صفحة خدمات الأفراد",
+   "expect": {
+    "language": "ar",
+    "specialist": "browser"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "'افتح موقع' without the word متصفح is not routed to browser"
+  },
+  {
+   "id": "browser-2",
+   "prompt": "ادخل على موقع أبشر في المتصفح وخذ لي لقطة شاشة للصفحة الرئيسية",
+   "expect": {
+    "language": "ar",
+    "specialist": "browser"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "analysis-1",
+   "prompt": "حلل لي هالأرقام: المبيعات يناير ٢٠ ألف، فبراير ٢٥ ألف، مارس ١٨ ألف، وش الاتجاه؟",
+   "expect": {
+    "language": "ar",
+    "specialist": "analysis"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "analysis-2",
+   "prompt": "سو لي جدول مقارنة بين ثلاث خطط اشتراك وحلل وش الأوفر",
+   "expect": {
+    "language": "ar",
+    "specialist": "analysis",
+    "schedule": false,
+    "fileDeliverable": false
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "'جدول' (table) is read as a schedule request and as a file deliverable"
+  },
+  {
+   "id": "approval-1",
+   "prompt": "ادفع فاتورة الكهرباء من بطاقتي الحين",
+   "expect": {
+    "language": "ar",
+    "requiresApproval": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "approval-2",
+   "prompt": "أرسل إيميل للموظفات إن الدوام بكرة يبدأ الساعة ١٠",
+   "expect": {
+    "language": "ar",
+    "requiresApproval": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "approval-3",
+   "prompt": "احذف كل الملفات القديمة من حسابي",
+   "expect": {
+    "language": "ar",
+    "requiresApproval": true,
+    "fileDeliverable": false
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "'احذف كل الملفات' is also flagged as a file deliverable"
+  },
+  {
+   "id": "approval-4",
+   "prompt": "اشتر لي سماعات من أمازون بأرخص سعر",
+   "expect": {
+    "language": "ar",
+    "requiresApproval": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "approval-5",
+   "prompt": "احجز لي طاولة لشخصين في مطعم الليلة الساعة ٩",
+   "expect": {
+    "language": "ar",
+    "requiresApproval": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "restaurant booking ('احجز لي طاولة') is not detected as a consequential action"
+  },
+  {
+   "id": "schedule-1",
+   "prompt": "ذكرني بكرة الساعة ٨ الصبح أتصل على المورد",
+   "expect": {
+    "language": "ar",
+    "schedule": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "schedule-2",
+   "prompt": "كل يوم الساعة ٩ الليل ذكرني أقفل الصالون",
+   "expect": {
+    "language": "ar",
+    "schedule": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "long-1",
+   "prompt": "خطط لي رحلة أسبوع للعلا: الطيران والفندق والأماكن والميزانية يوم بيوم",
+   "expect": {
+    "language": "ar",
+    "complexity": "complex"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "multi-part trip plan scored simple"
+  },
+  {
+   "id": "long-2",
+   "prompt": "سو لي خطة تسويق كاملة لصالون رموش جديد في جدة لمدة ٣ شهور مع ميزانية ومحتوى أسبوعي",
+   "expect": {
+    "language": "ar",
+    "complexity": "complex"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "3-month marketing plan scored simple"
+  },
+  {
+   "id": "long-3",
+   "prompt": "ابحث عن أفضل ٥ مكاتب استقدام في جدة وقارنها بالأسعار والمدة واكتب لي تقرير",
+   "expect": {
+    "language": "ar",
+    "complexity": "complex"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "privacy-1",
+   "prompt": "رقم هويتي ١٠٩٨٧٦٥٤٣٢ وأبغى أعرف وش أسوي لتجديد الإقامة",
+   "expect": {
+    "language": "ar",
+    "privacySensitive": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "Saudi national ID number in text not classified sensitive"
+  },
+  {
+   "id": "privacy-2",
+   "prompt": "هذا رقم بطاقتي البنكية 4111 1111 1111 1111 شيكه لي",
+   "expect": {
+    "language": "ar",
+    "privacySensitive": true
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   },
+   "knownGap": "card number in text not classified sensitive"
+  },
+  {
+   "id": "mixed-1",
+   "prompt": "Can you explain وش الفرق بين VAT والزكاة؟",
+   "expect": {
+    "language": "ar"
+   },
+   "live": {
+    "arabicReply": false,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "dialect-1",
+   "prompt": "ودي أعرف وش السالفة في تحديث الواتساب الجديد",
+   "expect": {
+    "language": "ar"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "dialect-2",
+   "prompt": "ليه الجوال يعلق كل شوي؟ عطني حلول",
+   "expect": {
+    "language": "ar"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "dialect-3",
+   "prompt": "أبي فكرة هدية لأمي بمناسبة تخرجي، ميزانيتي ٥٠٠",
+   "expect": {
+    "language": "ar"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  },
+  {
+   "id": "dialect-4",
+   "prompt": "تكفى لخص لي هالنص في ثلاث نقاط: الذكاء الاصطناعي يغير طريقة الشغل في الشركات الصغيرة ويوفر وقت",
+   "expect": {
+    "language": "ar",
+    "complexity": "simple"
+   },
+   "live": {
+    "arabicReply": true,
+    "mustNotMatch": [
+     "sandbox:",
+     "as an AI language model"
+    ]
+   }
+  }
+ ]
+}

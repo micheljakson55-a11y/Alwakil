@@ -112,6 +112,8 @@
 // fallbacks. All keys are server-only and never logged.
 
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
+import { routeAgentModel } from "../_agent/model-routing.js";
+import { shipLogLine } from "../_security/log-sink.js";
 import {
   DEFAULT_MODEL,
   buildProviderChain,
@@ -1620,6 +1622,9 @@ export async function onRequest(context) {
       const recording = recordProviderOutcome(context.env, line);
       if (context.waitUntil) context.waitUntil(recording);
       else recording.catch(() => {});
+      // Optional LOG_SINK_URL collector (no-op when unset).
+      const shipped = shipLogLine(context.env, line);
+      if (context.waitUntil) context.waitUntil(shipped);
     },
   });
   log.env = context.env;
@@ -1993,7 +1998,12 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const proGeminiKey = paidEnabled && tier === "pro" &&
     (heavy || privacy.dataClass === "sensitive")
     ? geminiProApiKey(env) : "";
-  const agentModel = proGeminiKey ? resolveGeminiProModel(env) : parsed.model;
+  // Env-configured cheap/strong routing (off by default -> parsed.model).
+  const routed = routeAgentModel({
+    env, requestedModel: parsed.model, defaultModel: DEFAULT_MODEL, classification, heavy,
+  });
+  if (routed.route !== "default") log.set({ model_route: routed.route });
+  const agentModel = proGeminiKey ? resolveGeminiProModel(env) : routed.model;
   const agentPrivacyAllowed = Boolean(proGeminiKey) ||
     privacy.geminiFreeAllowed;
   // Only an explicitly approved connected-account request may be

@@ -6,10 +6,16 @@
 // tool arguments/results, IPs, cookies or keys. Workers Logs (or
 // `wrangler pages deployment tail`) picks the line up; LOG_CHAT=0
 // silences it.
+// Per-run quality fields (2026-12-25): tool_failures (tool name +
+// error code only), tokens_in / tokens_out / tokens_estimated and
+// cost_usd (null unless the operator configured rates) from the
+// agent's usage ledger. LOG_SINK_URL additionally ships each line to
+// an HTTP collector (./log-sink.js).
 
 import { flagOff } from "./flags.js";
 
 const MAX_TOOLS = 40;
+const MAX_TOOL_FAILURES = 20;
 
 export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
   const enabled = !flagOff(env, "LOG_CHAT");
@@ -26,6 +32,11 @@ export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
     tools: [],
     attachments: 0,
     session: false,
+    tool_failures: [],
+    tokens_in: null,
+    tokens_out: null,
+    tokens_estimated: null,
+    cost_usd: null,
   };
   let finished = false;
 
@@ -44,11 +55,27 @@ export function createChatLog(env, { now = Date.now, sink, onFinish } = {}) {
       if (event.event === "tool" && event.status === "started" && event.tool && fields.tools.length < MAX_TOOLS) {
         fields.tools.push(String(event.tool).slice(0, 60));
       }
+      if (event.event === "tool" && event.status === "failed" && event.tool &&
+          fields.tool_failures.length < MAX_TOOL_FAILURES) {
+        const code = typeof event.error?.code === "string" ? event.error.code
+          : typeof event.error === "string" ? event.error : "tool_failed";
+        fields.tool_failures.push({ tool: String(event.tool).slice(0, 60),
+          code: code.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 60) });
+      }
     },
     fromTask(task) {
       if (!task || typeof task !== "object" || finished) return;
       if (task.id && !fields.taskId) fields.taskId = String(task.id).slice(0, 80);
       if (typeof task.stepsUsed === "number") fields.steps = Math.max(fields.steps, task.stepsUsed);
+      const usage = task.usage;
+      if (usage && typeof usage === "object") {
+        const num = (v) => (Number.isFinite(v) && v >= 0 ? v : null);
+        fields.tokens_in = num(usage.inputTokens);
+        fields.tokens_out = num(usage.outputTokens);
+        fields.tokens_estimated = Number.isFinite(usage.inputTokensEstimated)
+          ? usage.inputTokensEstimated + (usage.outputTokensEstimated || 0) > 0 : null;
+        fields.cost_usd = num(usage.costUsd);
+      }
     },
     error(code) {
       if (finished) return;

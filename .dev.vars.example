@@ -108,3 +108,10 @@ GEMINI_PRO_API_KEY=              # [secret] SEPARATE paid key for Pro Gemini
 GEMINI_PRO_MODEL=                # optional (default gemini-2.5-pro)
 CLAUDE_MODEL=                    # optional (default claude-sonnet-4-5)
 # CLAUDE_API_KEY / ANTHROPIC_API_KEY above: paid key enables Pro Claude.
+
+# Improvement plan item 5 (all optional, off by default)
+LOG_SINK_URL=                    # https collector; each /api/chat JSON log line is POSTed there
+LOG_SINK_TOKEN=                  # optional Bearer token for the collector
+LOG_SINK_SAMPLE=                 # 0..1 sampling for ok lines (errors always sent), default 1
+AGENT_MODEL_COMPLEX=             # e.g. gemini-2.5-flash for multi-step/tool tasks (default: keep flash-lite)
+AGENT_MODEL_SIMPLE=              # optional model for simple chat (default: keep flash-lite)
