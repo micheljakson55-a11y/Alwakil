@@ -283,3 +283,22 @@ backlog #4 (continuation) unless Hark severity reorders it.
   read-only, untrusted output, SSRF-safe fetch, honest not-found.
 - Verified: live probes (Riyadh weather ar, USD→SAR 3.75, Crossref,
   arXiv) + tests/public-data.test.mjs. Full suite/check in PR.
+## Cycle 2026-12-26 (Glint autonomous) — continuation wiring (#28 slice 2)
+- Changed: KV checkpoint store (`functions/_agent/continuation-store.js`,
+  owner-scoped key, 1 h TTL, 512 KB cap, hash-verified, HMAC single-use
+  token); orchestrator caps via `resolveCaps` (owner env may raise to
+  24/48, plan only lowers, defaults 8/16), genesis clamps to ceilings,
+  resume seeds exact contents + continue turn + ledger dedupe under
+  remaining per-task budget, checkpoint on foreground partial_budget
+  (exhausted|stalled|timeout|budget; never approval/decision/quota/
+  background/alt-engine); chat.js consumes token before billing, 409
+  `continuation_expired` on refusal; app.js «كمّل» sends token once,
+  persisted on the partial message, expired shows neutral notice
+  (ar/en). `FATEEN_CONTINUATION=0` disables. Points stay disabled.
+- Verified: `tests/continuation-wiring.test.mjs` (store round-trip,
+  other-owner/expired/tampered/single-use refusals, caps, mocked
+  partial->resume with no completed call re-executed); full suite +
+  check counts in PR. Live verification + screenshots after deploy.
+- Remaining: background-worker continuation enqueue (#28 step 5, with
+  #34 DO store for CAS); timeout-mid-tool checkpoint gap (in-flight
+  call not in ledger); #45.2-6; #36 plan evidence.
