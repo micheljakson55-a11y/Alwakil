@@ -247,3 +247,22 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining: #28 wiring steps (checkpoint store, signed token,
   orchestrator resumeFrom, dedupe restore); #45.2-6; #34 DO runtime;
   #36 plan evidence (owner dashboard). Points stay disabled.
+
+## Cycle 2026-12-26 02:12 +03 (Glint review of Google AI Studio) — ai-studio-fteen-v1 port, v72
+- Source: private repo micheljakson55-a11y/ai-studio-fteen-v1 (AI Studio
+  reviewed a v70 snapshot; claimed 723/723 in its container).
+- Adopted after independent diff/review: dynamic tool-declaration
+  selection (fail-open core/unknown/MCP, intent+skills+context gated;
+  fixed hasActiveProject to real projectContext), bounded subagents
+  (25s timeout, abort forwarding, parentTools validation, ar/en
+  comparison-branch detection, URL-deduped merge — still dormant, no
+  production caller yet), search result canonicalisation + bot-title
+  filter + Arabic-normalised relevance ranking with provider fallthrough,
+  optional onStepLog observability (no text/args/secrets), schedules
+  ensureBoundSession before run_due/list/action.
+- Rejected: SameSite=None;Partitioned session cookies (weakens
+  SameSite=Strict; Fteen is standalone, not iframe-embedded — cookie
+  tests adapted back to Strict), express/server.js snapshot scaffolding
+  and dev/start/build script changes (Cloudflare Pages stack unchanged).
+- Verified: npm test 731/731, npm run check + check:tests clean,
+  stamped v72. Points stay disabled.
