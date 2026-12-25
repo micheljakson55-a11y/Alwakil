@@ -112,6 +112,7 @@
 // fallbacks. All keys are server-only and never logged.
 
 import { publicOutcome, runOutcome } from "../_agent/run-outcome.js";
+import { consumeCheckpoint } from "../_agent/continuation-store.js";
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
 import { routeAgentModel } from "../_agent/model-routing.js";
 import { shipLogLine } from "../_security/log-sink.js";
@@ -439,6 +440,15 @@ function validateBody(body) {
   if (body.background !== undefined && typeof body.background !== "boolean") {
     throw new ValidationError('"background" must be a boolean when provided.');
   }
+  // #28 continuation token: opaque signed reference issued with a
+  // partial outcome. Shape-checked here; signature/owner/TTL are
+  // verified server-side against KV before any billing or agent work.
+  if (body.continuationToken !== undefined && body.continuationToken !== null &&
+      (typeof body.continuationToken !== "string" ||
+       body.continuationToken.length > 1024 ||
+       !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(body.continuationToken))) {
+    throw new ValidationError('"continuationToken" must be a valid token when provided.');
+  }
   for (const field of ["conversationId", "clientRequestId"]) {
     const value = body[field];
     if (value !== undefined && value !== null &&
@@ -461,6 +471,7 @@ function validateBody(body) {
     background: body.background === true,
     conversationId: body.conversationId || null,
     clientRequestId: body.clientRequestId || null,
+    continuationToken: body.continuationToken || null,
   };
 }
 
@@ -1363,7 +1374,7 @@ async function agentStreamingResponse({
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
   billing = null, agentModel = null, geminiApiKey = undefined,
   classification = null, fileDeliverable = null, approvalContext = null, userId = null,
-  privacy = null,
+  privacy = null, continuation = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1389,6 +1400,7 @@ async function agentStreamingResponse({
     toolPolicies: policiesFromEnv(env),
     approvalContext,
     userId,
+    continuation,
     model: agentModel || parsed.model,
     geminiApiKey,
     userKey: adapterOpts.userKey,
@@ -1949,6 +1961,30 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     projectContext = foregroundProjectContext(session);
   }
 
+  // #28 continuation: foreground runs carry the verified session gid
+  // as checkpoint owner so a partial outcome can issue a token. A
+  // supplied token is consumed (single-use) BEFORE classification,
+  // billing, or any agent work; a refused token (expired, other
+  // owner, tampered, already used, feature off) is an honest 409 —
+  // never a silent fresh restart pretending to resume.
+  let continuation = null;
+  if (!parsed.background && !worker && session?.gid) {
+    continuation = { ownerId: session.gid };
+  }
+  if (parsed.continuationToken) {
+    const arabic = /[\u0600-\u06FF]/.test(lastUserMessage(parsed.messages));
+    const expired = () => errorResponse(409, "continuation_expired", arabic
+      ? "انتهت صلاحية الاستئناف — ابدأ طلباً جديداً."
+      : "This continuation has expired — please start a new request.");
+    if (!continuation) return expired();
+    const resumed = await consumeCheckpoint({
+      env, ownerId: session.gid, token: parsed.continuationToken,
+    }).catch(() => null);
+    if (!resumed || resumed.error) return expired();
+    continuation = { ownerId: session.gid, resume: resumed };
+    log.set({ continuation: true });
+  }
+
   // Connector approval context: verified Fteen account (foreground
   // JWT, or background task owner -> account link in KV) + services
   // explicitly named in the user's own request/objective. Body/model
@@ -2109,7 +2145,11 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     return errorResponse(503, "approval_unavailable",
       "This action needs your approval in a background task, which is unavailable for this request. Nothing was executed.");
   }
-  const backgroundAck = await maybeCreateBackgroundTask(env, parsed, classification);
+  // A resumed checkpoint stays foreground: its contents/ledger live
+  // in this request, not in a background task record.
+  const backgroundAck = continuation?.resume
+    ? null
+    : await maybeCreateBackgroundTask(env, parsed, classification);
   if (backgroundAck) {
     log.set({ mode: "background_task", stream: false });
     if (billing) await billing.settle(billing.estimate.points);
@@ -2256,7 +2296,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   // the previous code deterministically — no model, no provider
   // pressure, one billing settlement. The agent route does the
   // same inside the orchestrator (manifest/duplicate semantics).
-  if (fileDeliverable?.followup && !agentEnabled && !parsed.background) {
+  if (fileDeliverable?.followup && !agentEnabled && !parsed.background &&
+      !continuation?.resume) {
     const previous = findPreviousDeliverable(parsed.messages, fileDeliverable);
     if (previous) {
       const artifact = await createRescuedArtifact(
@@ -2300,6 +2341,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       fileDeliverable,
       approvalContext,
       privacy,
+      continuation,
       userId: verifiedUserId,
       onAgentSuccess: (result) =>
         persistAgentSuccess(env, parsed, result, classification),
@@ -2318,6 +2360,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         toolPolicies: policiesFromEnv(env),
         approvalContext,
         userId: verifiedUserId,
+        continuation,
         model: agentModel,
         geminiApiKey: proGeminiKey || undefined,
         userKey: adapterOpts.userKey,
