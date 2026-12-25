@@ -67,6 +67,7 @@ function ownedKeyGroups(gid) {
     ["feedback", [`feedback:${gid}:`, `feedback-rate:${gid}:`], []],
     ["schedules", [`schedule:${gid}:`], [`schedule-index:${gid}`]],
     ["notifications", [`notification:${gid}:`], [`notification-index:${gid}`]],
+    ["history", [`history:${gid}:`], []],
   ];
 }
 

@@ -8,10 +8,13 @@
 # and turning Turnstile on must not need a redeploy.
 # style-src keeps 'unsafe-inline' for style attributes set by app.js;
 # data: images for attachment previews; connect-src 'self' (same-origin API).
+# HSTS: one year, subdomains included (no preload — the owner opts in
+# to the preload list separately once a custom domain is final).
 # NOTE: _headers applies to static assets only — /api/* Functions set their
 # own security headers in functions/api/chat.js.
 
 /*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin

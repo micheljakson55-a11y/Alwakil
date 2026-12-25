@@ -290,7 +290,7 @@ test("account delete: prefix scan removes only this guest, honest counts", async
   assert.equal(data.complete, true);
   assert.deepEqual(data.counts, {
     tasks: 3, memories: 2, checkpoints: 2, artifacts: 2, projects: 2,
-    manifests: 1, associations: 1, idempotency: 1, feedback: 2, schedules: 0, notifications: 0,
+    manifests: 1, associations: 1, idempotency: 1, feedback: 2, schedules: 0, notifications: 0, history: 0,
   });
   assert.equal(data.total, 16);
   assert.match(res.headers.get("set-cookie") || "", /Max-Age=0/);

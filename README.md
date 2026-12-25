@@ -1045,8 +1045,8 @@ external key or account is **off by default**.
 - The PWA polls `/api/tasks` with backoff (5 s → 30 s while nothing
   changes, fast again after any change/action) and not at all while
   the tab is hidden.
-- **Owner action:** redeploy the worker — `cd tasks-worker && npx wrangler deploy`
-  (it does not auto-deploy with Pages).
+- Deploy: Cloudflare Workers Builds redeploys `fateen-tasks` from
+  `main` automatically (confirmed on the merge commit).
 
 ### 2. Search providers
 - `web_search` tries official APIs first when a key is set: **Tavily**
@@ -1056,3 +1056,23 @@ external key or account is **off by default**.
   path. `SEARCH_PROVIDER=tavily|brave|duckduckgo` picks the first.
 - **Owner action (optional):** add either key as a Pages secret.
   No key = unchanged free behaviour.
+
+### 4. Security
+- **Browser click/type:** consequential actions already need approval
+  (element gate, `e905851`). To require approval for *every*
+  click/type, set `FTEEN_TOOL_REQUIRE_APPROVAL=browser_click,browser_type`.
+- **Public code sandboxes are now opt-in.** wandbox.org and
+  ce.judge0.com are free third-party services, so code runs only with
+  `CODE_SANDBOX_PUBLIC=1` (results then carry an Arabic/English
+  disclosure) or a private `WANDBOX_BASE_URL` / `JUDGE0_BASE_URL`.
+  Off = the agent tells the user running code is unavailable and
+  nothing is sent. **Owner action:** set `CODE_SANDBOX_PUBLIC=1` if you
+  accept the disclosure and want code execution back.
+- **Server-side chat history** (`SERVER_HISTORY=1`, off by default):
+  with a bound signed session, `/api/chat` keeps only the newest user
+  message from the client and loads earlier turns from KV
+  (`history:{gid}:{conversationId}`, 40 turns / 60k chars, 30-day TTL),
+  so forged "assistant" turns never reach the model. Costs one KV
+  write per reply (free plan: 1,000/day). Account deletion removes it.
+- **HSTS** (`max-age=31536000; includeSubDomains`) on static assets
+  and every API response, alongside the existing headers.

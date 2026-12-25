@@ -26,6 +26,8 @@ SEARCH_PROVIDER=                 # optional: tavily | brave | duckduckgo (first 
 ALWAKIL_FETCH_PAGE=              # "false" disables fetch_page
 ALWAKIL_CREATE_FILE=             # "false" disables create_file
 ALWAKIL_CODE_EXECUTION=          # "false" disables the code tools (public Wandbox/Judge0 sandboxes)
+CODE_SANDBOX_PUBLIC=             # 1 = allow running code on the free PUBLIC Wandbox/Judge0 sandboxes (off by default; results carry a disclosure)
+SERVER_HISTORY=                  # 1 = /api/chat loads earlier turns from KV for bound sessions, ignoring client-sent history (1 KV write per reply)
 ALWAKIL_CODE_PROVIDER=           # wandbox | judge0
 WANDBOX_BASE_URL=                # optional
 WANDBOX_TIMEOUT_MS=              # optional
