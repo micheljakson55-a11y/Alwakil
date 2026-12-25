@@ -10,6 +10,7 @@ import {
   circuitOpen,
   fallbackBackoffMs,
   generateWithFallback,
+  inlineTextAttachments,
   isRetryableProviderError,
   providerCapacitySnapshot,
   recordCircuit,
@@ -511,4 +512,48 @@ test("stream slot is held for the stream's life, released on return", async () =
   assert.equal(out.text, "b");
   await started.iterator.return();
   assert.equal(providerQueueStats("a", "m").active, 0);
+});
+
+test("text attachment is inlined into the user message for any provider (#38)", async () => {
+  reset();
+  const seen = [];
+  const a = fakeProvider("a", async (opts) => {
+    seen.push(opts);
+    return { text: "ok" };
+  });
+  const data = Buffer.from("هذا ملف اختبار لفطين", "utf8").toString("base64");
+  const out = await generateWithFallback([entry(a)], {
+    env: {},
+    messages: [{ role: "user", content: "لخّص الملف" }],
+    attachments: [{ mimeType: "text/plain", data, name: "fteen_test.txt" }],
+  });
+  assert.equal(out.text, "ok");
+  assert.equal(seen[0].attachments.length, 0);
+  assert.match(seen[0].messages.at(-1).content, /fteen_test\.txt/);
+  assert.match(seen[0].messages.at(-1).content, /هذا ملف اختبار لفطين/);
+});
+
+test("inlineTextAttachments keeps binary files and labels truncation", () => {
+  const big = Buffer.from("x".repeat(100_001), "utf8").toString("base64");
+  const { messages, attachments, inlined } = inlineTextAttachments(
+    [{ role: "user", content: "hi" }],
+    [
+      { mimeType: "text/plain", data: big, name: "big.txt" },
+      { mimeType: "image/png", data: "AAAA", name: "a.png" },
+    ]
+  );
+  assert.deepEqual(inlined, ["big.txt"]);
+  assert.deepEqual(attachments.map((a) => a.mimeType), ["image/png"]);
+  assert.match(messages[0].content, /Truncated: only the first 100000/);
+});
+
+test("inlineTextAttachments rejects non-UTF-8 text honestly", () => {
+  const bad = Buffer.from([0xff, 0xfe, 0xfd]).toString("base64");
+  assert.throws(
+    () => inlineTextAttachments(
+      [{ role: "user", content: "hi" }],
+      [{ mimeType: "text/plain", data: bad, name: "bad.txt" }]
+    ),
+    (err) => err.code === "attachment_unreadable"
+  );
 });
