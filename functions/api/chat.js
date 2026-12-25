@@ -984,7 +984,7 @@ export function toFrontendArtifact(artifact) {
 const PUBLIC_EVENT_KEYS = [
   "type", "event", "taskId", "at", "status", "step", "phase", "tool",
   "argsPreview", "summary", "error", "durationMs", "artifact",
-  "artifacts", "browserUsage", "task", "text",
+  "artifacts", "browserUsage", "task", "text", "decisionCard",
 ];
 const PUBLIC_TASK_KEYS = ["id", "status", "step", "tool", "message", "title", "steps", "browserUsage"];
 
@@ -1223,6 +1223,12 @@ export function createTaskEventTranslator() {
         }
         break;
       }
+      case "decision":
+        // «يحتاج قرارك» card: public shape only (before-summary +
+        // option effects; no args/values ever leave the server).
+        state.seenTool = true;
+        state.status = "waiting";
+        break;
       case "done":
         state.status = "completed";
         state.tool = "";
@@ -1323,7 +1329,7 @@ async function agentStreamingResponse({
       const payload = toPublicEvent(translator.translate(event), env);
       buffered.push(payload);
       if (liveSend) liveSend(payload);
-      if (event.event === "tool" || event.event === "artifact") {
+      if (event.event === "tool" || event.event === "artifact" || event.event === "decision") {
         notifyFirstTool();
       }
     },
@@ -2194,6 +2200,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         provider: result.providerId,
         artifacts: result.artifacts.map(toFrontendArtifact).filter(Boolean),
         task: toPublicTask(toFrontendTask(result.task), env),
+        ...(result.task?.decisionCards?.length
+          ? { decisionCards: result.task.decisionCards } : {}),
         ...(memoryInfo ? { memory: memoryInfo } : {}),
         ...(billingInfo ? { billing: billingInfo } : {}),
       });

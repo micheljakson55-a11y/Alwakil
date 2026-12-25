@@ -148,6 +148,7 @@ import {
 import { skillContext, selectSkills } from "./skills.js";
 import { runOpenAiToolLoop } from "./openai-tool-engine.js";
 import { createApprovalRequest } from "../_tools/approval-requests.js";
+import { createDecisionCard } from "../_tools/decision-cards.js";
 
 export const MAX_STEPS = 8;
 export const MAX_TOOL_CALLS = 16;
@@ -1066,7 +1067,40 @@ export async function runAgent(opts = {}) {
         });
       } catch { /* invalid hooks never mask the real refusal */ }
       if (/approval/.test(err?.code||"") && inv.prepared.approvalRequest && env?.FATEEN_KV && toolGate.userId) {
-        try { const req = await createApprovalRequest(env.FATEEN_KV,{userId:toolGate.userId,tool:inv.name,args:inv.prepared.approvalRequest.args||inv.args,summary:inv.prepared.approvalRequest.summary||inv.name,taskId:projectContext?.taskId||null}); task.approvalRequest=req; emit({event:"approval",status:"pending",request:req}); } catch {}
+        try {
+          const exactArgs = inv.prepared.approvalRequest.args || inv.args;
+          const req = await createApprovalRequest(env.FATEEN_KV,{userId:toolGate.userId,tool:inv.name,args:exactArgs,summary:inv.prepared.approvalRequest.summary||inv.name,taskId:projectContext?.taskId||null});
+          task.approvalRequest = req;
+          emit({event:"approval",status:"pending",request:req});
+          // «يحتاج قرارك»: the approval renders as a decision card
+          // with a before-summary (exact action + args) and a safe
+          // decline. Tapping the action runs it once through the
+          // precise grant machinery; nothing runs before the tap.
+          const ar = /[\u0600-\u06FF]/.test(JSON.stringify(messages || []));
+          const argsText = JSON.stringify(exactArgs || {}).slice(0, 220);
+          const card = await createDecisionCard(env.FATEEN_KV, {
+            userId: toolGate.userId,
+            taskId: projectContext?.taskId || null,
+            allowAction: true,
+            ttlMs: 15 * 60 * 1000,
+            summary: ar
+              ? `جهّزت إجراءً يحتاج موافقتك قبل التنفيذ: ${inv.name} ${argsText}`
+              : `Prepared an action that needs your approval before it runs: ${inv.name} ${argsText}`,
+            options: [
+              { kind: "action", label: ar ? "نفّذ" : "Do it",
+                effect: ar ? `ينفّذ ${inv.name} مرة وحدة بالإعدادات المعروضة بالضبط، ولا شيء غيره.`
+                           : `Runs ${inv.name} once with exactly the settings shown, nothing else.`,
+                tool: inv.name, args: exactArgs, approvalRequestId: req.id },
+              { kind: "decline", label: ar ? "خلّها" : "Keep as is",
+                effect: ar ? "ما يتنفّذ شيء، وكل شيء يبقى مثل ما هو."
+                           : "Nothing runs; everything stays as it is.",
+                approvalRequestId: req.id },
+            ],
+          });
+          task.decisionCard = card;
+          (task.decisionCards ||= []).push(card);
+          emit({event:"decision",status:"pending",decisionCard:card});
+        } catch {}
       }
       record.attempts = Math.max(1, priorAttempts);
       record.status = "failed";
@@ -1184,6 +1218,11 @@ export async function runAgent(opts = {}) {
         if (artifact) {
           artifacts.push(artifact);
           emit({ event: "artifact", status: "created", step: stepRecord.step, artifact });
+        }
+        if (result?.decisionCard) {
+          task.decisionCard = result.decisionCard;
+          (task.decisionCards ||= []).push(result.decisionCard);
+          emit({ event: "decision", status: "pending", decisionCard: result.decisionCard });
         }
         emit({
           event: "tool", status: "completed", step: stepRecord.step,

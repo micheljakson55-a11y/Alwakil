@@ -55,6 +55,7 @@ import { codeTools, createProjectStore } from "./code.js";
 import { normalizeProjectContext } from "../_security/project-context.js";
 import { googleConnectorTools } from "./google-connectors.js";
 import { scheduleTools } from "./schedules.js";
+import { presentDecisionTool } from "./decision.js";
 import { normalizeScheduleContext } from "../_schedules.js";
 import { normalizeConnectorContext } from "../_connectors/google.js";
 
@@ -66,7 +67,7 @@ export {
 export {
   evaluateToolPolicy, validateToolPolicies, policiesFromEnv,
 } from "./policy.js";
-export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools, scheduleTools };
+export { webSearchTool, fetchPageTool, createFileTool, disabledTools, browserTools, codeTools, createProjectStore, googleConnectorTools, scheduleTools, presentDecisionTool };
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,63}$/;
 
@@ -100,6 +101,7 @@ export const toolRegistry = createToolRegistry([
   ...codeTools,
   ...googleConnectorTools,
   ...scheduleTools,
+  presentDecisionTool,
   ...disabledTools,
 ]);
 
@@ -307,6 +309,8 @@ export async function executePreparedTool(registry, prepared, { env, signal, fet
   try {
     const result = await tool.handler(prepared.args, {
       env, signal, fetchImpl, origin, projectStore,
+      userId: effectiveUserId,
+      taskId: normalizeProjectContext(projectContext)?.taskId || null,
       projectContext: normalizeProjectContext(projectContext),
       connectorContext: normalizeConnectorContext(connectorContext),
       scheduleContext: normalizeScheduleContext(scheduleContext),

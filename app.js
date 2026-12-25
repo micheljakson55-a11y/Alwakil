@@ -1294,6 +1294,11 @@
     if (tools.length) out.tools = tools;
     var browserUsage = sanitizeBrowserUsage(raw.browserUsage);
     if (browserUsage) out.browserUsage = browserUsage;
+    var decisionCard = sanitizeDecisionCard(raw.decisionCard);
+    if (decisionCard) out.decisionCard = decisionCard;
+    if (raw.approvalRequest && typeof raw.approvalRequest === "object" &&
+        cleanTaskStr(raw.approvalRequest.id, 80))
+      out.approvalRequest = raw.approvalRequest;
     return out;
   }
   function sanitizeArtifactName(name) {
@@ -1540,7 +1545,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=58";
+        frame.src = "/preview?v=59";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1658,6 +1663,126 @@
       span.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>';
     return span; /* running = CSS spinner, pending/planning = CSS dot */
   }
+  /* «يحتاج قرارك» decision cards. Before: summary of what was
+     found/prepared + each option's exact effect. After: collapsed
+     one-line outcome that expands to the full after-summary
+     (chosen, what happened, what stayed untouched) kept in history.
+     The client sends only cardId + optionId; the server owns the
+     options, actions and resume values. */
+  function sanitizeDecisionCard(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    var id = cleanTaskStr(raw.id, 80);
+    var summary = cleanTaskStr(raw.summary, 400);
+    if (!id || !summary || !Array.isArray(raw.options)) return null;
+    var options = raw.options.slice(0, 4).map(function (o) {
+      if (!o || typeof o !== "object") return null;
+      var oid = cleanTaskStr(o.id, 40), label = cleanTaskStr(o.label, 60);
+      if (!oid || !label) return null;
+      return { id: oid, label: label, effect: cleanTaskStr(o.effect, 240),
+        kind: ["choice", "decline", "action"].indexOf(o.kind) !== -1 ? o.kind : "choice" };
+    }).filter(Boolean);
+    if (options.length < 2) return null;
+    var status = ["pending", "decided", "expired"].indexOf(raw.status) !== -1
+      ? raw.status : "pending";
+    if (status === "pending" && raw.expiresAt &&
+        isFinite(Date.parse(raw.expiresAt)) && Date.parse(raw.expiresAt) <= Date.now())
+      status = "expired";
+    var outcome = null;
+    if (raw.outcome && typeof raw.outcome === "object" &&
+        cleanTaskStr(raw.outcome.text, 600))
+      outcome = { status: cleanTaskStr(raw.outcome.status, 20) || "done",
+        text: cleanTaskStr(raw.outcome.text, 600) };
+    return { id: id, summary: summary, options: options, status: status,
+      expiresAt: typeof raw.expiresAt === "string" ? raw.expiresAt.slice(0, 40) : "",
+      chosenOptionId: cleanTaskStr(raw.chosenOptionId, 40) || null,
+      outcome: outcome };
+  }
+  function buildDecisionCard(chat, msg) {
+    var card = sanitizeDecisionCard(msg.decisionCard);
+    if (!card) return null;
+    msg.decisionCard = card;
+    var wrap = document.createElement("section");
+    wrap.className = "decision-card is-" + card.status;
+    wrap.setAttribute("aria-label", t("decisionTitle"));
+    var chosen = card.options.filter(function (o) {
+      return o.id === card.chosenOptionId; })[0];
+    if (card.status === "decided") {
+      var details = document.createElement("details");
+      details.className = "decision-done";
+      var head = document.createElement("summary");
+      head.className = "decision-done-line"; head.dir = "auto";
+      head.textContent = t("decisionChosen") + ": " +
+        (chosen ? chosen.label : "") +
+        (card.outcome ? " — " + card.outcome.text : "");
+      details.appendChild(head);
+      var before = document.createElement("p");
+      before.className = "decision-summary"; before.dir = "auto";
+      before.textContent = card.summary;
+      details.appendChild(before);
+      card.options.forEach(function (o) {
+        var line = document.createElement("p");
+        line.className = "decision-effect" +
+          (o.id === card.chosenOptionId ? " is-chosen" : "");
+        line.dir = "auto";
+        line.textContent = o.label + " — " + o.effect;
+        details.appendChild(line);
+      });
+      wrap.appendChild(details);
+      return wrap;
+    }
+    var title = document.createElement("p");
+    title.className = "decision-title"; title.textContent = t("decisionTitle");
+    var summary = document.createElement("p");
+    summary.className = "decision-summary"; summary.dir = "auto";
+    summary.textContent = card.summary;
+    wrap.append(title, summary);
+    if (card.status === "expired") {
+      var expired = document.createElement("p");
+      expired.className = "decision-expired";
+      expired.textContent = t("decisionExpired");
+      wrap.appendChild(expired);
+      return wrap;
+    }
+    var list = document.createElement("div"); list.className = "decision-options";
+    var note = document.createElement("p");
+    note.className = "decision-note"; note.setAttribute("role", "status");
+    card.options.forEach(function (option) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "decision-option" + (option.kind === "decline" ? " is-decline" : "");
+      var label = document.createElement("span");
+      label.className = "decision-option-label"; label.dir = "auto";
+      label.textContent = option.label;
+      var effect = document.createElement("span");
+      effect.className = "decision-option-effect"; effect.dir = "auto";
+      effect.textContent = option.effect;
+      b.append(label, effect);
+      b.addEventListener("click", function () {
+        list.querySelectorAll("button").forEach(function (x) { x.disabled = true; });
+        note.textContent = t("decisionWorking");
+        apiJson("/api/decisions", { method: "POST",
+          body: { cardId: card.id, optionId: option.id } })
+          .then(function (data) {
+            var fresh = data && sanitizeDecisionCard(data.card);
+            if (fresh) msg.decisionCard = fresh;
+            saveChats(); renderMessages();
+            if (data && typeof data.resumeText === "string" && data.resumeText)
+              sendMessage(data.resumeText, []);
+            else fetchServerTasks();
+          })
+          .catch(function (err) {
+            var fresh = err && err.data && sanitizeDecisionCard(err.data.card);
+            if (fresh) { msg.decisionCard = fresh; saveChats(); renderMessages(); return; }
+            list.querySelectorAll("button").forEach(function (x) { x.disabled = false; });
+            note.textContent = (err && err.data && err.data.error &&
+              err.data.error.message) || t("decisionError");
+          });
+      });
+      list.appendChild(b);
+    });
+    wrap.append(list, note);
+    return wrap;
+  }
   function buildTaskCard(task, artifacts, opts) {
     /* Quiet inline progress, like a professional model: no box, no
        status pill, no percentage, no step list. Completed work speaks
@@ -1715,7 +1840,10 @@
         bar.appendChild(fill); card.appendChild(bar);
       }
     }
-    if (task.approvalRequest && task.approvalRequest.status === "pending") {
+    if (task.decisionCard) {
+      var dc = buildDecisionCard(null, { decisionCard: task.decisionCard });
+      if (dc) card.appendChild(dc);
+    } else if (task.approvalRequest && task.approvalRequest.status === "pending") {
       var ap = document.createElement("div"); ap.className = "approval-request";
       var apText = document.createElement("pre"); apText.dir = "auto";
       apText.textContent = task.approvalRequest.tool + "\n" + JSON.stringify(task.approvalRequest.args || {}, null, 2);
@@ -2589,6 +2717,10 @@
     }
     wrap.appendChild(body);
 
+    if (msg.role === "assistant" && msg.decisionCard) {
+      var decisionNode = buildDecisionCard(chat, msg);
+      if (decisionNode) wrap.appendChild(decisionNode);
+    }
     if (msg.status === "stopped") {
       var note = document.createElement("div"); note.className = "msg-note"; note.textContent = t("stopped");
       wrap.appendChild(note);
@@ -3639,6 +3771,13 @@
       updateStreamingTaskDom(chat, assistant);
       saveChats();
     }
+    function onDecisionEvent(rawCard) {
+      var card = sanitizeDecisionCard(rawCard);
+      if (!card) return;
+      assistant.decisionCard = card;
+      saveChats(); renderMessages();
+      if (els.liveStatus) els.liveStatus.textContent = t("decisionTitle");
+    }
     function onBackgroundTask(rawTask) {
       var task = sanitizeServerTask(rawTask);
       if (!task) return;
@@ -3693,7 +3832,8 @@
 
     postChat(payload, abortController ? abortController.signal : undefined).then(function (res) {
       return readResponse(res, pushDelta, { onTask: onTaskEvent,
-        onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask });
+        onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask,
+        onDecision: onDecisionEvent });
     }).then(function (fullText) {
       if (fullText != null && fullText) pushDelta(fullText); /* JSON reply types out too */
       return waitDrain();
@@ -3712,7 +3852,7 @@
         assistant.status = (assistant.content || assistant.task ||
           (assistant.artifacts && assistant.artifacts.length)) ? "stopped" : "error";
         if (assistant.status === "error") assistant.errorMessage = t("stopped");
-      } else if (!received.trim() && !(assistant.artifacts && assistant.artifacts.length) &&
+      } else if (!received.trim() && !assistant.decisionCard && !(assistant.artifacts && assistant.artifacts.length) &&
                  !(assistant.task && assistant.task.status === "completed")) {
         assistant.content = ""; assistant.status = "error";
         assistant.errorMessage = t("emptyResponse");
@@ -4112,6 +4252,9 @@
       var accumulated = accumulateRawTaskEvent(data, handlers);
       if (accumulated) handlers.onTask(accumulated);
     }
+    if (data.decisionCard && handlers.onDecision) handlers.onDecision(data.decisionCard);
+    if (Array.isArray(data.decisionCards) && handlers.onDecision)
+      data.decisionCards.forEach(function (c) { handlers.onDecision(c); });
     if (data.billing) applyBilling(data.billing);
     if (data.type === "billing") applyBilling(data);
     if (data.artifact && handlers.onArtifact) handlers.onArtifact(data.artifact);
