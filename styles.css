@@ -1226,7 +1226,7 @@ button.usage-mini,.schedule-weekday,.chat-intro-skip{min-height:44px}
 .chat-scroll{scrollbar-gutter:stable}
 
 /* ===== IA refresh: clear menus, Library/Connectors, grouped settings ===== */
-.edge-swipe{position:fixed;top:var(--app-top);height:var(--app-h);inset-inline-start:0;width:22px;z-index:54;touch-action:pan-y}
+.edge-swipe{position:fixed;top:var(--app-top);height:var(--app-h);inset-inline-start:0;width:22px;z-index:54;touch-action:pan-y;pointer-events:none}
 @media(min-width:900px){.edge-swipe{display:none}}
 .sidebar-search-btn{display:flex;align-items:center;gap:9px;min-height:48px;padding:0 16px;border:0;border-radius:999px;background:var(--surface-2);color:var(--muted);font:inherit;font-size:15px;cursor:pointer;min-width:0}
 .sidebar-search-btn svg{width:19px;height:19px;flex:none}
@@ -1376,3 +1376,10 @@ html[dir="rtl"] .settings-chev{transform:scaleX(-1)}
 @media(min-width:560px){.chat-intro .identity-choices{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:640px){.identity-choices{grid-template-columns:1fr}.settings-agent-card{padding:16px;border-radius:24px}.settings-search{margin-inline:0}}
 #settingsRoot{padding-bottom:86px}
+
+/* Safe-area in RTL: padding-inline/inset-inline start is the RIGHT
+   edge, so it must take safe-right there (and safe-left at the end). */
+html[dir="rtl"] .panel{padding-inline:max(22px,var(--safe-right)) max(22px,var(--safe-left))}
+html[dir="rtl"] .app-banner{inset-inline:max(12px,var(--safe-right)) max(12px,var(--safe-left))}
+.chat-inner{padding-left:max(var(--shell-gutter),var(--safe-left));padding-right:max(var(--shell-gutter),var(--safe-right))}
+.product-inner{padding-left:max(var(--shell-gutter),var(--safe-left));padding-right:max(var(--shell-gutter),var(--safe-right))}

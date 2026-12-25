@@ -112,9 +112,21 @@
     try { var v = JSON.parse(localStorage.getItem(key) || "null"); return v == null ? fallback : v; }
     catch (e) { return fallback; }
   }
+  var storageFullNotified = false;
   function saveJSON(key, value) {
     try { localStorage.setItem(key, JSON.stringify(value)); return true; }
-    catch (e) { return false; }
+    catch (e) {
+      /* Quota/blocked storage must never fail silently: the user
+         would believe chats/prefs saved. Notify once per session
+         (deferred until the notice element + i18n are usable). */
+      if (!storageFullNotified) {
+        storageFullNotified = true;
+        setTimeout(function () {
+          try { showNotice(t("storageFull")); } catch (err) {}
+        }, 0);
+      }
+      return false;
+    }
   }
 
   var prefs = loadJSON(PREFS_KEY, {});
@@ -179,6 +191,15 @@
       return m && (m.role === "user" || m.role === "assistant")
         && typeof m.content === "string";
     }).map(function (m) {
+      /* Stable identity for sync union: mint once, persist via the
+         migration save below, never re-mint on later loads. Legacy
+         createdAt falls back to chat time (order preserved by the
+         deterministic merge + array order until first sync sort). */
+      if (typeof m.id !== "string" || !m.id)
+        m.id = "msg-" + Date.now().toString(36) + "-" +
+          Math.random().toString(36).slice(2, 10);
+      if (typeof m.createdAt !== "number" || !isFinite(m.createdAt) || m.createdAt <= 0)
+        m.createdAt = c.createdAt || Date.now();
       /* A background-task message is keyed by backgroundTaskId: the work
          lives on the server, so an interrupted foreground stream (page
          closed mid-reply) must NEVER mark it error/cancelled — the card
@@ -241,6 +262,30 @@
   var activeChatId = MAIN_CHAT_ID;
 
   var pendingAttachments = []; // {name, mimeType, data(base64), size}
+  var attachmentsLoading = 0; /* in-flight FileReader count: send guard */
+  var COMPOSER_DRAFT_KEY = "fateen_composer_draft_v1";
+  var COMPOSER_MAX_CHARS = 20000; /* mirrors backend maxMessageChars */
+  var draftSaveTimer = null;
+  var composerDraftDirty = false;
+  function saveComposerDraft() {
+    composerDraftDirty = false;
+    if (!els.composerInput) return;
+    var value = els.composerInput.value.slice(0, COMPOSER_MAX_CHARS);
+    if (value) saveJSON(COMPOSER_DRAFT_KEY, value);
+    else { try { localStorage.removeItem(COMPOSER_DRAFT_KEY); } catch (e) {} }
+  }
+  function saveComposerDraftSoon() {
+    composerDraftDirty = true;
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(saveComposerDraft, 250);
+  }
+  function restoreComposerDraft() {
+    if (!els.composerInput || els.composerInput.value) return;
+    var draft = loadJSON(COMPOSER_DRAFT_KEY, "");
+    if (typeof draft === "string" && draft) {
+      els.composerInput.value = draft.slice(0, COMPOSER_MAX_CHARS);
+    }
+  }
   var generating = false;
   var abortController = null;
   var activeStreamStop = null; // stops fetch AND the typewriter drain
@@ -302,6 +347,9 @@
   }
   saveJSON(CHATS_KEY, chats); /* persist one-main-chat migration */
   function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+  function newMessage(fields) {
+    return Object.assign({ id: "msg-" + uid(), createdAt: Date.now() }, fields || {});
+  }
 
   /* ---------------- نقاط فطين (server balance) ----------------
      Free 30/day; Pro 6,000/month (≈200/day, 400/day fair cap),
@@ -336,7 +384,7 @@
       var fill = document.createElement("i"); fill.style.width = pct + "%"; bar.appendChild(fill);
       els.usageMini.append(span, bar);
     }
-    if (els.settingsPlanName) els.settingsPlanName.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
+    if (els.settingsPlanName) els.settingsPlanName.textContent = v.plan === "pro" ? t("planProName") : t("planFreeName");
     if (els.settingsPlanPoints) els.settingsPlanPoints.textContent = label;
     if (els.settingsPlanFill) els.settingsPlanFill.style.width = pct + "%";
     if (els.settingsPlanPercent) els.settingsPlanPercent.textContent=t("usagePercent").replace("{percent}",fmtNum(pct));
@@ -346,7 +394,7 @@
     if(els.usageRenewalValue)els.usageRenewalValue.textContent=resetTxt||"—";
     if(els.usageCosts&&els.pointsCosts)els.usageCosts.innerHTML=els.pointsCosts.innerHTML;
     if (els.sidebarPlan) {
-      els.sidebarPlan.textContent = v.plan === "pro" ? "Pro" : t("planFreeName");
+      els.sidebarPlan.textContent = v.plan === "pro" ? t("planProName") : t("planFreeName");
     }
     renderBillingPanel();
   }
@@ -444,7 +492,7 @@
     if (window.FATEEN_ACCOUNT && window.FATEEN_ACCOUNT.signedIn()) {
       p = window.FATEEN_ACCOUNT.api("/api/billing").then(done);
     } else {
-      p = fetch("/api/billing", { credentials: "same-origin" }).then(done);
+      p = fetch("/api/billing", { credentials: "same-origin", signal: withTimeoutSignal(null, 15000) }).then(done);
     }
     return p.then(function (d) { if (d) applyBilling(d); return d; })
       .catch(function () { return null; });
@@ -460,7 +508,9 @@
       body: JSON.stringify({ action: "checkout", provider: provider }),
     }).then(function (r) { return r.json().catch(function () { return {}; }); })
       .then(function (d) {
-        if (d && d.url) { window.location.href = d.url; return; }
+        if (d && d.url && CORE && CORE.isAllowedRedirect(d.url, "checkout")) {
+          window.location.href = d.url; return;
+        }
         btn.disabled = false;
         if (els.checkoutNote) els.checkoutNote.textContent = t("checkoutSoon2");
       }).catch(function () {
@@ -524,7 +574,7 @@
     if (els.sidebarProfileName) els.sidebarProfileName.textContent = display;
     if (els.profileAvatar) els.profileAvatar.textContent = initial;
     if (els.sidebarAvatar) els.sidebarAvatar.textContent = initial;
-    if (els.guestId) els.guestId.textContent = guest.id;
+    if (els.guestId) els.guestId.textContent = CORE ? CORE.maskGuestId(guest.id) : "••••" + guest.id.slice(-4);
     if (els.guestSince) {
       try {
         els.guestSince.textContent = new Intl.DateTimeFormat(
@@ -582,8 +632,22 @@
       if (page && els.settingsTitle) els.settingsTitle.textContent = t(page.getAttribute("data-settings-title"));
     } else if (els.settingsTitle) els.settingsTitle.textContent = t("settings");
   }
-  function showSettingsPage(page, focus) {
-    settingsPage = page || "root";
+  function showSettingsPage(page, focus, opts) {
+    opts = opts || {};
+    var targetPage = page || "root";
+    if (!opts.noNav && !opts.fromPop &&
+        typeof openPanelId !== "undefined" && openPanelId === "settingsPanel") {
+      if (targetPage !== "root" && settingsPage === "root")
+        pushNav({ kind: "settingsPage", page: targetPage });
+      else if (targetPage !== "root" && settingsPage !== "root" &&
+               targetPage !== settingsPage &&
+               topNav() && topNav().kind === "settingsPage")
+        replaceNav({ kind: "settingsPage", page: targetPage });
+      else if (targetPage === "root" && settingsPage !== "root" &&
+               topNav() && topNav().kind === "settingsPage")
+        consumeNav(1);
+    }
+    settingsPage = targetPage;
     var root = $("settingsRoot");
     if (root) root.hidden = settingsPage !== "root";
     document.querySelectorAll(".settings-page[id^='settingsPage-']").forEach(function (el) {
@@ -595,9 +659,11 @@
     if (panel) panel.scrollTop = 0;
     if (focus !== false) {
       var target = settingsPage === "root"
-        ? document.querySelector("#settingsRoot .settings-plan")
+        ? (lastSettingsRow && document.contains(lastSettingsRow) &&
+           !lastSettingsRow.hidden ? lastSettingsRow
+           : document.querySelector("#settingsRoot .settings-plan"))
         : els.settingsBack;
-      if (target) target.focus();
+      if (target && !target.disabled) target.focus();
     }
   }
 
@@ -631,7 +697,7 @@
       .replace(/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g, function (_, lang, code) {
         var id = "c" + (++codeSeq);
         codeStore[id] = code.replace(/\n$/, "");
-        var label = escapeHtml((lang || "").trim().slice(0, 30)) || "code";
+        var label = escapeHtml((lang || "").trim().slice(0, 30)) || escapeHtml(t("codeLabel"));
         blocks.push('<div class="code-block"><div class="code-head"><span>' + label + "</span>" +
           '<button type="button" class="code-copy" data-copy-code="' + id + '" aria-label="' +
           escapeHtml(t("copyCode")) + '">' + ICON_COPY + "<span>" + escapeHtml(t("copy")) + "</span></button></div>" +
@@ -696,7 +762,7 @@
       var chat = activeChat();
       var hello = (prefs.memoryName ? prefs.memoryName + "، " : "") + t("introGreeting");
       if (prefs.lang === "en" && prefs.memoryName) hello = prefs.memoryName + ", " + t("introGreeting");
-      chat.messages.push({ role: "assistant", content: hello, status: "done" });
+      chat.messages.push(newMessage({ role: "assistant", content: hello, status: "done" }));
       chat.updatedAt = Date.now(); saveChats(); renderMessages({ scroll: "bottom" });
     }
   }
@@ -757,8 +823,10 @@
     if (controller) init.signal = controller.signal;
     if (opts.keepalive) init.keepalive = true;
     return fetch(path, init).then(function (res) {
-      if (timer) clearTimeout(timer);
+      /* Timer stays armed until the BODY is read: headers arriving
+         must not disarm the timeout on a hung body. */
       return res.text().then(function (raw) {
+        if (timer) clearTimeout(timer);
         var data = null;
         try { data = raw ? JSON.parse(raw) : null; } catch (e) { /* non-JSON error page */ }
         if (!res.ok) {
@@ -767,7 +835,7 @@
           throw err;
         }
         return data;
-      });
+      }, function (e) { if (timer) clearTimeout(timer); throw e; });
     }, function (e) { if (timer) clearTimeout(timer); throw e; });
   }
   function guestQuery() { return "guestId=" + encodeURIComponent(guest.id); }
@@ -1192,9 +1260,9 @@
       /* Frontend steps carry label; backend steps carry a number/phase
          plus nested tool records — flatten both into one checklist. */
       var label = cleanTaskStr(st.label || st.title || st.name, 300) ||
-        (st.phase === "verify" ? "Verify result"
-          : st.phase === "final" ? "Final answer"
-          : typeof st.step === "number" && isFinite(st.step) ? "Step " + st.step
+        (st.phase === "verify" ? t("taskVerify")
+          : st.phase === "final" ? t("taskFinal")
+          : typeof st.step === "number" && isFinite(st.step) ? t("taskStep") + " " + st.step
           : cleanTaskStr(st.step, 300));
       if (label) steps.push({ label: label, status: normTaskStatus(st.status || "pending") });
       if (Array.isArray(st.tools)) st.tools.slice(0, 12).forEach(function (tool) {
@@ -1673,25 +1741,44 @@
      recovery fetch fails; the fetch then merges fresh state in. */
   var serverTasks = (function () {
     var raw = loadJSON(SERVER_TASKS_CACHE_KEY, []);
-    return (Array.isArray(raw) ? raw : []).map(sanitizeServerTask).filter(Boolean).slice(0, 50);
+    var clean = (Array.isArray(raw) ? raw : []).map(sanitizeServerTask).filter(Boolean);
+    return CORE ? CORE.capTasks(clean, 50) : clean.slice(0, 50);
   })();
   var serverTasksState = serverTasks.length ? "ok" : "idle"; /* idle | loading | ok | error */
   var serverTasksErrorKind = "";
+  var CLEARED_TASKS_KEY = "fateen_cleared_task_ids_v1";
+  function clearedTaskIds() {
+    var raw = loadJSON(CLEARED_TASKS_KEY, []);
+    return Array.isArray(raw) ? raw.filter(function (x) {
+      return typeof x === "string" && x; }).slice(-200) : [];
+  }
+  function rememberClearedTasks(ids) {
+    var merged = clearedTaskIds();
+    (ids || []).forEach(function (id) {
+      if (id && merged.indexOf(id) === -1) merged.push(id);
+    });
+    saveJSON(CLEARED_TASKS_KEY, merged.slice(-200));
+  }
   function cacheServerTasks() {
-    saveJSON(SERVER_TASKS_CACHE_KEY, serverTasks.slice(0, 50));
+    serverTasks = CORE ? CORE.capTasks(serverTasks, 50) : serverTasks.slice(0, 50);
+    saveJSON(SERVER_TASKS_CACHE_KEY, serverTasks);
   }
   /* Union merge by id, newer updatedAt wins: a stale/empty/eventually-
      consistent list response can never discard a known completed
      result or its artifacts. */
   function mergeServerTasks(incoming) {
-    var byId = {};
-    serverTasks.forEach(function (task) { byId[task.id] = task; });
-    incoming.forEach(function (task) {
-      var prev = byId[task.id];
-      if (!prev || task.updatedAt >= prev.updatedAt) byId[task.id] = task;
-    });
-    serverTasks = Object.keys(byId).map(function (id) { return byId[id]; })
-      .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+    /* CORE merge: stale/equal copies never regress terminal state,
+       and the 50-cap evicts terminal tasks before live ones. */
+    if (CORE) serverTasks = CORE.mergeTaskLists(serverTasks, incoming, 50);
+    else {
+      var byId = {};
+      serverTasks.concat(incoming).forEach(function (task) {
+        if (!byId[task.id] || task.updatedAt > byId[task.id].updatedAt)
+          byId[task.id] = task;
+      });
+      serverTasks = Object.keys(byId).map(function (id) { return byId[id]; })
+        .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+    }
     cacheServerTasks();
   }
   var serverTasksInFlight = false;
@@ -1788,8 +1875,9 @@
   function extractServerTaskList(data) {
     var list = Array.isArray(data) ? data
       : (data && (data.tasks || data.items || (data.task ? [data.task] : null))) || [];
-    return (Array.isArray(list) ? list : []).map(sanitizeServerTask).filter(Boolean)
-      .sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
+    var clean = (Array.isArray(list) ? list : []).map(sanitizeServerTask).filter(Boolean);
+    return CORE ? CORE.capTasks(clean, 50)
+      : clean.sort(function (a, b) { return b.updatedAt - a.updatedAt; }).slice(0, 50);
   }
   function renderServerTaskNote() {
     if (!els.serverTaskNote) return;
@@ -1977,7 +2065,10 @@
   function syncBackgroundTasksToConversation(opts) {
     opts = opts || {};
     var chat = ensureChat();
-    var eligible = serverTasks.filter(isMainConversationTask).slice()
+    var cleared = clearedTaskIds();
+    var eligible = serverTasks.filter(function (task) {
+      return isMainConversationTask(task) && cleared.indexOf(task.id) === -1;
+    }).slice()
       .sort(function (a, b) { return (a.createdAt - b.createdAt) || (a.updatedAt - b.updatedAt); });
     var changed = false, inserted = false, updated = [];
     eligible.forEach(function (task) {
@@ -1992,8 +2083,9 @@
       var before = msg ? JSON.stringify([msg.task, msg.artifacts, msg.content]) : "";
       var after = JSON.stringify([task, artifacts, content]);
       if (!msg) {
-        msg = { role: "assistant", content: content, status: "done",
-          backgroundTaskId: task.id, task: task, artifacts: artifacts };
+        msg = newMessage({ role: "assistant", content: content, status: "done",
+          createdAt: task.createdAt || Date.now(),
+          backgroundTaskId: task.id, task: task, artifacts: artifacts });
         /* Keep a live streaming reply last: its DOM/typewriter lookups
            address the final message. */
         var last = chat.messages[chat.messages.length - 1];
@@ -2027,8 +2119,10 @@
      in-conversation card not yet echoed back by a fetch. */
   function activeBackgroundTask() {
     var best = null;
+    var clearedIds = clearedTaskIds();
     serverTasks.forEach(function (task) {
-      if (isMainConversationTask(task) && !isTerminalTask(task.status) &&
+      if (isMainConversationTask(task) && clearedIds.indexOf(task.id) === -1 &&
+          !isTerminalTask(task.status) &&
           (!best || task.updatedAt >= best.updatedAt)) best = task;
     });
     if (best) return best;
@@ -2092,9 +2186,9 @@
     var chat = ensureChat();
     var ackKeys = { cancel: "taskAckCancel", pause: "taskAckPause",
       resume: "taskAckResume", approve: "taskAckApprove", clarify: "taskAckClarify" };
-    var ack = { role: "assistant", content: t(ackKeys[cmd.action] || "taskAckClarify"),
-      status: "done" };
-    var pair = [{ role: "user", content: text }, ack];
+    var ack = newMessage({ role: "assistant", content: t(ackKeys[cmd.action] || "taskAckClarify"),
+      status: "done" });
+    var pair = [newMessage({ role: "user", content: text }), ack];
     var last = chat.messages[chat.messages.length - 1];
     if (generating && last && last.status === "streaming")
       chat.messages.splice.apply(chat.messages,
@@ -2144,9 +2238,7 @@
     }
     var task = sanitizeServerTask(raw && (raw.backgroundTask || raw.task || raw));
     if (!task) return false;
-    serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
-    serverTasks.unshift(task);
-    cacheServerTasks();
+    mergeServerTasks([task]);
     serverTasksState = "ok";
     renderServerTasks(true);
     syncBackgroundTasksToConversation();
@@ -2193,7 +2285,10 @@
     /* clientRequestId makes a retried create idempotent server-side:
        if the first POST landed but its response was lost (page
        closed), the retry returns the same task, never a duplicate. */
-    var clientRequestId = "req-" + uid() + uid();
+    /* Retry/regenerate reuses the original key so a reply the server
+       completed but the client lost dedupes instead of double-running
+       (and double-charging). Fresh sends mint a new key. */
+    var clientRequestId = retryClientRequestId || ("req-" + uid() + uid());
     apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
       body: { guestId: guest.id, prompt: prompt, lang: prefs.lang,
         conversationId: MAIN_CHAT_ID,
@@ -2711,6 +2806,7 @@
     if (action === "image" || action === "file") {
       if (!els.composerInput.value.trim()) {
         els.composerInput.value = t(action === "image" ? "promptImage" : "promptFile");
+        saveComposerDraft();
         autoResize();
       }
       els.fileInput.click();
@@ -2719,9 +2815,14 @@
          on-screen keyboard does not pop up over the mic flow. */
       startDictation();
     } else if (action === "writing" || action === "code" || action === "search" || action === "agents") {
-      els.composerInput.value = t(action === "writing" ? "promptWriting"
+      var prompt = t(action === "writing" ? "promptWriting"
         : action === "code" ? "promptCode"
         : action === "search" ? "promptSearch" : "promptAgents");
+      /* Never wipe an unsent draft: template goes after it. */
+      els.composerInput.value = els.composerInput.value.trim()
+        ? els.composerInput.value.replace(/\s+$/, "") + "\n" + prompt
+        : prompt;
+      saveComposerDraft();
       autoResize(); els.composerInput.focus();
     } else {
       els.composerInput.focus();
@@ -2768,9 +2869,14 @@
       reader.readAsDataURL(file);
     });
   }
+  var attachmentEpoch = 0;
   function handleFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return;
+    var epoch = attachmentEpoch;
     var errors = [];
+    attachmentsLoading++;
+    updateSendState();
     var queue = Promise.resolve();
     files.forEach(function (file) {
       queue = queue.then(function () {
@@ -2779,12 +2885,18 @@
         if (!isSupported(mime)) { errors.push(t("attachBadType") + " " + file.name); return; }
         if (file.size > MAX_ATTACHMENT_BYTES) { errors.push(t("attachTooLarge") + " " + file.name); return; }
         return readFileAsBase64(file).then(function (data) {
+          /* Epoch changed = composer was sent/cleared meanwhile:
+             never resurrect attachments into the next message. */
+          if (epoch !== attachmentEpoch) return;
           pendingAttachments.push({ name: file.name, mimeType: mime, data: data, size: file.size });
+          renderAttachPreview();
         }, function () { errors.push(t("attachReadError") + " " + file.name); });
       });
     });
     queue.then(function () {
-      showNotice(errors.length ? Array.from(new Set(errors)).join(" ") : "");
+      attachmentsLoading = Math.max(0, attachmentsLoading - 1);
+      if (epoch === attachmentEpoch && errors.length)
+        showNotice(Array.from(new Set(errors)).join(" "));
       renderAttachPreview(); updateSendState();
     });
   }
@@ -2859,7 +2971,8 @@
     var has = els.composerInput.value.trim().length > 0 || pendingAttachments.length > 0;
     els.stopBtn.hidden = !generating;
     els.sendBtn.hidden = generating;
-    els.sendBtn.disabled = generating || !has || chatIntroNeeded();
+    els.sendBtn.disabled = generating || !has || chatIntroNeeded() ||
+      attachmentsLoading > 0;
     if (els.micBtn) els.micBtn.hidden = generating;
     var ae = document.activeElement;
     if (ae && ae.hidden) {
@@ -2933,7 +3046,7 @@
         dictateEmptyRestarts = 0;
         var spoken = (dictateFinal + interim).replace(/^\s+/, "");
         var sep = dictateBase && !/\s$/.test(dictateBase) && spoken ? " " : "";
-        els.composerInput.value = dictateBase + sep + spoken;
+        els.composerInput.value = (dictateBase + sep + spoken).slice(0, COMPOSER_MAX_CHARS); saveComposerDraftSoon();
         autoResize(); updateSendState();
       };
       recognition.onerror = function (e) {
@@ -2996,6 +3109,9 @@
       }
     }
     if (generating) { showNotice(t("busyGenerating")); return; }
+    if (attachmentsLoading > 0 && !attachments.length) {
+      showNotice(t("attachLoading")); return;
+    }
     if (!text && attachments.length) {
       text = t(attachments.some(function (a) { return a.mimeType.indexOf("image/") === 0; }) ? "promptImage" : "promptFile");
     }
@@ -3005,10 +3121,10 @@
     showNotice("");
     extractMemories(text);
     var chat = ensureChat();
-    chat.messages.push({
+    chat.messages.push(newMessage({
       role: "user", content: text,
       attachments: attachments.map(function (a) { return { name: a.name, mimeType: a.mimeType }; })
-    });
+    }));
     chat.updatedAt = Date.now();
     lastRequest = { chatId: chat.id, userContent: text, attachments: attachments.slice() };
     saveChats(); savePrefs(); renderHistory(); renderMessages({ scroll: "bottom" });
@@ -3017,7 +3133,7 @@
   }
 
   function regenerate() {
-    if (generating) return;
+    if (generating || attachmentsLoading > 0) return;
     var chat = activeChat(); if (!chat) return;
     var last = chat.messages[chat.messages.length - 1];
     if (!last || last.role !== "assistant" || last.backgroundTaskId) return;
@@ -3033,13 +3149,15 @@
     } else if (userMsg.attachments && userMsg.attachments.length) {
       showNotice(t("attachmentsNotStored"));
     }
+    var retryKey = typeof last.clientRequestId === "string" && last.clientRequestId
+      ? last.clientRequestId : null;
     saveChats(); renderMessages();
-    performRequest(chat, attachments);
+    performRequest(chat, attachments, retryKey);
   }
 
-  function performRequest(chat, attachments) {
+  function performRequest(chat, attachments, retryClientRequestId) {
     incrementUsage();
-    var assistant = { role: "assistant", content: "", status: "streaming" };
+    var assistant = newMessage({ role: "assistant", content: "", status: "streaming" });
     chat.messages.push(assistant);
     chat.updatedAt = Date.now();
     saveChats(); renderMessages({ scroll: "bottom" });
@@ -3047,8 +3165,21 @@
     renderAgentStatus();
     abortController = typeof AbortController !== "undefined" ? new AbortController() : null;
 
-    var history = chat.messages
-      .filter(function (m) { return m !== assistant && m.content && m.status !== "error"; })
+    var historyMsgs = [];
+    for (var hi = 0; hi < chat.messages.length; hi++) {
+      var hm = chat.messages[hi];
+      if (hm === assistant || !hm.content) continue;
+      var nextMsg = chat.messages[hi + 1];
+      /* A prompt whose reply failed must not be replayed as if it
+         were answered context on every later send (duplicated,
+         unanswered turns). The current prompt — last user message,
+         followed only by this streaming assistant — always stays. */
+      if (hm.role === "user" && nextMsg && nextMsg !== assistant &&
+          nextMsg.role === "assistant" && nextMsg.status === "error") continue;
+      if (hm.status === "error") continue;
+      historyMsgs.push(hm);
+    }
+    var history = historyMsgs
       .map(function (m) { return { role: m.role, content: m.content }; })
       .slice(-50); // backend accepts at most 50 messages
     while (history.length && history[0].role !== "user") history.shift();
@@ -3176,8 +3307,19 @@
       });
       node.normalize();
     }
+    var lastPartialSave = 0;
+    function persistPartial(force) {
+      var now = Date.now();
+      if (!force && now - lastPartialSave < 1000) return;
+      lastPartialSave = now;
+      var visible = assistant.content;
+      assistant.content = received; /* persist full partial… */
+      saveChats();
+      assistant.content = visible; /* …without jumping the typewriter */
+    }
     function renderShown() {
       assistant.content = received.slice(0, shown);
+      persistPartial(false);
       if (!streamNode || !streamNode.isConnected) {
         streamNode = els.messages.querySelector(
           '[data-msg-index="' + (chat.messages.length - 1) + '"] .msg-body');
@@ -3236,12 +3378,31 @@
     }
     function waitDrain() {
       streamDone = true;
-      if (reducedMotion() || stopRequested || shown >= received.length) {
+      if (reducedMotion() || stopRequested || shown >= received.length ||
+          document.hidden) {
+        /* Hidden tab: rAF is paused, draining would hang forever and
+           generating would never clear. Reveal instantly instead. */
         if (!stopRequested) { shown = received.length; renderShown(); }
         return Promise.resolve();
       }
-      return new Promise(function (resolve) { drainResolve = resolve; startTicker(); });
+      return new Promise(function (resolve) {
+        drainResolve = resolve; startTicker();
+        /* Hard cap even if rAF stalls (backgrounded mid-drain). */
+        setTimeout(function () {
+          if (!drainResolve) return;
+          shown = received.length; renderShown(); finishDrain();
+        }, 4000);
+      });
     }
+    document.addEventListener("visibilitychange", function onVis() {
+      if (document.hidden) {
+        persistPartial(true);
+        if (streamDone && drainResolve) {
+          shown = received.length; renderShown(); finishDrain();
+        }
+      }
+    });
+    window.addEventListener("pagehide", function () { persistPartial(true); });
     activeStreamStop = function () {
       stopRequested = true;
       if (abortController) abortController.abort();
@@ -3292,9 +3453,8 @@
       if (task.result && !received.trim()) assistant.content = task.result;
       /* Register in the server list + cache: polling and reopen
          restore take over from here, card updates in place. */
-      serverTasks = serverTasks.filter(function (x) { return x.id !== task.id; });
-      serverTasks.unshift(task);
-      cacheServerTasks(); serverTasksState = "ok";
+      mergeServerTasks([task]);
+      serverTasksState = "ok";
       renderServerTasks(true);
       updateStreamingTaskDom(chat, assistant);
       saveChats();
@@ -3419,7 +3579,7 @@
   var appConfig = null, appConfigPromise = null, turnstilePromise = null;
   function loadAppConfig(force) {
     if (appConfigPromise && !force) return appConfigPromise;
-    appConfigPromise = fetch("/api/config", { headers: { "Accept": "application/json" }, cache: "no-store" })
+    appConfigPromise = fetch("/api/config", { headers: { "Accept": "application/json" }, cache: "no-store", signal: withTimeoutSignal(null, 10000) })
       .then(function (res) { return res.ok ? res.json() : null; })
       .then(function (cfg) {
         appConfig = (cfg && typeof cfg === "object") ? {
@@ -3509,6 +3669,20 @@
       });
     });
   }
+  function withTimeoutSignal(signal, ms) {
+    if (typeof AbortController === "undefined") return signal;
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, ms);
+    if (signal) {
+      if (signal.aborted) ctl.abort();
+      else signal.addEventListener("abort", function () {
+        clearTimeout(timer); ctl.abort();
+      }, { once: true });
+    }
+    ctl.signal.addEventListener("abort", function () { clearTimeout(timer); },
+      { once: true });
+    return ctl.signal;
+  }
   function postChat(payload, signal) {
     function send() {
       var acct = loadJSON("fateen_account_v1", null);
@@ -3516,12 +3690,14 @@
         "Accept": "text/event-stream, application/json" };
       if (acct && acct.accessToken && acct.expiresAt > Date.now())
         headers.Authorization = "Bearer " + acct.accessToken;
+      /* 90s to first response headers; body idle is bounded in
+         readStream. User stop still aborts immediately. */
       return fetch("/api/chat", {
         method: "POST",
         headers: headers,
         body: JSON.stringify(payload),
         credentials: "same-origin",
-        signal: signal
+        signal: withTimeoutSignal(signal, 90000)
       });
     }
     return ensureSession(false, signal).then(send).then(function (res) {
@@ -3545,9 +3721,11 @@
     err.code = code;
     /* Known codes render in the UI language; never dump raw server
        English into an Arabic conversation. */
+    /* Raw server messages are English internals; only surface them
+       in English UI. Arabic UI gets the localised category message. */
     err.userMessage = code === "privacy_route_unavailable"
       ? t("errorPrivacyRoute")
-      : (typeof msg === "string" && msg.trim())
+      : (prefs.lang === "en" && typeof msg === "string" && msg.trim())
         ? msg.trim().slice(0, 300)
         : apiErrorMessage(err);
     return err;
@@ -3588,9 +3766,9 @@
     if (data.event === "plan") {
       st.status = "planning";
     } else if (data.event === "step" && data.phase === "verify") {
-      upsert("verify", "Verify result", data.status === "failed" ? "error" : "completed");
+      upsert("verify", t("taskVerify"), data.status === "failed" ? "error" : "completed");
     } else if (data.event === "step" && typeof data.step === "number") {
-      var stepLabel = data.phase === "final" ? "Final answer" : "Step " + data.step;
+      var stepLabel = data.phase === "final" ? t("taskFinal") : t("taskStep") + " " + data.step;
       if (data.status === "started") { st.status = "running"; st.tool = ""; }
       upsert("step:" + data.step, stepLabel,
         data.status === "started" ? "running" : normTaskStatus(data.status));
@@ -3611,7 +3789,7 @@
         entry.status = "running";
         if (data.argsPreview) st.message = cleanTaskStr(data.argsPreview, 500);
       } else if (data.status === "retrying") {
-        entry.status = "running"; st.message = "Retrying " + (st.tool || "tool") + "…";
+        entry.status = "running"; st.message = t("taskRetrying") + " " + (st.tool || t("taskStep")) + "…";
       } else if (data.status === "completed") {
         entry.status = "completed";
         if (data.summary) st.message = cleanTaskStr(data.summary, 500);
@@ -3631,14 +3809,14 @@
       var artName = sanitizeArtifactName(data.artifact &&
         (data.artifact.name || data.artifact.filename));
       upsert("artifact:" + artName, artName, "completed");
-      st.message = "Created " + artName;
+      st.message = t("taskCreatedFile") + " " + artName;
     } else if (data.event === "done") {
       st.status = "completed"; st.tool = ""; st.message = ""; settle("completed");
     } else if (data.event === "error" && data.status === "fallback") {
       /* Pre-tool failure answered by plain providers: not a failed
          task, it continues without tools. */
       st.status = "running"; st.tool = ""; st.message = ""; settle("completed");
-      upsert("fallback", "Answer without tools", "running");
+      upsert("fallback", t("taskNoTools"), "running");
     } else if (data.event === "error") {
       st.status = normTaskStatus(data.status || "error"); st.tool = "";
       if (data.error && data.error.message) st.message = cleanTaskStr(data.error.message, 500);
@@ -3709,6 +3887,8 @@
   function readStream(reader, onDelta, handlers) {
     var decoder = new TextDecoder();
     var buffer = "";
+    var sawDone = false, sawAny = false;
+    var lastChunkAt = Date.now();
     function handleEvent(block) {
       var dataLines = [];
       block.split(/\r?\n/).forEach(function (line) {
@@ -3716,7 +3896,9 @@
       });
       if (!dataLines.length) return;
       var data = dataLines.join("\n").trim();
-      if (!data || data === "[DONE]") return;
+      if (!data) return;
+      if (data === "[DONE]") { sawDone = true; return; }
+      sawAny = true;
       var parsed;
       try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
       if (parsed && (parsed.task || parsed.backgroundTask || parsed.backgroundTaskId ||
@@ -3735,8 +3917,34 @@
       if (delta) onDelta(delta);
     }
     function pump() {
-      return reader.read().then(function (result) {
-        if (result.done) { if (buffer.trim()) handleEvent(buffer); return; }
+      /* Idle timeout: a silently hung stream must fail (keeping the
+         partial) instead of spinning generating forever. */
+      var idle = new Promise(function (_, reject) {
+        setTimeout(function () {
+          if (Date.now() - lastChunkAt >= 60000) {
+            try { reader.cancel(); } catch (e) {}
+            var err = new Error("stream idle timeout");
+            err.code = "stream_truncated";
+            err.userMessage = t("streamTruncated");
+            reject(err);
+          }
+        }, 61000);
+      });
+      return Promise.race([reader.read(), idle]).then(function (result) {
+        lastChunkAt = Date.now();
+        if (result.done) {
+          if (buffer.trim()) handleEvent(buffer);
+          /* EOF without [DONE] = truncated upstream/proxy cut. The
+             partial is kept and marked error so retry is offered,
+             never presented as a complete answer. */
+          if (!sawDone && sawAny) {
+            var err = new Error("stream truncated");
+            err.code = "stream_truncated";
+            err.userMessage = t("streamTruncated");
+            throw err;
+          }
+          return;
+        }
         buffer += decoder.decode(result.value, { stream: true });
         var parts = buffer.split(/\r?\n\r?\n/);
         buffer = parts.pop();
@@ -4074,8 +4282,18 @@
       els.skipLink.textContent = t(currentView === "chat" ? "skipToChat" : "skipToContent");
     }
   }
-  function setView(view) {
+  function setView(view, opts) {
+    opts = opts || {};
     if (["chat", "ideas", "goals", "schedules", "library", "connectors"].indexOf(view) === -1 || view === currentView) return;
+    if (!opts.fromPop && typeof navStack !== "undefined") {
+      if (view !== "chat") {
+        if (topNav() && (topNav().kind === "sidebar" ||
+            topNav().kind === "view"))
+          replaceNav({ kind: "view", view: view });
+        else if (!(typeof openPanelId !== "undefined" && openPanelId))
+          pushNav({ kind: "view", view: view });
+      } else if (topNav() && topNav().kind === "view") consumeNav(1);
+    }
     if (currentView === "chat") {
       savedChatScrollTop = els.chatScroll.scrollTop;
     }
@@ -4092,7 +4310,7 @@
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
-    closeSidebar();
+    closeSidebar({ keepNav: true, keepFocus: true });
     if (view === "ideas") renderIdeas();
     if (view === "goals") renderGoals();
     if (view === "library") renderLibrary();
@@ -4158,47 +4376,118 @@
   });
 
   /* ---------------- sidebar & panels ---------------- */
+  /* Unified navigation history: every layer (view, sidebar, panel,
+     settings subpage, panel-return, FTUE) pushes ONE entry, so
+     Android/browser Back unwinds the layer instead of ejecting the
+     app. Programmatic closes consume their entry with a suppressed
+     history.go(-n); unsuppressed popstate unwinds the top layer. */
+  var navStack = [];
+  var suppressPops = 0;
+  var panelReturnFocus = null;
+  var lastSettingsRow = null;
+  var ftueOverApp = false;
+  var ftueScreenName = "welcome";
+  function topNav() { return navStack[navStack.length - 1] || null; }
+  function pushNav(entry) {
+    try { history.pushState({ fateenNav: entry }, ""); navStack.push(entry); }
+    catch (e) { /* sandboxed iframe: layers still work without Back */ }
+  }
+  function replaceNav(entry) {
+    try { history.replaceState({ fateenNav: entry }, ""); } catch (e) {}
+    if (navStack.length) navStack[navStack.length - 1] = entry;
+    else navStack.push(entry);
+  }
+  function consumeNav(count) {
+    var n = Math.min(count || 1, navStack.length);
+    if (!n) return;
+    navStack.splice(navStack.length - n, n);
+    suppressPops++;
+    try { history.go(-n); } catch (e) { suppressPops--; }
+  }
+  function focusableIn(root) {
+    if (!root) return [];
+    return Array.prototype.filter.call(
+      root.querySelectorAll(
+        "button,select,input,textarea,a[href],summary,[tabindex]"),
+      function (el) {
+        return !el.disabled && el.tabIndex !== -1 &&
+          !el.closest("[hidden]") && el.getClientRects().length > 0;
+      });
+  }
+  function isFocusableTarget(el) {
+    return !!(el && el.focus && document.contains(el) && !el.disabled &&
+      el.tabIndex !== -1 && !el.closest("[hidden]") &&
+      el.getClientRects().length > 0);
+  }
   function syncSidebarInert() {
-    /* Closed off-canvas sidebar must not be tabbable/announced on mobile;
-       on desktop it is always visible, so never inert there. */
+    /* Closed off-canvas sidebar must not be tabbable/announced on
+       mobile; a modal panel makes it inert on every size. Desktop
+       rail is visible, so never inert there (panel aside). */
     var mobile = window.innerWidth < 900;
     var closed = !els.sidebar.classList.contains("open");
-    if ("inert" in els.sidebar) els.sidebar.inert = mobile && closed;
-    if (mobile && closed) els.sidebar.setAttribute("aria-hidden", "true");
+    var panelOpen = typeof openPanelId !== "undefined" && !!openPanelId;
+    var inert = panelOpen || (mobile && closed);
+    if ("inert" in els.sidebar) els.sidebar.inert = inert;
+    if (inert) els.sidebar.setAttribute("aria-hidden", "true");
     else els.sidebar.removeAttribute("aria-hidden");
+    var main = document.querySelector(".main");
+    if (main && "inert" in main)
+      main.inert = !panelOpen && mobile && !closed &&
+        !document.body.classList.contains("ftue-open");
+  }
+  function syncModalInert() {
+    var appEl = $("app");
+    var panelOpen = typeof openPanelId !== "undefined" && !!openPanelId;
+    var ftueOpen = document.body.classList.contains("ftue-open");
+    if (appEl && "inert" in appEl) appEl.inert = panelOpen || ftueOpen;
+    syncSidebarInert();
   }
   function openSidebar() {
     stopDictation();
+    var wasOpen = els.sidebar.classList.contains("open");
     els.sidebar.classList.add("open"); els.scrim.hidden = false;
     els.menuBtn.setAttribute("aria-expanded", "true");
-    syncSidebarInert();
+    if (!wasOpen && window.innerWidth < 900 &&
+        !(topNav() && topNav().kind === "sidebar"))
+      pushNav({ kind: "sidebar" });
+    syncModalInert();
     if (window.innerWidth < 900) {
-      var main = document.querySelector(".main");
-      if (main && "inert" in main) main.inert = true;
       var first = els.sidebar.querySelector(".nav-item");
       if (first) first.focus();
     }
   }
-  function closeSidebar() {
+  function closeSidebar(opts) {
+    opts = opts || {};
     var wasOpen = els.sidebar.classList.contains("open");
     els.sidebar.classList.remove("open"); els.scrim.hidden = true;
     els.menuBtn.setAttribute("aria-expanded", "false");
-    var main = document.querySelector(".main");
-    if (main && "inert" in main) main.inert = false;
-    syncSidebarInert();
-    if (wasOpen && window.innerWidth < 900 &&
-        els.sidebar.contains(document.activeElement)) {
+    if (wasOpen && !opts.fromPop && !opts.keepNav &&
+        topNav() && topNav().kind === "sidebar") consumeNav(1);
+    syncModalInert();
+    if (wasOpen && !opts.keepFocus && window.innerWidth < 900 &&
+        els.sidebar.contains(document.activeElement) &&
+        !(typeof openPanelId !== "undefined" && openPanelId)) {
       els.menuBtn.focus();
     }
   }
-  window.addEventListener("resize", syncSidebarInert);
+  window.addEventListener("resize", function () {
+    /* Crossing to desktop with the drawer open must release the
+       mobile main-inert + scrim (previously stuck inert), and
+       crossing to mobile must re-inert the closed drawer. */
+    if (window.innerWidth >= 900 && els.sidebar.classList.contains("open"))
+      closeSidebar({ keepFocus: true });
+    syncModalInert();
+  });
   /* Mobile edge swipe: drag from the menu edge (right in RTL, left in
      LTR) to pull the drawer open; drag back / tap scrim to close.
-     Pointer events cover touch + pen; vertical scroll intent cancels. */
+     Document-level pointer tracking — NO overlay strip, so edge
+     controls (menu, composer +, bottom nav) stay tappable. A drag
+     that commits suppresses the synthetic click that follows it. */
   (function edgeSwipe() {
-    var zone = els.edgeSwipe;
-    if (!zone || !els.sidebar) return;
+    if (!els.sidebar) return;
+    if (els.edgeSwipe) els.edgeSwipe.style.pointerEvents = "none";
     var startX = 0, startY = 0, dx = 0, dragging = false, decided = false;
+    var suppressClickUntil = 0;
     function rtl() { return document.documentElement.dir === "rtl"; }
     function width() { return els.sidebar.getBoundingClientRect().width || 292; }
     function setDrag(px) {
@@ -4210,57 +4499,77 @@
       els.scrim.hidden = openPx <= 0;
       els.scrim.style.opacity = String(openPx / w);
     }
-    function endDrag(commit) {
-      dragging = false;
+    function clearDrag() {
       els.sidebar.style.transition = "";
       els.sidebar.style.transform = "";
       els.scrim.style.opacity = "";
+    }
+    function endDrag(commit, wasDecided) {
+      dragging = false;
+      clearDrag();
+      if (wasDecided) suppressClickUntil = Date.now() + 400;
       if (commit) openSidebar(); else closeSidebar();
     }
-    zone.addEventListener("pointerdown", function (e) {
+    document.addEventListener("click", function (e) {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault(); e.stopPropagation();
+        suppressClickUntil = 0;
+      }
+    }, true);
+    document.addEventListener("pointerdown", function (e) {
       if (window.innerWidth >= 900 || els.sidebar.classList.contains("open")) return;
       if (document.body.classList.contains("ftue-open") || openPanelId) return;
+      if (e.pointerType === "mouse") return;
+      var edge = rtl() ? window.innerWidth - e.clientX : e.clientX;
+      if (edge > 20) return;
+      /* Never steal a tap that starts on a control. */
+      if (e.target.closest &&
+          e.target.closest("button,input,textarea,select,a,[role='button']")) return;
       startX = e.clientX; startY = e.clientY; dx = 0;
       dragging = true; decided = false;
-      try { zone.setPointerCapture(e.pointerId); } catch (err) {}
-    });
-    zone.addEventListener("pointermove", function (e) {
+    }, { passive: true });
+    document.addEventListener("pointermove", function (e) {
       if (!dragging) return;
       var mx = e.clientX - startX, my = e.clientY - startY;
       if (!decided) {
-        if (Math.abs(my) > 14 && Math.abs(my) > Math.abs(mx)) { endDrag(false); return; }
+        if (Math.abs(my) > 14 && Math.abs(my) > Math.abs(mx)) {
+          dragging = false; clearDrag(); closeSidebar({ keepNav: true }); return;
+        }
         if (Math.abs(mx) < 8) return;
         decided = true;
       }
       dx = rtl() ? -mx : mx;
-      if (dx > 0) e.preventDefault();
       setDrag(dx);
-    });
+    }, { passive: true });
     function finish() {
       if (!dragging) return;
-      endDrag(decided && dx > width() * 0.32);
+      endDrag(decided && dx > width() * 0.32, decided);
     }
-    zone.addEventListener("pointerup", finish);
-    zone.addEventListener("pointercancel", function () { if (dragging) endDrag(false); });
-    /* Swipe back on the open drawer itself closes it. */
-    var sx = 0, sy = 0, sdx = 0, sdrag = false;
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", function () {
+      if (dragging) endDrag(false, decided);
+    });
+    /* Swipe back on the open drawer itself closes it; the click that
+       follows a decided swipe is suppressed so it cannot also hit
+       the nav item under the finger. */
+    var sx = 0, sy = 0, sdx = 0, sdrag = false, sdecided = false;
     els.sidebar.addEventListener("pointerdown", function (e) {
       if (window.innerWidth >= 900 || !els.sidebar.classList.contains("open")) return;
-      sx = e.clientX; sy = e.clientY; sdx = 0; sdrag = true;
-    });
+      sx = e.clientX; sy = e.clientY; sdx = 0; sdrag = true; sdecided = false;
+    }, { passive: true });
     els.sidebar.addEventListener("pointermove", function (e) {
       if (!sdrag) return;
       var mx = e.clientX - sx, my = e.clientY - sy;
       if (Math.abs(my) > 24 && Math.abs(my) > Math.abs(mx)) { sdrag = false; return; }
       sdx = rtl() ? mx : -mx; /* positive = closing direction */
-      if (sdx > 8) setDrag(width() - sdx);
-    });
+      if (sdx > 8) { sdecided = true; setDrag(width() - sdx); }
+    }, { passive: true });
     function sfinish() {
       if (!sdrag) return;
       sdrag = false;
-      if (sdx > width() * 0.32) endDrag(false);
-      else if (sdx > 8) endDrag(true);
-      else { els.sidebar.style.transition = ""; els.sidebar.style.transform = ""; els.scrim.style.opacity = ""; }
+      if (sdx > width() * 0.32) endDrag(false, sdecided);
+      else if (sdx > 8) endDrag(true, sdecided);
+      else clearDrag();
       sdx = 0;
     }
     els.sidebar.addEventListener("pointerup", sfinish);
@@ -4287,101 +4596,175 @@
     document.addEventListener("fateen:lang", function () { apply(pinned); });
   })();
 
-  /* Panel state + Android/browser Back integration: opening a panel pushes
-     one history entry so Back closes the panel instead of leaving the app.
-     Closing via ✕/backdrop/Escape consumes that entry with history.back()
-     (its popstate is suppressed so it can't double-close/reopen). */
+  /* Panel state on the unified nav stack (see navStack above):
+     settings -> profile pushes a second entry, so Back/X returns to
+     Settings instead of ejecting; settings subpages push their own. */
   var openPanelId = null;
   var panelReturnTo = null;
-  var panelHistoryPushed = false;
-  var suppressNextPop = false;
-  function openPanel(id, options) {
+  function displayPanel(id, focusTarget) {
     stopDictation();
-    panelReturnTo = options && options.returnTo ? options.returnTo : null;
     var backdrop = $(id);
-    if (!backdrop) return;
+    if (!backdrop) return false;
     if (id === "tasksPanel" || id === "settingsPanel") renderTaskHistory();
-    if (id === "tasksPanel") startServerTaskPolling(); /* fresh history + poll */
+    if (id === "tasksPanel") startServerTaskPolling();
     else stopServerTaskPolling();
-    if (id === "settingsPanel") { showSettingsPage("root", false); loadServerMemories(); fetchBilling(); } /* fresh on open */
+    if (id === "settingsPanel") {
+      showSettingsPage("root", false, { noNav: true });
+      resetSettingsSearch();
+      loadServerMemories(); fetchBilling();
+    }
     if (id === "subscriptionPanel") { renderBillingPanel(); fetchBilling(); }
-    var wasOpen = !!openPanelId;
-    if (!wasOpen) lastFocused = document.activeElement;
-    document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = p !== backdrop; });
+    document.querySelectorAll(".panel-backdrop").forEach(function (p) {
+      p.hidden = p !== backdrop;
+    });
     backdrop.hidden = false;
     openPanelId = id;
-    try {
-      if (!wasOpen) { history.pushState({ alwakilPanel: id }, ""); panelHistoryPushed = true; }
-      else if (panelHistoryPushed) history.replaceState({ alwakilPanel: id }, "");
-    } catch (e) { /* history unavailable (e.g. sandboxed iframe): panel still works */ }
-    var focusable = id === "searchPanel" && els.searchInput ? els.searchInput
-      : backdrop.querySelector("[data-close-panel]") || backdrop.querySelector("button,select,input");
+    syncModalInert();
+    var focusable = focusTarget && isFocusableTarget(focusTarget) ? focusTarget
+      : id === "searchPanel" && els.searchInput ? els.searchInput
+      : backdrop.querySelector("[data-close-panel]");
+    if (!isFocusableTarget(focusable)) focusable = focusableIn(backdrop)[0];
     if (focusable) focusable.focus();
     if (id === "searchPanel") renderSearchResults();
-    closeSidebar();
+    return true;
+  }
+  function openPanel(id, options) {
+    options = options || {};
+    if (!$(id)) return;
+    var wasOpen = !!openPanelId;
+    if (!wasOpen) {
+      lastFocused = document.activeElement;
+      panelReturnTo = null; panelReturnFocus = null;
+      if (topNav() && topNav().kind === "sidebar")
+        replaceNav({ kind: "panel", id: id });
+      else pushNav({ kind: "panel", id: id });
+    } else if (options.returnTo) {
+      panelReturnTo = options.returnTo;
+      panelReturnFocus = options.returnFocus || document.activeElement;
+      pushNav({ kind: "panel", id: id, returnTo: options.returnTo });
+    } else {
+      /* Panel-to-panel switch without return: replace top entry. */
+      if (topNav() && (topNav().kind === "panel" ||
+          topNav().kind === "settingsPage"))
+        replaceNav({ kind: "panel", id: id });
+      else pushNav({ kind: "panel", id: id });
+      panelReturnTo = null; panelReturnFocus = null;
+    }
+    displayPanel(id);
+    closeSidebar({ keepNav: true, keepFocus: true });
+    syncModalInert();
   }
   function closePanels(keepFocus, viaPopstate) {
     if (panelReturnTo && openPanelId && openPanelId !== panelReturnTo) {
       var backTo = panelReturnTo;
-      panelReturnTo = null;
-      openPanel(backTo);
+      var returnFocus = panelReturnFocus;
+      panelReturnTo = null; panelReturnFocus = null;
+      if (!viaPopstate) consumeNav(1);
+      displayPanel(backTo, returnFocus);
       return;
     }
     stopServerTaskPolling();
     var wasOpen = !!openPanelId;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
     openPanelId = null;
-    if (wasOpen && panelHistoryPushed) {
-      panelHistoryPushed = false;
-      if (!viaPopstate) {
-        suppressNextPop = true;
-        try { history.back(); } catch (e) { suppressNextPop = false; }
+    panelReturnTo = null; panelReturnFocus = null;
+    settingsPage = "root";
+    resetSettingsSearch();
+    syncModalInert();
+    if (wasOpen && !viaPopstate) {
+      /* Consume panel + any settings-subpage entries above it. */
+      var n = 0;
+      for (var i = navStack.length - 1; i >= 0; i--) {
+        if (navStack[i].kind === "panel" ||
+            navStack[i].kind === "settingsPage") n++;
+        else break;
       }
+      if (n) consumeNav(n);
     }
     if (wasOpen && !keepFocus) {
-      /* On mobile the opener lives in the now-closed sidebar; focusing it
-         would jump the page, so return focus to the menu button instead. */
       var target = lastFocused;
-      if (target && els.sidebar.contains(target) && window.innerWidth < 900) target = els.menuBtn;
+      if (target && els.sidebar.contains(target) && window.innerWidth < 900)
+        target = els.menuBtn;
       /* Restoring focus to a text field on touch would reopen the
          keyboard the user had dismissed; land on the menu instead. */
       if (target && !finePointer() && !keyboardModality &&
           (target === els.composerInput || target.tagName === "TEXTAREA" ||
-           (target.tagName === "INPUT" && target.type === "text"))) {
+           (target.tagName === "INPUT" && target.type === "text" &&
+            target !== els.settingsSearchInput))) {
         target = els.menuBtn;
       }
-      if (target && target.focus && document.contains(target)) target.focus();
+      if (!isFocusableTarget(target))
+        target = window.innerWidth < 900 ? els.menuBtn
+          : (els.navChatBtn || els.menuBtn);
+      if (isFocusableTarget(target)) target.focus();
     }
   }
   window.addEventListener("popstate", function () {
-    if (suppressNextPop) { suppressNextPop = false; return; }
-    if (openPanelId === "settingsPanel" && settingsPage !== "root") showSettingsPage("root");
-    else if (openPanelId) closePanels(false, true);
+    if (suppressPops > 0) { suppressPops--; return; }
+    var entry = navStack.pop();
+    if (!entry) return; /* root: browser Back behaves normally */
+    if (entry.kind === "panel") closePanels(false, true);
+    else if (entry.kind === "settingsPage")
+      showSettingsPage("root", undefined, { fromPop: true });
+    else if (entry.kind === "view") setView("chat", { fromPop: true });
+    else if (entry.kind === "sidebar") closeSidebar({ fromPop: true });
+    else if (entry.kind === "ftue") {
+      if (ftueScreenName !== "welcome") {
+        ftueScreen("welcome");
+        pushNav({ kind: "ftue", screen: "welcome" });
+      } else if (ftueOverApp) finishFtue({ fromPop: true });
+      else pushNav({ kind: "ftue", screen: "welcome" }); /* first run: stay */
+    }
   });
   document.querySelectorAll("[data-open-panel]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var fromSettings = !!btn.closest("#settingsPanel");
       openPanel(btn.getAttribute("data-open-panel"),
-        fromSettings ? { returnTo: "settingsPanel" } : null);
+        fromSettings ? { returnTo: "settingsPanel", returnFocus: btn } : null);
     });
   });
   document.querySelectorAll("[data-settings-page]").forEach(function (btn) {
-    btn.addEventListener("click", function () { showSettingsPage(btn.getAttribute("data-settings-page")); });
+    btn.addEventListener("click", function () {
+      lastSettingsRow = btn;
+      showSettingsPage(btn.getAttribute("data-settings-page"));
+    });
   });
   if (els.settingsBack) els.settingsBack.addEventListener("click", function () { showSettingsPage("root"); });
-  if (els.settingsSearchInput) els.settingsSearchInput.addEventListener("input", function(){
-    var q=els.settingsSearchInput.value.trim().toLowerCase(); var any=false;
-    document.querySelectorAll("[data-settings-group]").forEach(function(group){
-      var groupAny=false;
-      group.querySelectorAll(".settings-row,.settings-agent-card").forEach(function(row){
-        var hit=!q || row.textContent.toLowerCase().indexOf(q)!==-1;
-        row.hidden=!hit; if(hit)groupAny=true;
+  function applySettingsSearch() {
+    if (!els.settingsSearchInput) return;
+    var raw = els.settingsSearchInput.value;
+    var q = CORE ? CORE.normalizeSearchText(raw) : raw.trim().toLowerCase();
+    var any = false;
+    document.querySelectorAll("[data-settings-group]").forEach(function (group) {
+      var groupAny = false;
+      group.querySelectorAll(".settings-row,.settings-agent-card").forEach(function (row) {
+        var text = CORE ? CORE.normalizeSearchText(row.textContent)
+          : row.textContent.toLowerCase();
+        var hit = !q || text.indexOf(q) !== -1;
+        row.hidden = !hit; if (hit) groupAny = true;
       });
-      group.hidden=!groupAny; if(groupAny)any=true;
+      group.hidden = !groupAny; if (groupAny) any = true;
     });
-    var plan=document.querySelector(".settings-plan"); if(plan)plan.hidden=!!q;
-    if(els.settingsSearchEmpty)els.settingsSearchEmpty.hidden=any||!q;
-  });
+    var plan = document.querySelector(".settings-plan");
+    if (plan) plan.hidden = !!q;
+    if (els.settingsSearchEmpty) els.settingsSearchEmpty.hidden = any || !q;
+  }
+  function resetSettingsSearch() {
+    if (els.settingsSearchInput && els.settingsSearchInput.value)
+      els.settingsSearchInput.value = "";
+    applySettingsSearch();
+  }
+  if (els.settingsSearchInput) {
+    els.settingsSearchInput.addEventListener("input", applySettingsSearch);
+    els.settingsSearchInput.addEventListener("search", applySettingsSearch);
+    els.settingsSearchInput.addEventListener("keydown", function (e) {
+      /* Escape clears the query first; a second Escape closes. */
+      if (e.key === "Escape" && els.settingsSearchInput.value) {
+        e.preventDefault(); e.stopPropagation();
+        resetSettingsSearch();
+      }
+    });
+  }
   if (els.identityResetBtn) els.identityResetBtn.addEventListener("click", function(){
     if(!window.confirm(t("identityResetConfirm")))return;
     prefs.identityDone=false;prefs.chatIntroDone=false;prefs.companionName="";prefs.addressing="";
@@ -4401,18 +4784,24 @@
         e.preventDefault(); e.stopPropagation(); closePanels();
       });
     });
-    backdrop.addEventListener("keydown", function (e) {
-      if (e.key !== "Tab") return;
-      var items = Array.prototype.filter.call(
-        backdrop.querySelectorAll("button:not(:disabled),select,input,textarea,a[href],summary"),
-        function (el) { return el.offsetParent !== null; });
-      if (!items.length) return;
-      var first = items[0], last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    });
+    /* Focus trap is document-level below (focus may sit outside). */
   });
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Tab" && openPanelId) {
+      var backdrop = $(openPanelId);
+      var items = focusableIn(backdrop);
+      if (!items.length) { e.preventDefault(); return; }
+      var first = items[0], last = items[items.length - 1];
+      var idx = items.indexOf(document.activeElement);
+      if (idx === -1) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && idx === 0) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && idx === items.length - 1) {
+        e.preventDefault(); first.focus();
+      }
+      return;
+    }
     if (document.body.classList.contains("ftue-open")) return;
     if (e.key === "Escape") {
       if (openPanelId === "settingsPanel" && settingsPage !== "root") showSettingsPage("root");
@@ -4463,9 +4852,18 @@
     serverIds.forEach(function (id) { syncMemoryDelete(id); });
   });
   els.clearChatsBtn.addEventListener("click", function () {
+    if (generating) { dataNote(t("busyGenerating")); return; }
     if (!window.confirm(t("confirmClearMainChat"))) return;
+    /* Tombstone every known task so the next server sync/poll does
+       not resurrect cleared cards into the fresh chat. Tasks created
+       after the clear are unaffected. */
+    var chat = activeChat();
+    rememberClearedTasks(serverTasks.map(function (task) { return task.id; })
+      .concat(chat ? chat.messages.map(function (m) {
+        return m.backgroundTaskId || ""; }) : []));
     chats = [{ id: MAIN_CHAT_ID, title: "", createdAt: Date.now(), updatedAt: Date.now(), messages: [] }];
     activeChatId = MAIN_CHAT_ID;
+    lastRequest = null;
     saveChats(); savePrefs(); renderMessages();
   });
 
@@ -4477,7 +4875,19 @@
     handleFiles(els.fileInput.files);
     els.fileInput.value = "";
   });
-  els.composerInput.addEventListener("input", function () { if (listening) stopDictation(); autoResize(); updateSendState(); });
+  els.composerInput.maxLength = COMPOSER_MAX_CHARS;
+  els.composerInput.addEventListener("input", function () {
+    if (listening) stopDictation();
+    saveComposerDraftSoon(); autoResize(); updateSendState();
+  });
+  /* Only a draft edited THIS session may overwrite storage on hide:
+     an untouched empty composer must not erase a restored draft. */
+  window.addEventListener("pagehide", function () {
+    if (composerDraftDirty) saveComposerDraft();
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && composerDraftDirty) saveComposerDraft();
+  });
   els.composerInput.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -4486,6 +4896,7 @@
   });
   function submitComposer() {
     if (chatIntroNeeded()) return;
+    if (attachmentsLoading > 0) { showNotice(t("attachLoading")); return; }
     var text = els.composerInput.value;
     var attachments = pendingAttachments;
     if (generating) {
@@ -4499,6 +4910,8 @@
     if (navigator.onLine === false) { showNotice(t("offline")); return; }
     stopDictation();
     els.composerInput.value = ""; pendingAttachments = [];
+    attachmentEpoch++;
+    saveComposerDraft(); /* sent: draft cleared */
     autoResize(); renderAttachPreview(); updateSendState();
     sendMessage(text, attachments);
   }
@@ -4537,6 +4950,8 @@
             return m.content || m.task || (m.artifacts && m.artifacts.length);
           }).map(function (m) {
             var out = { role: m.role, content: m.content };
+            if (m.id) out.id = m.id;
+            if (m.createdAt) out.createdAt = m.createdAt;
             if (m.attachments) out.attachments = m.attachments;
             if (m.backgroundTaskId) out.backgroundTaskId = m.backgroundTaskId;
             if (m.task) out.task = m.task;
@@ -4574,6 +4989,9 @@
         if (typeof m.content !== "string") return;
         if (!m.content && !(m.role === "assistant" && (m.task || m.artifacts))) return;
         var msg = { role: m.role, content: m.content.slice(0, 20000) };
+        if (typeof m.id === "string" && m.id) msg.id = m.id.slice(0, 80);
+        if (typeof m.createdAt === "number" && isFinite(m.createdAt) && m.createdAt > 0)
+          msg.createdAt = m.createdAt;
         if (m.role === "assistant") {
           msg.status = "done";
           var bgId = typeof m.backgroundTaskId === "string"
@@ -4612,6 +5030,7 @@
   }
   function importData(file) {
     if (!file) return;
+    if (generating) { dataNote(t("busyGenerating")); return; }
     if (file.size > 4 * 1024 * 1024) { dataNote(t("importFailed")); return; }
     file.text().then(function (raw) {
       var data;
@@ -4621,14 +5040,17 @@
       }
       var incoming = sanitiseImportedChats(data.chats);
       if (!incoming || !incoming.length) { dataNote(t("importFailed")); return; }
+      if (generating) { dataNote(t("busyGenerating")); return; }
       if (!window.confirm(t("confirmImport"))) return;
+      if (generating) { dataNote(t("busyGenerating")); return; }
       var before = chats;
       var main = activeChat() || { id: MAIN_CHAT_ID, title: "", createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
-      var seen = new Set(main.messages.map(function (m) { return m.role + "\u0000" + m.content; }));
+      var seen = new Set(main.messages.map(function (m) {
+        return m.id ? "id\u0000" + m.id : m.role + "\u0000" + m.content; }));
       var mergedMessages = main.messages.slice();
       incoming.slice().sort(function (a, b) { return a.createdAt - b.createdAt; }).forEach(function (c) {
         c.messages.forEach(function (m) {
-          var key = m.role + "\u0000" + m.content;
+          var key = m.id ? "id\u0000" + m.id : m.role + "\u0000" + m.content;
           if (!seen.has(key)) { seen.add(key); mergedMessages.push(m); }
         });
       });
@@ -4686,11 +5108,12 @@
     dataNote(t("saved"));
   });
   if (els.clearAllBtn) els.clearAllBtn.addEventListener("click", function () {
+    if (generating) { dataNote(t("busyGenerating")); return; }
     if (!window.confirm(t("confirmClearAll"))) return;
     prefs.memories.forEach(function (m) {
       if (m.serverId) syncMemoryDelete(m.serverId, true);
     });
-    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1"].forEach(function (k) {
+    [CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1", CLEARED_TASKS_KEY, COMPOSER_DRAFT_KEY].forEach(function (k) {
       try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ }
     });
     window.location.reload();
@@ -4923,6 +5346,9 @@
     if (status) { status.hidden = false; status.textContent = t("ftueAuthStatus"); }
   }
   function ftueScreen(name) {
+    ftueScreenName = name || "welcome";
+    if (topNav() && topNav().kind === "ftue")
+      replaceNav({ kind: "ftue", screen: ftueScreenName });
     clearAuthFields();
     document.querySelectorAll("[data-ftue-screen]").forEach(function (el) {
       el.hidden = el.getAttribute("data-ftue-screen") !== name;
@@ -4939,10 +5365,15 @@
   }
   function showFtue(screen) {
     if (!els.ftue) return;
+    if (!document.body.classList.contains("ftue-open")) {
+      ftueOverApp = !!prefs.onboardingDone;
+      if (!(topNav() && topNav().kind === "ftue"))
+        pushNav({ kind: "ftue", screen: screen || "welcome" });
+    }
     els.ftue.hidden = false;
     els.ftue.scrollTop = 0;
     document.body.classList.add("ftue-open");
-    var appEl = $("app"); if (appEl) appEl.inert = true;
+    syncModalInert();
     [els.ftueLegalText, els.landingLegalText].forEach(function (el) { if (el) el.hidden = true; });
     document.querySelectorAll(".landing-login").forEach(function (el) { el.open = false; });
     document.querySelectorAll(".ftue-auth-status").forEach(function (el) { el.hidden = true; });
@@ -4952,14 +5383,25 @@
     if (els.ftueStyle) els.ftueStyle.value = prefs.memoryStyle || "";
     ftueScreen(screen || "welcome");
   }
-  function finishFtue() {
+  function finishFtue(opts) {
+    opts = opts || {};
     prefs.onboardingDone = true;
     savePrefs();
     if (els.ftue) els.ftue.hidden = true;
     document.body.classList.remove("ftue-open");
     document.documentElement.classList.remove("ftue-pending");
-    var appEl = $("app"); if (appEl) appEl.inert = false;
-    setView("chat");
+    if (topNav() && topNav().kind === "ftue") {
+      if (ftueOverApp && !opts.fromPop) consumeNav(1);
+      else if (!ftueOverApp) {
+        /* First run: turn the FTUE entry into the app base so Back
+           never returns to onboarding. */
+        navStack.pop();
+        try { history.replaceState({ fateenNav: { kind: "base" } }, ""); }
+        catch (e) {}
+      }
+    }
+    syncModalInert();
+    setView("chat", { fromPop: true });
     renderCompanion(); renderMessages({ scroll: "bottom" });
     scrollToBottom();
   }
@@ -5053,7 +5495,8 @@
   applyTheme();
   syncBackgroundTasksToConversation({ skipRender: true }); /* cache restore */
   applyI18n();
-  autoResize();
+  restoreComposerDraft();
+  autoResize(); updateSendState();
   /* Re-entering the app lands on the latest message, not the start of
      the conversation. Re-pin once webfonts arrive (height changes),
      on BFCache restore, and after a longer absence in the background;

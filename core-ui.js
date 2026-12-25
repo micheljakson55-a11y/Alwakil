@@ -14,9 +14,12 @@
      "مهمه": strip harakat/tatweel, fold hamza forms, ى->ي, ة->ه. */
   function foldChar(ch) {
     if (/[\u064B-\u065F\u0640]/.test(ch)) return "";
-    if (ch === "إ" || ch === "أ" || ch === "آ") return "ا";
-    if (ch === "ى") return "ي";
+    if (ch === "إ" || ch === "أ" || ch === "آ" || ch === "ٱ") return "ا";
+    if (ch === "ى" || ch === "ئ") return "ي";
     if (ch === "ة") return "ه";
+    if (ch === "ؤ") return "و";
+    if (ch >= "٠" && ch <= "٩") return String(ch.charCodeAt(0) - 0x660);
+    if (ch >= "۰" && ch <= "۹") return String(ch.charCodeAt(0) - 0x6f0);
     return ch.toLowerCase();
   }
   function normalizeSearchText(value) {
@@ -335,6 +338,120 @@
       activeGoals: goals.filter(function (g) { return g && !g.done; }).length,
       doneTasks: doneTasks, activeTasks: activeTasks };
   }
+
+  /* ---------------- audit fixes: identity / merge / caps ---------------- */
+  var TERMINAL = { completed: 1, error: 1, cancelled: 1, skipped: 1 };
+  function isTerminalStatus(status) { return !!TERMINAL[normStatus(status)]; }
+  /* Cap a task list without ever evicting live work: every nonterminal
+     task survives (newest first if they alone exceed the cap is the
+     only lossy case, and then oldest live tasks are kept over newer
+     terminal ones), terminal tasks fill the remaining slots newest
+     first. Result sorted newest-updated first. */
+  function capTasks(tasks, cap) {
+    var limit = typeof cap === "number" && cap > 0 ? cap : 50;
+    var list = (Array.isArray(tasks) ? tasks : []).filter(Boolean).slice()
+      .sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+    if (list.length <= limit) return list;
+    var live = list.filter(function (t) { return !isTerminalStatus(t.status); });
+    var done = list.filter(function (t) { return isTerminalStatus(t.status); });
+    var kept = live.slice(0, limit);
+    kept = kept.concat(done.slice(0, Math.max(0, limit - kept.length)));
+    return kept.sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); });
+  }
+  /* Stale-merge guard: an older (or equal-timestamp regressing) copy
+     never overwrites a newer/terminal known task. Equal timestamps
+     keep the richer record (result/artifacts) and terminal state. */
+  function mergeTaskLists(existing, incoming, cap) {
+    var byId = {}, order = [];
+    function richness(t) {
+      return (t && t.result ? 2 : 0) +
+        (t && Array.isArray(t.artifacts) && t.artifacts.length ? 1 : 0);
+    }
+    function offer(task, isIncoming) {
+      if (!task || !task.id) return;
+      var prev = byId[task.id];
+      if (!prev) { byId[task.id] = task; order.push(task.id); return; }
+      var pu = prev.updatedAt || 0, tu = task.updatedAt || 0;
+      if (tu > pu) {
+        /* Terminal is final: a newer nonterminal echo (clock skew /
+           eventually-consistent list) must not resurrect live state
+           unless it is strictly newer AND carries a result. */
+        if (isTerminalStatus(prev.status) && !isTerminalStatus(task.status) &&
+            !(task.result && tu > pu + 60000)) return;
+        byId[task.id] = task; return;
+      }
+      if (tu === pu && isIncoming) {
+        if (isTerminalStatus(prev.status) && !isTerminalStatus(task.status)) return;
+        if (richness(task) > richness(prev)) byId[task.id] = task;
+      }
+    }
+    (existing || []).forEach(function (t) { offer(t, false); });
+    (incoming || []).forEach(function (t) { offer(t, true); });
+    return capTasks(order.map(function (id) { return byId[id]; }), cap);
+  }
+  /* Message union for account sync: stable id wins; legacy messages
+     without id fall back to role+createdAt+content so the same legacy
+     message on two devices dedupes instead of duplicating, while two
+     genuinely identical texts at different times stay separate.
+     A finished copy beats streaming/error copies of the same id. */
+  function messageKey(m) {
+    if (m && typeof m.id === "string" && m.id) return "id:" + m.id;
+    if (m && m.backgroundTaskId) return "bg:" + m.backgroundTaskId;
+    return "legacy:" + (m && m.role) + ":" + (m && m.createdAt || 0) +
+      ":" + String((m && m.content) || "").slice(0, 200);
+  }
+  function messageRank(m) {
+    if (!m) return 0;
+    var r = m.status === "done" ? 3 : m.status === "stopped" ? 2
+      : m.status === "error" ? 1 : 0;
+    return r * 1000000 + Math.min(999999, String(m.content || "").length);
+  }
+  function mergeMessageLists(a, b) {
+    var byKey = {}, out = [];
+    (a || []).concat(b || []).forEach(function (m) {
+      if (!m || typeof m !== "object") return;
+      var key = messageKey(m), prev = byKey[key];
+      if (!prev) { byKey[key] = m; out.push(m); return; }
+      var winner = messageRank(m) > messageRank(prev) ? m : prev;
+      var loser = winner === m ? prev : m;
+      /* Preserve identity/timing from whichever copy has them. */
+      var merged = {};
+      Object.keys(loser).forEach(function (k) { merged[k] = loser[k]; });
+      Object.keys(winner).forEach(function (k) { merged[k] = winner[k]; });
+      if (!merged.id && loser.id) merged.id = loser.id;
+      if (!merged.createdAt && loser.createdAt) merged.createdAt = loser.createdAt;
+      if (loser.createdAt && merged.createdAt)
+        merged.createdAt = Math.min(loser.createdAt, merged.createdAt);
+      byKey[key] = merged;
+      out[out.indexOf(prev)] = merged;
+    });
+    return out.sort(function (x, y) {
+      return ((x.createdAt || 0) - (y.createdAt || 0)) ||
+        String(x.id || "").localeCompare(String(y.id || ""));
+    });
+  }
+  function maskGuestId(id) {
+    var s = String(id || "");
+    if (!s) return "—";
+    return "••••" + s.slice(-4);
+  }
+  /* Redirect allowlist: only https on known provider hosts (exact or
+     subdomain), never javascript:/data:/protocol-relative tricks. */
+  var REDIRECT_HOSTS = {
+    google: ["accounts.google.com"],
+    checkout: ["checkout.paddle.com", "buy.paddle.com", "paddle.com",
+      "lemonsqueezy.com", "moyasar.com", "tap.company", "checkout.stripe.com"]
+  };
+  function isAllowedRedirect(url, kind) {
+    var hosts = REDIRECT_HOSTS[kind] || [];
+    try {
+      var u = new URL(String(url || ""));
+      if (u.protocol !== "https:") return false;
+      return hosts.some(function (h) {
+        return u.hostname === h || u.hostname.endsWith("." + h);
+      });
+    } catch (e) { return false; }
+  }
   var api = {
     normalizeSearchText: normalizeSearchText,
     matchRanges: matchRanges,
@@ -348,6 +465,13 @@
     timeBucket: timeBucket,
     smartSuggestions: smartSuggestions,
     cleanTaskLabel: cleanTaskLabel,
+    isTerminalStatus: isTerminalStatus,
+    capTasks: capTasks,
+    mergeTaskLists: mergeTaskLists,
+    mergeMessageLists: mergeMessageLists,
+    messageKey: messageKey,
+    maskGuestId: maskGuestId,
+    isAllowedRedirect: isAllowedRedirect,
     goalSummary: goalSummary,
     truncate: truncate
   };

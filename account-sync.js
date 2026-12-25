@@ -12,7 +12,35 @@
   var cfg = null, connectorCfg = null, connectorStatus = null, connectorBusy = {}, connectorChecking = false, connectorStatusError = false, connectorCheckedAt = 0, connectorNotice = "", lastSyncedAt = 0,
     session = load(ACCT_KEY, null), revision = Number(localStorage.getItem(REV_KEY) || 0) || 0;
   var lastHash = "", pushing = false, pendingEmail = "";
+  /* Magic-link tokens must leave the URL synchronously — before any
+     async config fetch — so they never linger in history, screenshots
+     or referrers, even when accounts are disabled. Stash in memory
+     only; applied once config confirms accounts are enabled. */
+  var pendingMagicSession = null;
+  (function captureMagicLinkHash() {
+    try {
+      if (!location.hash || location.hash.indexOf("access_token=") === -1) return;
+      var p = new URLSearchParams(location.hash.slice(1));
+      if (p.get("access_token")) {
+        pendingMagicSession = {
+          access_token: p.get("access_token"),
+          refresh_token: p.get("refresh_token") || "",
+          expires_in: Number(p.get("expires_in")) || 3600
+        };
+      }
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch (e) { /* URL parsing unavailable */ }
+  })();
 
+  function timedFetch(url, init, ms) {
+    init = init || {};
+    if (typeof AbortController !== "undefined" && !init.signal) {
+      var ctl = new AbortController();
+      init.signal = ctl.signal;
+      setTimeout(function () { ctl.abort(); }, ms || 20000);
+    }
+    return fetch(url, init);
+  }
   function load(k, f) { try { var v = JSON.parse(localStorage.getItem(k) || "null"); return v == null ? f : v; } catch (e) { return f; } }
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
   function lang() { var p = load(KEYS.prefs, {}); return p.lang === "en" ? "en" : "ar"; }
@@ -67,8 +95,10 @@
       var other = (remote.chats || []).find(function (r) { return r && r.id === c.id; });
       var mine = (local.chats || []).find(function (r) { return r && r.id === c.id; });
       if (other && mine) {
-        var msgs = unionById(mine.messages, other.messages)
-          .sort(function (x, y) { return (x.createdAt || 0) - (y.createdAt || 0); });
+        var msgs = window.FATEEN_CORE_UI
+          ? window.FATEEN_CORE_UI.mergeMessageLists(mine.messages, other.messages)
+          : unionById(mine.messages, other.messages)
+            .sort(function (x, y) { return (x.createdAt || 0) - (y.createdAt || 0); });
         return Object.assign({}, c, { messages: msgs,
           updatedAt: Math.max(mine.updatedAt || 0, other.updatedAt || 0) });
       }
@@ -96,7 +126,7 @@
     // Single-flight: parallel refreshes with token rotation can
     // invalidate each other and spuriously sign the user out.
     if (refreshInFlight) return refreshInFlight;
-    refreshInFlight = fetch(cfg.supabaseUrl + "/auth/v1/token?grant_type=refresh_token", {
+    refreshInFlight = timedFetch(cfg.supabaseUrl + "/auth/v1/token?grant_type=refresh_token", {
       method: "POST", headers: authHeaders(),
       body: JSON.stringify({ refresh_token: session.refreshToken })
     }).then(function (r) {
@@ -123,7 +153,7 @@
       if (!ok) throw new Error("auth");
       init = init || {}; init.headers = Object.assign(
         { "Content-Type": "application/json", Authorization: "Bearer " + session.accessToken }, init.headers || {});
-      return fetch(path, init);
+      return timedFetch(path, init, 20000);
     });
   }
   function adoptGuest(gid) {
@@ -187,13 +217,13 @@
       });
   }
   function sendCode(email) {
-    return fetch(cfg.supabaseUrl + "/auth/v1/otp", { method: "POST", headers: authHeaders(),
+    return timedFetch(cfg.supabaseUrl + "/auth/v1/otp", { method: "POST", headers: authHeaders(),
       body: JSON.stringify({ email: email, create_user: true,
         options: { email_redirect_to: location.origin + "/" } }) })
       .then(function (r) { if (!r.ok) throw new Error("otp"); pendingEmail = email; });
   }
   function verifyCode(email, code) {
-    return fetch(cfg.supabaseUrl + "/auth/v1/verify", { method: "POST", headers: authHeaders(),
+    return timedFetch(cfg.supabaseUrl + "/auth/v1/verify", { method: "POST", headers: authHeaders(),
       body: JSON.stringify({ type: "email", email: email, token: code }) })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (!d || !d.access_token) throw new Error("verify");
@@ -256,6 +286,9 @@
       .then(function (d) {
         if (!d) throw new Error("connector");
         if (action === "start" && d.authorizationUrl) {
+          var ok = window.FATEEN_CORE_UI &&
+            window.FATEEN_CORE_UI.isAllowedRedirect(d.authorizationUrl, "google");
+          if (!ok) throw new Error("connector redirect blocked");
           location.assign(d.authorizationUrl); return;
         }
         if (action === "disconnect") setConnectorNotice(it(
@@ -296,6 +329,7 @@
         var open = document.querySelector("[data-open-panel='profilePanel']");
         if (open) open.click();
       });
+      actions.appendChild(btn);
     } else if (state.connected && !state.needsReconnect) {
       btn.textContent = it("connectorDisconnect");
       btn.addEventListener("click", function () {
@@ -489,7 +523,7 @@
       var row = el("div", "account-actions");
       var out = el("button", "btn btn-ghost", t("out")); out.type = "button";
       out.addEventListener("click", function () {
-        fetch(cfg.supabaseUrl + "/auth/v1/logout", { method: "POST",
+        timedFetch(cfg.supabaseUrl + "/auth/v1/logout", { method: "POST",
           headers: Object.assign(authHeaders(), { Authorization: "Bearer " + session.accessToken }) })
           .catch(function () {}).then(function () {
             session = null; save(ACCT_KEY, null); revision = 0;
@@ -510,7 +544,7 @@
       del.addEventListener("click", function () {
         if (!confirm(t("delConfirm"))) return;
         /* Guest KV payload first (needs guest session), then account. */
-        fetch("/api/account", { method: "POST", headers: { "Content-Type": "application/json" },
+        timedFetch("/api/account", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action: "delete", confirm: "DELETE" }) }).catch(function () {})
         .then(function () { return api("/api/sync", { method: "POST",
           body: JSON.stringify({ action: "delete-account", confirm: "DELETE" }) }); })
@@ -573,16 +607,14 @@
   }
 
   function handleMagicLink() {
-    if (!location.hash || location.hash.indexOf("access_token=") === -1) return false;
-    var p = new URLSearchParams(location.hash.slice(1));
-    if (!p.get("access_token")) return false;
-    setSession({ access_token: p.get("access_token"),
-      refresh_token: p.get("refresh_token"), expires_in: Number(p.get("expires_in") || 3600) });
-    history.replaceState(null, "", location.pathname + location.search);
+    if (!pendingMagicSession) return false;
+    var magic = pendingMagicSession;
+    pendingMagicSession = null;
+    setSession(magic);
     return true;
   }
 
-  fetch("/api/config").then(function (r) { return r.json(); }).then(function (d) {
+  timedFetch("/api/config", null, 10000).then(function (r) { return r.json(); }).then(function (d) {
     if (d && d.accounts && d.accounts.enabled) cfg = d.accounts;
     if (d && d.connectors && d.connectors.google) {
       connectorCfg = d.connectors.google;

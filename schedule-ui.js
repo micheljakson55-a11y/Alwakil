@@ -82,7 +82,28 @@
     return e;
   }
   var state = { schedules: [], notifications: [], unread: 0,
-    loading: false, loaded: false, error: false, config: null };
+    loading: false, loaded: false, error: false, config: null,
+    actionError: "" };
+  var busyKeys = {};
+  /* Run an action with its button disabled (double-tap safe) and an
+     inline error note instead of a blocking alert(). */
+  function runAction(key, btn, body, after) {
+    if (busyKeys[key]) return Promise.resolve(false);
+    busyKeys[key] = true;
+    if (btn) btn.disabled = true;
+    state.actionError = "";
+    return action(body).then(function () {
+      delete busyKeys[key];
+      if (after) after();
+      return load(false);
+    }).catch(function () {
+      delete busyKeys[key];
+      if (btn) btn.disabled = false;
+      state.actionError = t("actionError");
+      render();
+      return false;
+    });
+  }
   var seenKey = "fateen_seen_notifications_v1";
   function seenIds() {
     try { return JSON.parse(localStorage.getItem(seenKey) || "[]"); }
@@ -130,7 +151,7 @@
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=23"
+          icon: "/icons/icon-192.png?v=53"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -139,7 +160,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=23"
+            icon: "/icons/icon-192.png?v=53"
           }).catch(show);
         } else show();
       }).catch(show);
@@ -278,7 +299,8 @@
       var nb = el("button", "btn btn-ghost btn-small", t("notifyBtn"));
       nb.type = "button";
       nb.addEventListener("click", function () {
-        Notification.requestPermission().then(render);
+        nb.disabled = true;
+        Notification.requestPermission().then(render, render);
       });
       notifyRow.appendChild(nb);
     }
@@ -286,6 +308,11 @@
 
     if (state.error) box.appendChild(el("p", "product-empty", t("error")));
     else if (!state.loaded) box.appendChild(el("p", "product-empty", t("loading")));
+    if (state.actionError) {
+      var ae = el("p", "product-empty schedule-action-error", state.actionError);
+      ae.setAttribute("role", "alert");
+      box.appendChild(ae);
+    }
 
     /* Inbox */
     var inbox = el("section", "product-section");
@@ -296,9 +323,7 @@
       var markAll = el("button", "btn btn-ghost btn-small", t("markAll"));
       markAll.type = "button";
       markAll.addEventListener("click", function () {
-        action({ action: "read_all_notifications" }).then(function () {
-          load(false);
-        }).catch(function () { window.alert(t("actionError")); });
+        runAction("read-all", markAll, { action: "read_all_notifications" });
       });
       inboxHead.appendChild(markAll);
     }
@@ -315,9 +340,13 @@
       meta.append(title, body);
       row.append(meta, el("time", "notification-time", formatWhen(n.createdAt)));
       row.addEventListener("click", function () {
+        if (busyKeys["read-" + n.id]) return;
+        busyKeys["read-" + n.id] = true;
+        row.disabled = true;
         action({ action: "read_notification", id: n.id })
           .then(function () { load(false); })
-          .catch(function () { /* keep unread honestly */ });
+          .catch(function () { /* keep unread honestly */ })
+          .then(function () { delete busyKeys["read-" + n.id]; });
         if (app()) app().setView("chat");
       });
       inbox.appendChild(row);
@@ -367,8 +396,12 @@
     var submit = el("button", "btn btn-primary", t("add"));
     submit.type = "submit";
     form.append(note, submit);
+    var pendingCreateId = null;
+    form.addEventListener("input", function () { pendingCreateId = null; });
     form.addEventListener("submit", function (e) {
       e.preventDefault();
+      if (busyKeys.create) return;
+      busyKeys.create = true;
       submit.disabled = true;
       submit.textContent = t("adding");
       var weekdays = weekdayBoxes.filter(function (cb) { return cb.checked; })
@@ -381,12 +414,19 @@
         interval: Number(interval.value) || 1,
         ...(recurrence.value === "weekly" && weekdays.length
           ? { weekdays: weekdays } : {}),
-        clientRequestId: "sched-" + Date.now().toString(36) + "-" +
-          Math.random().toString(36).slice(2, 10)
+        /* Stable across retries of the same draft: a lost response
+           must not create a duplicate schedule. */
+        clientRequestId: pendingCreateId || (pendingCreateId =
+          "sched-" + Date.now().toString(36) + "-" +
+          Math.random().toString(36).slice(2, 10))
       }).then(function () {
+        delete busyKeys.create;
+        pendingCreateId = null;
+        scheduleDraft = null;
         note.textContent = t("created");
         return load(false);
       }).catch(function (err) {
+        delete busyKeys.create;
         submit.disabled = false;
         submit.textContent = t("add");
         note.textContent = (err && err.data && err.data.error &&
@@ -426,17 +466,17 @@
           var toggle = el("button", "btn btn-ghost btn-small",
             s.status === "active" ? t("pause") : t("resume"));
           toggle.type = "button";
+          toggle.disabled = !!busyKeys["sched-" + s.id];
           toggle.addEventListener("click", function () {
-            action({ action: s.status === "active" ? "pause" : "resume",
-              id: s.id }).then(function () { load(false); })
-              .catch(function () { window.alert(t("actionError")); });
+            runAction("sched-" + s.id, toggle,
+              { action: s.status === "active" ? "pause" : "resume", id: s.id });
           });
           var cancel = el("button", "btn btn-ghost btn-small", t("cancel"));
           cancel.type = "button";
+          cancel.disabled = !!busyKeys["sched-" + s.id];
           cancel.addEventListener("click", function () {
-            action({ action: "cancel", id: s.id })
-              .then(function () { load(false); })
-              .catch(function () { window.alert(t("actionError")); });
+            runAction("sched-" + s.id, cancel,
+              { action: "cancel", id: s.id });
           });
           actions.append(toggle, cancel);
         }

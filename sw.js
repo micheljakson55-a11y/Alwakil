@@ -4,24 +4,26 @@
    static shell assets stale-while-revalidate. Bump VERSION on shell changes. */
 "use strict";
 
-var VERSION = "alwakil-shell-v52";
+var VERSION = "alwakil-shell-v53";
 var SHELL = [
   "/",
   "/index.html",
-  "/styles.css",
-  "/theme-init.js",
-  "/app.js",
-  "/i18n.js",
-  "/core-ui.js",
-  "/account-sync.js",
-  "/schedule-ui.js",
-  "/manifest.webmanifest?v=23",
-  "/icons/icon-192.png?v=23",
-  "/icons/icon-512.png?v=23",
-  "/icons/icon-maskable-512.png?v=23",
-  "/icons/apple-touch-icon.png?v=23",
-  "/icons/favicon-32.png?v=23",
-  "/icons/favicon-16.png?v=23",
+  "/privacy.html",
+  "/terms.html",
+  "/styles.css?v=53",
+  "/theme-init.js?v=53",
+  "/app.js?v=53",
+  "/i18n.js?v=53",
+  "/core-ui.js?v=53",
+  "/account-sync.js?v=53",
+  "/schedule-ui.js?v=53",
+  "/manifest.webmanifest?v=53",
+  "/icons/icon-192.png?v=53",
+  "/icons/icon-512.png?v=53",
+  "/icons/icon-maskable-512.png?v=53",
+  "/icons/apple-touch-icon.png?v=53",
+  "/icons/favicon-32.png?v=53",
+  "/icons/favicon-16.png?v=53",
   "/character.png"
 ];
 
@@ -30,7 +32,7 @@ self.addEventListener("install", function (event) {
     caches.open(VERSION)
       .then(function (cache) {
         /* addAll is atomic: one failure would kill install. Add individually.
-           cache:"reload" bypasses the HTTP cache, so ?v=23 icons are fetched
+           cache:"reload" bypasses the HTTP cache, so ?v=53 icons are fetched
            fresh instead of re-caching the old green icon from disk cache. */
         return Promise.all(SHELL.map(function (url) {
           return cache.add(new Request(url, { cache: "reload" }))
@@ -72,13 +74,26 @@ self.addEventListener("fetch", function (event) {
       fetch(req).then(function (res) {
         if (res && res.ok) {
           var copy = res.clone();
+          /* Cache each navigation under ITS OWN path: caching
+             /privacy.html as /index.html poisoned the app shell. */
+          var key = url.pathname === "/" ? "/index.html" : url.pathname;
           caches.open(VERSION).then(function (cache) {
-            return cache.put("/index.html", copy);
+            return cache.put(key, copy);
           }).catch(function () { /* quota: ignore */ });
         }
         return res;
       }).catch(function () {
-        return caches.match("/index.html", { ignoreSearch: true })
+        /* Legal pages serve their own cached copy offline; only app
+           routes fall back to the shell. */
+        return caches.match(url.pathname, { ignoreSearch: true })
+          .then(function (hit) {
+            if (hit) return hit;
+            if (url.pathname === "/privacy.html" ||
+                url.pathname === "/terms.html")
+              return new Response("Offline", { status: 503,
+                headers: { "Content-Type": "text/plain; charset=utf-8" } });
+            return caches.match("/index.html", { ignoreSearch: true });
+          })
           .then(function (hit) {
             return hit || new Response("Offline", { status: 503,
               headers: { "Content-Type": "text/plain; charset=utf-8" } });
@@ -88,7 +103,7 @@ self.addEventListener("fetch", function (event) {
     return;
   }
 
-  /* Exact match, NOT ignoreSearch: ?v=23 icon/manifest URLs must miss any
+  /* Exact match, NOT ignoreSearch: ?v=53 icon/manifest URLs must miss any
      old un-versioned cache entry and fetch the new black-on-white F. */
   event.respondWith(
     caches.match(req).then(function (cached) {

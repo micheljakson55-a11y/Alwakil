@@ -218,7 +218,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   }
   assert.match(css, /\.bottom-nav\{flex:none/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
-  assert.match(app, /function setView\(view\)/);
+  assert.match(app, /function setView\(view, opts\)/);
   assert.match(app, /function syncViewChrome\(\)/);
   assert.ok((app.match(/setView\("chat"\)/g) || []).length >= 2);
   // composer dark grey fill, neutral focus, no green accent in composer rules
@@ -230,7 +230,7 @@ test("bottom nav icon-only Goals|Chat|Ideas mirrored + pill composer dictation, 
   assert.match(html, /family=Noto\+Naskh\+Arabic/);
   assert.match(html, /family=Source\+Serif\+4/);
   assert.match(css, /--font-display:"Source Serif 4","Noto Naskh Arabic"/);
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
   // icon-only nav: DOM Goals,Chat,Ideas inherits document direction,
   // so Arabic = Goals-right/Chat-center/Ideas-left and English mirrors
   // to Goals-left/Chat-center/Ideas-right
@@ -366,7 +366,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
   for (const gone of ["landingFaq","landing-grid"])
     assert.ok(!html.includes(gone) && !css.includes(gone), `clutter remains ${gone}`);
-  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=23"'), "header logo"); assert.match(css, /\.ftue-brand strong\{font-size:29px/, "فطين big beside logo"); assert.ok(!html.includes('landing-eyebrow-dot'), "no duplicate فطين below header");
+  assert.ok(!html.includes("landing-hero-mark") && !css.includes("landing-hero-mark"), "no duplicate center F"); assert.ok(html.includes('<span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=53"'), "header logo"); assert.match(css, /\.ftue-brand strong\{font-size:29px/, "فطين big beside logo"); assert.ok(!html.includes('landing-eyebrow-dot'), "no duplicate فطين below header");
   assert.equal((html.match(/character\.png/g) || []).length, 1, "character only in introduction"); assert.ok(!html.includes("empty-character") && !css.includes("empty-character"), "no repeated character"); assert.ok(!html.includes("character.jpg"));
   for (const txt of ["وكيلك الذكي","أهلاً بك.","ماذا ننجز اليوم؟","فكّر، استكشف، خطّط، وأنجز. فطين هنا ليساعدك على تحويل أفكارك إلى واقع.","ابدأ مع فطين","المتابعة كضيف · لا يتطلب إنشاء حساب"])
     assert.ok(html.includes(txt) && i18n.includes(txt), `welcome copy ${txt}`);
@@ -383,7 +383,7 @@ test("minimal landing: first-time always, returning direct, preview/replay/logou
   assert.match(app, /replayIntroBtn[\s\S]*showFtue\("welcome"\)/);
   assert.match(app, /ftueReturnBtn\) els\.ftueReturnBtn\.hidden = !prefs\.onboardingDone/);
   assert.match(app, /logoutGuestBtn[\s\S]*prefs\.onboardingDone = false[\s\S]*showFtue\("welcome"\)/);
-  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1"\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
+  assert.match(app, /\[CHATS_KEY, USAGE_KEY, PREFS_KEY, GUEST_KEY, TASKS_KEY, MEMORY_TOMBSTONES_KEY, "alwakil_server_tasks_v1", CLEARED_TASKS_KEY, COMPOSER_DRAFT_KEY\][\s\S]*localStorage\.removeItem[\s\S]*window\.location\.reload\(\)/);
   assert.match(app, /on\("ftueStartBtn", startIdentityOrFinish\)/); assert.match(app, /on\("landingGuestBtn", startIdentityOrFinish\)/, "guest CTA to identity setup");
   const themeInit = read("theme-init.js");
   assert.match(themeInit, /ftue-pending/);
@@ -414,7 +414,7 @@ test("black/white earthy welcome, demoted honest sign-in, simple difference", ()
   assert.match(i18n, /ما هو فطين؟/);
   assert.ok(existsSync(join(ROOT, "character.png")));
   assert.ok(read("generate-icons.py").includes("'character.png'"));
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
   assert.match(read("sw.js"), /character\.png/);
   assert.match(css, /@keyframes character-sway/); assert.match(css, /\.landing-character\{width:104px\}/, "compact mobile character, CTA without scroll");
 });
@@ -426,7 +426,7 @@ test("black-on-white F logo everywhere, capabilities deleted, smart banner", () 
   assert.ok(html.includes('id="landingDiscover" aria-labelledby="landingAgentTitle"'), "discover -> agent section");
   assert.ok(html.indexOf('id="landingDiscover"') < html.indexOf('id="landingCompare"'), "agent before comparison");
   // logo in smart banner + header + sidebar, no text F mark, white icon bg
-  assert.equal((html.match(/src="\/icons\/icon-192\.png\?v=23"/g) || []).length, 3, "logo banner/header/sidebar");
+  assert.equal((html.match(/src="\/icons\/icon-192\.png\?v=53"/g) || []).length, 3, "logo banner/header/sidebar");
   assert.ok(!html.includes('class="brand-mark" aria-hidden="true">F<'), "old text F mark gone");
   assert.match(css, /\.brand-mark\{display:block;width:42px;height:42px;border-radius:12px;object-fit:cover;background:#fff;/);
   // dropdown replaced by Muse-style smart banner at very top
@@ -448,22 +448,22 @@ test("black-on-white F logo everywhere, capabilities deleted, smart banner", () 
     assert.ok(gen.includes(`'${f}'`), `embedded ${f}`);
 });
 
-test("icon cache-bust v23 icons, SW v37: every reference versioned, old caches purged", () => {
+test("icon cache-bust v53 icons, SW v37: every reference versioned, old caches purged", () => {
   const html = read("index.html"), sw = read("sw.js"), headers = read("_headers");
   const manifest = read("manifest.webmanifest");
   for (const src of [html, sw, manifest]) {
-    assert.ok(!/icons\/[a-z0-9-]+\.png(?!\?v=23)/.test(src), "unversioned icon ref");
-    assert.ok(!/og-image\.png(?!\?v=23)/.test(src), "unversioned og ref");
+    assert.ok(!/icons\/[a-z0-9-]+\.png(?!\?v=53)/.test(src), "unversioned icon ref");
+    assert.ok(!/og-image\.png(?!\?v=53)/.test(src), "unversioned og ref");
   }
-  assert.equal((html.match(/icon-192\.png\?v=23/g) || []).length, 3, "banner/header/sidebar bust");
-  for (const needle of ["favicon-32.png?v=23", "favicon-16.png?v=23", "apple-touch-icon.png?v=23", "manifest.webmanifest?v=23"])
+  assert.equal((html.match(/icon-192\.png\?v=53/g) || []).length, 3, "banner/header/sidebar bust");
+  for (const needle of ["favicon-32.png?v=53", "favicon-16.png?v=53", "apple-touch-icon.png?v=53", "manifest.webmanifest?v=53"])
     assert.ok(html.includes(needle), `index ${needle}`);
   const m = JSON.parse(manifest);
   for (const icon of [...m.icons, ...m.shortcuts[0].icons])
-    assert.ok(icon.src.endsWith("?v=23"), `manifest icon ${icon.src}`);
-  assert.match(sw, /alwakil-shell-v52/);
-  assert.ok(!sw.includes("alwakil-shell-v23"), "old SW version gone");
-  for (const needle of ["/icons/icon-192.png?v=23", "/icons/icon-512.png?v=23", "/icons/icon-maskable-512.png?v=23", "/icons/apple-touch-icon.png?v=23", "/icons/favicon-32.png?v=23", "/icons/favicon-16.png?v=23"])
+    assert.ok(icon.src.endsWith("?v=53"), `manifest icon ${icon.src}`);
+  assert.match(sw, /alwakil-shell-v53/);
+  assert.ok(!sw.includes("alwakil-shell-v52"), "old SW version gone");
+  for (const needle of ["/icons/icon-192.png?v=53", "/icons/icon-512.png?v=53", "/icons/icon-maskable-512.png?v=53", "/icons/apple-touch-icon.png?v=53", "/icons/favicon-32.png?v=53", "/icons/favicon-16.png?v=53"])
     assert.ok(sw.includes(needle), `shell ${needle}`);
   assert.match(sw, /caches\.delete\(key\)/);
   assert.match(sw, /key !== VERSION/);
@@ -536,7 +536,7 @@ test("one main chat only + companion name onboarding + memory + thinking + compo
   for (const k of ["sidebarMain", "sidebarTools", "mainChat", "library", "connectors", "companionNameTitle",
     "introAskName", "introChooseTitle", "memoriesTitle", "statusThinking", "statusAnalyzing", "statusWriting"])
     assert.ok(i18n.includes(k + ":"), `i18n ${k}`);
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
 });
 
 test("agent task visibility: SSE task/artifact, card, cancel, downloads, history", async () => {
@@ -592,7 +592,7 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.ok(!html.includes('id="sidebarTaskList"'), "no clutter history in sidebar");
   assert.ok(!html.includes('id="settingsTaskList"'), "no duplicate history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
   // i18n ar/en for every task string
   await import("../i18n.js");
   const t = globalThis.ALWAKIL_I18N;
@@ -630,7 +630,7 @@ test("settings: grouped rows, focused pages, no model picker or filler", async (
     "settingsPersonal", "settingsMore", "memoriesCount"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.ok(!tr.ar.advancedOptions && !tr.en.advancedOptions);
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
 });
 
 test("V4 task center + memory sync + guestId in chat", async () => {
@@ -702,7 +702,7 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "memorySyncing", "memorySynced", "memoryLocalOnly"])
     assert.ok(tr.ar[k] && tr.en[k], `i18n ${k}`);
   assert.match(tr.en.memoryLocalOnly, /this device only/i);
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
 });
 
 test("V5 main conversation central: background tasks inline", async () => {
@@ -759,7 +759,7 @@ test("V5 main conversation central: background tasks inline", async () => {
   // compact progress label on the existing card + inline alignment
   assert.ok(!app.includes("task-status-pill"), "no status pill or visible percentage");
   assert.ok(css.includes(".msg .server-task.is-inline{"), "inline card css");
-  assert.match(read("sw.js"), /alwakil-shell-v52/);
+  assert.match(read("sw.js"), /alwakil-shell-v53/);
 });
 
 test("IA refresh: library/connectors independent, benefit ideas, grouped settings, swipe + rail", async () => {
