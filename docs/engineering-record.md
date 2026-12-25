@@ -195,3 +195,24 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining #39: guest connector-needed upfront card; prompt preferring
   present_decision over free-text consent. Next: #40/#43 honest
   partial/failed states, #28/#33 continuation, PR #46 restamp to v64.
+
+## Cycle 2026-12-26 00:14 +03 (Glint autonomous) — honest partial outcomes (#33/#43/#40 slice, v65)
+- Discovered: `runOutcome`/`publicOutcome` existed server-side but the
+  SSE stream never sent it, so partial foreground runs rendered as
+  complete with no «كمّل» (Hark #33/#43); background partial tasks
+  still notified «اكتملت المهمة» (#40). Also: the v64 stamp broke 13
+  hardcoded `v63` test assertions on main (suite was red).
+- Changed: SSE `{type:"outcome",stopReason,partial}` on live +
+  buffered agent paths; client marks message/task partial (persisted,
+  survives sanitising), quiet «نتيجة جزئية» note (quota variant) +
+  «كمّل» button sending a continue prompt; core-ui task card shows
+  partial state for `task.partial`; worker notification says
+  «اكتملت المهمة جزئيًا» for partial tasks. Version assertions in
+  foundation/core-ui/audit tests made version-agnostic. Stamp v65.
+- Verified: 6 new tests (`tests/partial-outcome.test.mjs`), full
+  suite 697/697, `npm run check` + `check:tests` clean; partial
+  note/Continue rendered headless 390px Arabic RTL + English LTR.
+- Remaining: true engine continuation token (#28) — «كمّل» currently
+  re-prompts with history, it does not resume tool state; phone-lock
+  background handoff (#33 part 2); PR #46 restamp to v65. Next:
+  #42 duplicate replies, #41 cancel terminal state, #35 planning.
