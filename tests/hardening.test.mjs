@@ -481,7 +481,7 @@ test("log: client cancel mid-stream is logged once as cancelled", async () => {
 
 test("models: floating alias is pinned server-side; env override wins", async () => {
   assert.equal(resolveGeminiModel("gemini-flash-lite-latest", {}), "gemini-3.5-flash-lite");
-  assert.equal(resolveGeminiModel("gemini-2.5-flash", {}), "gemini-2.5-flash");
+  assert.equal(resolveGeminiModel("gemini-2.5-flash", {}), "gemini-3.6-flash"); // deprecated upstream, pinned to distinct bucket v63
   assert.equal(resolveGeminiModel("gemini-flash-lite-latest", { GEMINI_MODEL: " gemini-3.1-flash-lite " }), "gemini-3.1-flash-lite");
   assert.equal(resolveGeminiModel("gemini-2.5-flash", { GEMINI_MODEL_FLASH: "gemini-3.6-flash" }), "gemini-3.6-flash");
   // Junk override is ignored rather than put into a URL.

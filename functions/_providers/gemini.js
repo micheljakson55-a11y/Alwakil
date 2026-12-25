@@ -43,12 +43,15 @@ export const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-2.5-flash"];
 //   gemini-3.5-flash-lite: stable (GA 21 Jul 2026), the model the
 //   gemini-flash-lite-latest alias served at the time of pinning.
 //   Source: https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite
-// gemini-2.5-flash is already a stable model code, so it is unchanged.
+// gemini-2.5-flash is deprecated upstream and auto-routes to a flash-lite
+// bucket (ai.google.dev deprecations, checked 2026-12-25), so the client
+// id now pins gemini-3.6-flash (stable, free tier, function calling) —
+// a distinct quota bucket. Rotation failure falls through safely.
 // Override without a code change: GEMINI_MODEL (replaces the default /
 // fast model) and GEMINI_MODEL_FLASH (replaces gemini-2.5-flash).
 export const PINNED_GEMINI_MODELS = {
   "gemini-flash-lite-latest": "gemini-3.5-flash-lite",
-  "gemini-2.5-flash": "gemini-2.5-flash",
+  "gemini-2.5-flash": "gemini-3.6-flash",
 };
 const MODEL_ENV_OVERRIDES = {
   "gemini-flash-lite-latest": "GEMINI_MODEL",

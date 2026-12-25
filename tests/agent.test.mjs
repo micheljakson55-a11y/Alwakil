@@ -76,7 +76,9 @@ test("registry: enabled tools declared, disabled adapters honest", async () => {
 
   const note = agentCapabilityNote({});
   assert.match(note, /web_search/);
-  assert.match(note, /Not available yet/);
+  // Disabled tools are one sentence now, not a list of names.
+  assert.match(note, /Only the tools listed above exist here/);
+  assert.doesNotMatch(note, /execute_task/);
   assert.match(note, /untrusted/);
 });
 

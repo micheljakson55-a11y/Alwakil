@@ -18,7 +18,7 @@ Non-negotiables, in brief:
 - Hark never commits to `main`: branches `hark/<topic>`, PRs labeled
   `hark-fix`; findings are issues labeled `hark-report`, research
   `hark-research`. Glint reviews and merges all PRs and is the only deployer.
-  The author never merges their own PR.
+  Significant changes use branch + PR (no direct main pushes for code). Glint merging a Glint PR after full verification is the documented exception, stated in the PR; Hark never merges. Priorities P0–P3 and the work cycle are in the protocol §8; `docs/engineering-record.md` is the persistent record. Glint = the owner's name for his Muse agent (same agent).
 - Glint-only areas: secrets/env vars, billing/points, auth/session, provider
   keys, database schema, data deletion. Hark reports these as issues.
 - No secrets in code, commits, PRs, issues, or logs — ever.
