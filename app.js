@@ -1296,6 +1296,9 @@
     if (browserUsage) out.browserUsage = browserUsage;
     var decisionCard = sanitizeDecisionCard(raw.decisionCard);
     if (decisionCard) out.decisionCard = decisionCard;
+    if (raw.partial === true) out.partial = true;
+    if (raw.stopReason === "partial_budget" || raw.stopReason === "partial_quota")
+      out.stopReason = raw.stopReason;
     if (raw.approvalRequest && typeof raw.approvalRequest === "object" &&
         cleanTaskStr(raw.approvalRequest.id, 80))
       out.approvalRequest = raw.approvalRequest;
@@ -1545,7 +1548,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=64";
+        frame.src = "/preview?v=65";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2768,6 +2771,14 @@
       var note = document.createElement("div"); note.className = "msg-note"; note.textContent = t("stopped");
       wrap.appendChild(note);
     }
+    /* Honest partial state (Hark #33/#43): a run that stopped early
+       says so under the answer, with a way to continue it. */
+    if (msg.role === "assistant" && msg.partial === true && msg.status !== "streaming") {
+      var pnote = document.createElement("div"); pnote.className = "msg-note msg-partial-note";
+      pnote.setAttribute("role", "status");
+      pnote.textContent = t(msg.stopReason === "partial_quota" ? "partialQuota" : "partialResult");
+      wrap.appendChild(pnote);
+    }
     /* One error state per conversation tail: stale error cards from
        earlier failed turns collapse away once a newer message
        exists, instead of stacking above and below the user. */
@@ -2786,6 +2797,16 @@
         copyText(msg.content, btn);
       }));
       var isLast = idx === chat.messages.length - 1;
+      if (isLast && msg.partial === true && !msg.backgroundTaskId) {
+        var cont = document.createElement("button");
+        cont.type = "button"; cont.className = "msg-continue-btn";
+        cont.textContent = t("continueTask");
+        cont.addEventListener("click", function () {
+          if (generating) { showNotice(t("busyGenerating")); return; }
+          sendMessage(t("continuePrompt"), []);
+        });
+        actions.appendChild(cont);
+      }
       if (isLast && !msg.backgroundTaskId) {
         actions.appendChild(actionBtn(msg.status === "error" ? t("retry") : t("regenerate"),
           '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>',
@@ -3817,6 +3838,17 @@
       updateStreamingTaskDom(chat, assistant);
       saveChats();
     }
+    function onOutcomeEvent(data) {
+      if (!data || data.partial !== true) return;
+      assistant.partial = true;
+      if (data.stopReason === "partial_budget" || data.stopReason === "partial_quota")
+        assistant.stopReason = data.stopReason;
+      if (assistant.task) {
+        assistant.task.partial = true;
+        if (assistant.stopReason) assistant.task.stopReason = assistant.stopReason;
+      }
+      saveChats();
+    }
     function onDecisionEvent(rawCard) {
       var card = sanitizeDecisionCard(rawCard);
       if (!card) return;
@@ -3879,7 +3911,7 @@
     postChat(payload, abortController ? abortController.signal : undefined).then(function (res) {
       return readResponse(res, pushDelta, { onTask: onTaskEvent,
         onArtifact: onArtifactEvent, onBackgroundTask: onBackgroundTask,
-        onDecision: onDecisionEvent });
+        onDecision: onDecisionEvent, onOutcome: onOutcomeEvent });
     }).then(function (fullText) {
       if (fullText != null && fullText) pushDelta(fullText); /* JSON reply types out too */
       return waitDrain();
@@ -3907,6 +3939,11 @@
         assistant.content = received; /* exact final text for copy/history */
         assistant.status = "done";
         finalizeTask("completed");
+        if (assistant.partial === true && assistant.task) {
+          assistant.task.partial = true;
+          if (assistant.stopReason) assistant.task.stopReason = assistant.stopReason;
+          upsertTaskHistory(assistant.task, assistant.artifacts || [], promptText);
+        }
       }
     }).catch(function (err) {
       if (rafId) cancelAnimationFrame(rafId); rafId = null;
@@ -4321,6 +4358,9 @@
     if (data.decisionCard && handlers.onDecision) handlers.onDecision(data.decisionCard);
     if (Array.isArray(data.decisionCards) && handlers.onDecision)
       data.decisionCards.forEach(function (c) { handlers.onDecision(c); });
+    if (data.type === "outcome" && handlers.onOutcome) handlers.onOutcome(data);
+    else if (data.partial === true && data.stopReason && handlers.onOutcome)
+      handlers.onOutcome(data);
     if (data.billing) applyBilling(data.billing);
     if (data.type === "billing") applyBilling(data);
     if (data.artifact && handlers.onArtifact) handlers.onArtifact(data.artifact);
@@ -4366,6 +4406,7 @@
       try { parsed = JSON.parse(data); } catch (e) { onDelta(data); return; }
       if (parsed && (parsed.task || parsed.backgroundTask || parsed.backgroundTaskId ||
           parsed.artifact || parsed.artifacts || parsed.type === "task" ||
+          parsed.type === "outcome" ||
           parsed.billing || parsed.type === "billing"))
         dispatchAgentEvents(parsed, handlers);
       /* A task-event error is progress, not the reply failing: the
