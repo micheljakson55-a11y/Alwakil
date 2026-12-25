@@ -1545,7 +1545,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=63";
+        frame.src = "/preview?v=64";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1840,13 +1840,56 @@
         bar.appendChild(fill); card.appendChild(bar);
       }
     }
+    /* Approval must show what is being approved (Hark #39): the
+       exact request and the plan steps, not just «بانتظار موافقتك».
+       textContent only, like every other server string. */
+    if (display.state === "approval" && !task.decisionCard &&
+        !(task.approvalRequest && task.approvalRequest.status === "pending")) {
+      var detail = document.createElement("div");
+      detail.className = "task-approval-detail";
+      var exact = clean(task.prompt) || title;
+      if (exact) {
+        var reqHead = document.createElement("p");
+        reqHead.className = "task-approval-head";
+        reqHead.textContent = t("taskApprovalRequest");
+        var reqBody = document.createElement("p");
+        reqBody.className = "task-approval-request"; reqBody.dir = "auto";
+        reqBody.textContent = exact;
+        detail.append(reqHead, reqBody);
+      }
+      var planLabels = (task.steps || []).map(function (st) {
+        return clean(st && st.label);
+      }).filter(Boolean);
+      if (planLabels.length) {
+        var planHead = document.createElement("p");
+        planHead.className = "task-approval-head";
+        planHead.textContent = t("taskApprovalPlan");
+        var planList = document.createElement("ol");
+        planList.className = "task-approval-plan";
+        planLabels.forEach(function (label) {
+          var li = document.createElement("li");
+          li.dir = "auto"; li.textContent = label;
+          planList.appendChild(li);
+        });
+        detail.append(planHead, planList);
+      }
+      if (detail.childNodes.length) card.appendChild(detail);
+    }
     if (task.decisionCard) {
       var dc = buildDecisionCard(null, { decisionCard: task.decisionCard });
       if (dc) card.appendChild(dc);
     } else if (task.approvalRequest && task.approvalRequest.status === "pending") {
       var ap = document.createElement("div"); ap.className = "approval-request";
       var apText = document.createElement("pre"); apText.dir = "auto";
-      apText.textContent = task.approvalRequest.tool + "\n" + JSON.stringify(task.approvalRequest.args || {}, null, 2);
+      var apArgs = task.approvalRequest.args || {};
+      var apLines = Object.keys(apArgs).map(function (k) {
+        var v = apArgs[k];
+        return k + ": " + (Array.isArray(v) ? v.join(", ")
+          : v && typeof v === "object" ? (v.dateTime || v.date || v.email || v.name || "")
+          : String(v == null ? "" : v));
+      }).filter(function (line) { return line.split(": ").slice(1).join(": "); });
+      apText.textContent = [task.approvalRequest.summary || task.approvalRequest.tool]
+        .concat(apLines).join("\n");
       var apRow = document.createElement("div"); apRow.className = "approval-actions";
       ["approve", "reject"].forEach(function(decision) {
         var b = document.createElement("button"); b.type = "button";
