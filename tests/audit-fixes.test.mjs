@@ -159,13 +159,13 @@ test("storage quota notice; message identity minted once", () => {
   assert.ok(app.includes('m.id = "msg-"'));
 });
 
-test("SW versioned precache + legal cache + version unified v63", () => {
+test("SW versioned precache + legal cache + version unified v64", () => {
   for (const needle of ['"/privacy.html"', '"/terms.html"',
-    '"/app.js?v=63"', '"/core-ui.js?v=63"', "alwakil-shell-v63",
+    '"/app.js?v=64"', '"/core-ui.js?v=64"', "alwakil-shell-v64",
     'url.pathname === "/" ? "/index.html" : url.pathname']) {
     assert.ok(sw.includes(needle), `sw missing ${needle}`);
   }
-  assert.ok(html.includes("Fteen · v63"));
+  assert.ok(html.includes("Fteen · v64"));
   assert.ok(!html.includes("?v=23") && !html.includes("?v=52"));
 });
 
