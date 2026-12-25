@@ -49,7 +49,7 @@ These rules apply to every one of them, in addition to the protocol above.
 - `DAILY_LIMIT` / `DAILY_IP_LIMIT` — daily request cap (needs KV); always enforced.
 - `FTEEN_POINTS_DISABLED` — testing only; turns off points, not the daily cap.
 - `SERVER_HISTORY`, `CODE_SANDBOX_PUBLIC`, `LOG_SINK_URL`, `AGENT_MODEL_SIMPLE`/`AGENT_MODEL_COMPLEX`.
-- Asset version: `npm run stamp -- <N>` (once that PR lands) bumps sw.js and every `?v=`.
+- Asset version: `npm run stamp -- <N>` bumps sw.js and every `?v=`.
 
 ### ملخص بالعربية
 - قبل كل مهمة: اقرأ هذا الملف وآخر ٢٠ commit وكل الـPRs المفتوحة.
