@@ -9,7 +9,7 @@ import { envString, flagOn } from "./_security/flags.js";
 import { googleConfig } from "./_connectors/google.js";
 import { supabaseConfig } from "./_security/supabase.js";
 
-const PROVIDERS = ["gemini", "groq", "openrouter", "claude", "openai"];
+const PROVIDERS = ["gemini", "cloudflare-ai", "groq", "openrouter", "meta", "claude", "openai"];
 const dayKey = (date = new Date()) => date.toISOString().slice(0, 10);
 
 function kvOf(env) {
@@ -109,9 +109,15 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
   const yesterday = dayKey(new Date(now - 86_400_000));
   const providersConfigured = {
     gemini: Boolean(envString(env, "GEMINI_API_KEY")),
+    "cloudflare-ai": Boolean(env?.AI?.run ||
+      (envString(env, "CLOUDFLARE_ACCOUNT_ID") &&
+       envString(env, "CLOUDFLARE_API_TOKEN"))),
     groq: Boolean(envString(env, "GROQ_API_KEY")),
     openrouter: Boolean(envString(env, "OPENROUTER_API_KEY")),
-    claude: Boolean(envString(env, "CLAUDE_API_KEY")),
+    meta: Boolean(envString(env, "MODEL_API_KEY") ||
+      envString(env, "META_MODEL_API_KEY")),
+    claude: Boolean(envString(env, "CLAUDE_API_KEY") ||
+      envString(env, "ANTHROPIC_API_KEY")),
     openai: Boolean(envString(env, "OPENAI_API_KEY")),
   };
   const summary = {
@@ -131,7 +137,7 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
     },
     providers: PROVIDERS.map((provider) => ({
       provider, configured: providersConfigured[provider],
-      registered: provider !== "claude" && provider !== "openai",
+      registered: provider !== "openai",
       today: null, yesterday: null,
     })),
     lastChat: null,

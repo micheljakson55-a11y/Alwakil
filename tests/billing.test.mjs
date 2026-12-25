@@ -123,14 +123,16 @@ test("Pro entitlement: monthly pool + 400/day fair cap, expiry", async () => {
 
 test("checkout + premium dormant without owner config", () => {
   assert.equal(publicCheckoutConfig({}).enabled, false);
-  assert.deepEqual(premiumModelConfig({}), { claude: false, geminiPro: false, enabled: false });
+  assert.equal(premiumModelConfig({}).enabled, false);
+  assert.equal(premiumModelConfig({}).zeroSpend, true);
   // URL without webhook secret is still dormant
   assert.equal(publicCheckoutConfig({ PADDLE_CHECKOUT_URL: "https://x.test/?u={userId}" }).enabled, false);
   assert.equal(publicCheckoutConfig({
     PADDLE_CHECKOUT_URL: "https://x.test/?u={userId}", PADDLE_WEBHOOK_SECRET: "s",
   }).enabled, true);
   assert.equal(premiumModelConfig({ GEMINI_API_KEY: "free" }).geminiPro, false);
-  assert.equal(premiumModelConfig({ GEMINI_PRO_API_KEY: "paid" }).geminiPro, true);
+  assert.equal(premiumModelConfig({ GEMINI_PRO_API_KEY: "paid" }).geminiPro, false);
+  assert.equal(premiumModelConfig({ GEMINI_PRO_API_KEY: "paid", FTEEN_PAID_MODELS_ENABLED: "1" }).geminiPro, true);
 });
 
 async function hmacHex(secret, text) {
@@ -220,13 +222,15 @@ test("routing: free economical, Pro heavy premium first, dormant safe", () => {
   const proNoKeys = buildProviderChain(base, { primaryModel: "m", tier: "pro", heavy: true });
   assert.ok(proNoKeys.every((e) => !e.premium));
   const pro = buildProviderChain(
-    { ...base, CLAUDE_API_KEY: "c", GEMINI_PRO_API_KEY: "gp" },
+    { ...base, CLAUDE_API_KEY: "c", GEMINI_PRO_API_KEY: "gp",
+      FTEEN_PAID_MODELS_ENABLED: "1" },
     { primaryModel: "m", tier: "pro", heavy: true });
   assert.equal(pro[0].provider.id, "claude");
   assert.equal(pro[1].premium, true);
   assert.equal(pro[1].apiKeyOverride, "gp");
   const proLight = buildProviderChain(
-    { ...base, CLAUDE_API_KEY: "c" }, { primaryModel: "m", tier: "pro", heavy: false });
+    { ...base, CLAUDE_API_KEY: "c", FTEEN_PAID_MODELS_ENABLED: "1" },
+    { primaryModel: "m", tier: "pro", heavy: false });
   assert.ok(proLight.every((e) => !e.premium));
 });
 

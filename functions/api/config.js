@@ -17,6 +17,7 @@ import { ownerDashboardConfigured } from "../_health.js";
 import {
   PLANS, POINT_COSTS, premiumModelConfig, publicCheckoutConfig,
 } from "../_billing/subscriptions.js";
+import { publicProviderConfig } from "../_providers/catalog.js";
 
 export function publicConfig(env) {
   const siteKey = envString(env, "TURNSTILE_SITE_KEY");
@@ -40,6 +41,7 @@ export function publicConfig(env) {
     // No client id/secret: OAuth starts server-side after sign-in.
     connectors: { google: publicGoogleConfig(env), ...publicMessagingConfig(env) },
     schedules: { enabled: Boolean(env?.FATEEN_KV), defaultTimezone: "Asia/Riyadh", push: false },
+    aiProviders: publicProviderConfig(env),
     ownerDashboard: ownerDashboardConfigured(env),
   };
 }

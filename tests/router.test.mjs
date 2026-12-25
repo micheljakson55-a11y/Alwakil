@@ -9,6 +9,7 @@ import {
   buildProviderChain,
   isRetryableProviderError,
 } from "../functions/_providers/router.js";
+import { resetCircuitsForTests } from "../functions/_providers/router.js";
 import { ProviderError } from "../functions/_providers/shared.js";
 
 const KEYS = {
@@ -36,6 +37,7 @@ globalThis.fetch = async (url, init = {}) => {
 };
 
 function reset(env = KEYS) {
+  resetCircuitsForTests();
   calls = [];
   handlers = {};
   return { ...env };
@@ -120,10 +122,12 @@ test("gemini 500 + groq 429 -> openrouter fallback", async () => {
   const res = await chat(env);
   assert.equal(res.status, 200);
   assert.ok((await res.text()).includes("OpenRouter"));
-  assert.deepEqual(hosts(), [GEMINI, GROQ, OPENROUTER]);
-  assert.equal(calls[2].body.model, "openrouter/free");
-  assert.equal(calls[2].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
-  assert.equal(calls[2].headers["X-Title"], "Fteen");
+  assert.deepEqual(hosts(), [GEMINI, GROQ, GROQ, OPENROUTER]);
+  assert.ok(calls[3].body.model.endsWith(":free"));
+  assert.equal(calls[3].body.provider.zdr, true);
+  assert.deepEqual(calls[3].body.provider.max_price, { prompt: 0, completion: 0 });
+  assert.equal(calls[3].headers.Authorization, `Bearer ${KEYS.OPENROUTER_API_KEY}`);
+  assert.equal(calls[3].headers["X-Title"], "Fteen");
 });
 
 test("absent groq key is skipped gracefully", async () => {
@@ -215,7 +219,7 @@ test("all providers quota -> 429, upstream bodies and keys never leak", async ()
   const text = await res.text();
   assert.equal(JSON.parse(text).error.code, "provider_quota_exceeded");
   for (const key of Object.values(KEYS)) assert.ok(!text.includes(key));
-  assert.deepEqual(hosts(), [GEMINI, GROQ, OPENROUTER]);
+  assert.deepEqual(hosts(), [GEMINI, GROQ, GROQ, OPENROUTER, OPENROUTER]);
 });
 
 test("first-chunk timeout falls back to groq", async () => {
@@ -304,7 +308,8 @@ test("GROQ_MODEL env override is honored server-side", async () => {
 
 test("router units: chain order, attachments, retryable classification", () => {
   const chain = buildProviderChain(KEYS, { primaryModel: "gemini-2.5-flash" });
-  assert.deepEqual(chain.map((c) => c.provider.id), ["gemini", "groq", "openrouter"]);
+  assert.deepEqual(chain.map((c) => c.provider.id),
+    ["gemini", "groq", "groq", "openrouter", "openrouter"]);
   assert.equal(chain[0].model, "gemini-2.5-flash");
   const att = buildProviderChain(KEYS, { primaryModel: "m", hasAttachments: true });
   assert.deepEqual(att.map((c) => c.provider.id), ["gemini"]);

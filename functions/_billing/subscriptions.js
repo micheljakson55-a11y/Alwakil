@@ -542,9 +542,22 @@ export function actualPoints({ task = null, artifacts = [], fallback = 1 } = {})
 // is required so today's free-tier GEMINI_API_KEY is never silently
 // presented as the paid Pro model.
 export function premiumModelConfig(env) {
-  const claude = Boolean(envString(env, "CLAUDE_API_KEY") || envString(env, "ANTHROPIC_API_KEY"));
-  const geminiPro = Boolean(envString(env, "GEMINI_PRO_API_KEY"));
-  return { claude, geminiPro, enabled: claude || geminiPro };
+  const paid = ["1", "true", "yes", "on"].includes(
+    String(env?.FTEEN_PAID_MODELS_ENABLED ?? "").trim().toLowerCase()) &&
+    !["1", "true", "yes", "on"].includes(
+      String(env?.FTEEN_ZERO_SPEND ?? "").trim().toLowerCase());
+  const claudeKey = Boolean(envString(env, "CLAUDE_API_KEY") || envString(env, "ANTHROPIC_API_KEY"));
+  const geminiProKey = Boolean(envString(env, "GEMINI_PRO_API_KEY"));
+  const metaKey = Boolean(envString(env, "MODEL_API_KEY") ||
+    envString(env, "META_MODEL_API_KEY"));
+  return {
+    claude: paid && claudeKey,
+    geminiPro: paid && geminiProKey,
+    meta: paid && metaKey,
+    configured: { claude: claudeKey, geminiPro: geminiProKey, meta: metaKey },
+    zeroSpend: !paid,
+    enabled: paid && (claudeKey || geminiProKey || metaKey),
+  };
 }
 
 // ------------------------------------------------------------- payments

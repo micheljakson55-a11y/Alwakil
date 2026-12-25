@@ -104,13 +104,12 @@
 //     with a matching HTTP status. Error messages never contain the API
 //     key or raw upstream response bodies.
 //
-// Provider routing: Gemini primary; on a retryable failure (quota,
-// 5xx, timeout, unreachable) before any text is produced, Groq then
-// OpenRouter are tried when their keys are configured. Attachments
-// are Gemini-only and are never dropped to a text-only fallback.
-// All API keys (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY) are
-// read from env on the server only, never sent to the client, never
-// put in a URL, and never logged.
+// Provider routing is privacy/cost gated (see _providers/catalog.js):
+// Gemini Free only for standard content outside EEA/CH/UK, then
+// Cloudflare Workers AI, Groq, and exact OpenRouter :free models;
+// sensitive content stays on Cloudflare/Groq (or paid routes when
+// explicitly enabled). Attachments are never dropped to text-only
+// fallbacks. All keys are server-only and never logged.
 
 import {
   DEFAULT_MODEL,
@@ -138,6 +137,9 @@ import {
 import {
   resolveGeminiModel, geminiProApiKey, resolveGeminiProModel,
 } from "../_providers/gemini.js";
+import {
+  classifyPrivacy, countryFromRequest, paidModelsEnabled,
+} from "../_providers/catalog.js";
 import {
   actualPoints, billingIdentity, estimatePoints, loadEntitlement,
   reservePoints, resolveEntitlementOwner, settlePoints,
@@ -1730,16 +1732,40 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
   const heavy = Boolean(classification.background ||
     (classification.score ?? 0) >= 3 ||
     billing?.estimate?.points >= 5);
+  // Privacy gate before model selection. Saved memories are fetched
+  // first so private context can never ride along to Gemini Free or
+  // OpenRouter through the system prompt.
+  const savedMemories = await fetchSavedMemories(env, parsed);
+  const privacy = classifyPrivacy({
+    messages: parsed.messages,
+    attachments: parsed.attachments,
+    connectorContext,
+    hasPrivateMemory: Boolean(parsed.memory || savedMemories.length),
+    country: countryFromRequest(request),
+  });
   const chain = buildProviderChain(env, {
     primaryModel: parsed.model,
     hasAttachments,
     tier,
     heavy,
+    privacy,
   });
-  // Agent tool-calling runs on Gemini: Pro + heavy + paid key uses
-  // Gemini Pro; otherwise the economical model, exactly as before.
-  const proGeminiKey = tier === "pro" && heavy ? geminiProApiKey(env) : "";
+  // Agent tool-calling runs on Gemini. Paid Gemini Pro requires the
+  // explicit paid-models opt-in (zero-spend default); sensitive or
+  // EEA/CH/UK work never runs the agent on the free Gemini key.
+  const paidEnabled = paidModelsEnabled(env);
+  const proGeminiKey = paidEnabled && tier === "pro" &&
+    (heavy || privacy.dataClass === "sensitive")
+    ? geminiProApiKey(env) : "";
   const agentModel = proGeminiKey ? resolveGeminiProModel(env) : parsed.model;
+  const agentPrivacyAllowed = Boolean(proGeminiKey) ||
+    privacy.geminiFreeAllowed;
+  if ((connectorContext || scheduleContext) && parsed.agent &&
+      !agentPrivacyAllowed) {
+    if (billing) await billing.settle(0);
+    return errorResponse(503, "privacy_route_unavailable",
+      "Connected-account work needs a privacy-safe paid model route, which is not enabled yet. Nothing was executed.");
+  }
   if (chain.length === 0) {
     if (billing) await billing.settle(0);
     if (hasAttachments) {
@@ -1756,10 +1782,11 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     );
   }
 
-  // Agent mode needs Gemini function calling; without a Gemini key
-  // the plain provider chain (Groq/OpenRouter) answers as before.
-  const geminiConfigured = chain.some((entry) => entry.provider.id === "gemini");
-  const agentEnabled = parsed.agent && geminiConfigured;
+  // Agent mode needs Gemini function calling on a privacy-allowed
+  // route; otherwise the plain gated chain answers without tools.
+  const geminiConfigured = Boolean(proGeminiKey || env?.GEMINI_API_KEY);
+  const agentEnabled = parsed.agent && geminiConfigured &&
+    agentPrivacyAllowed;
   log.set({
     mode: agentEnabled ? "agent" : "chat",
     stream: parsed.stream,
@@ -1768,7 +1795,6 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     model: upstreamModel(chain[0]?.provider?.id, chain[0]?.model || parsed.model, env),
   });
 
-  const savedMemories = await fetchSavedMemories(env, parsed);
   const adapterOpts = {
     env,
     systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories, classification, parsed.timezone),

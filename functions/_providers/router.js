@@ -1,4 +1,4 @@
-// Provider router: Gemini primary, Groq then OpenRouter as fallbacks.
+// Provider router: privacy/cost-gated chain (see catalog.js).
 //
 // Fallback rules (deliberately conservative):
 // - A provider is only tried when its API key is configured; absent
@@ -20,24 +20,33 @@
 // - Once streaming has produced its first chunk, there is NO
 //   fallback: switching providers mid-answer would corrupt the reply.
 //   Mid-stream failures surface in-band, as before.
-// - Attachments are Gemini-only. With attachments the chain is just
-//   Gemini; files are never silently dropped to a text-only provider.
+// - Attachments are never silently dropped to a text-only provider.
 
-import {
-  ProviderError,
-  isAbortError,
-  isProviderRejectedError,
-  trimMessagesForRetry,
-} from "./shared.js";
-
-export { isProviderRejectedError };
 import { geminiProvider, geminiProApiKey, resolveGeminiProModel } from "./gemini.js";
 import { claudeProvider } from "./claude.js";
 import { groqProvider } from "./groq.js";
 import { openRouterProvider } from "./openrouter.js";
+import { metaProvider } from "./meta.js";
+import { cloudflareAiProvider } from "./cloudflare-ai.js";
+import {
+  CLOUDFLARE_AI_DEFAULT_MODEL, CLOUDFLARE_AI_HEAVY_MODEL,
+  GROQ_MODELS, META_ECONOMY_MODEL, META_HEAVY_MODEL, META_PRO_MODEL,
+  OPENROUTER_FREE_MODELS, paidModelsEnabled,
+} from "./catalog.js";
 
+import {
+  ProviderError, isAbortError, isProviderRejectedError,
+  trimMessagesForRetry,
+} from "./shared.js";
+export { isProviderRejectedError };
 export const PRIMARY_PROVIDER = geminiProvider;
-export const FALLBACK_PROVIDERS = [groqProvider, openRouterProvider];
+export const FALLBACK_PROVIDERS = [
+  cloudflareAiProvider, groqProvider, openRouterProvider,
+];
+export const ALL_PROVIDERS = [
+  geminiProvider, cloudflareAiProvider, groqProvider,
+  openRouterProvider, metaProvider, claudeProvider,
+];
 
 const RETRYABLE_CODES = new Set([
   "provider_quota_exceeded",
@@ -66,39 +75,109 @@ export function firstChunkTimeoutMs(env) {
   return 30_000;
 }
 
-// Ordered [{ provider, model }] attempts for this request. Only
-// configured providers are included. `primaryModel` is the validated
-// client-selected Gemini model; fallback models are server-fixed.
-// tier: "free" (economical chain only) | "pro". heavy: the request
-// is deep/long work where premium models earn their cost. Pro +
-// heavy tries Claude, then Gemini Pro (separate paid key), then the
-// economical chain — premium providers are dormant until the owner
-// adds paid keys, and ordinary Pro replies stay economical so the
-// subscription margin is not burned on small talk.
-export function buildProviderChain(env, { primaryModel, hasAttachments, tier = "free", heavy = false } = {}) {
+// In-isolate circuit breaker: after repeated retryable failures a
+// provider+model is skipped briefly instead of burning scarce free
+// quota / user latency on every request. Success closes it. This is
+// best-effort per isolate; durable health aggregates live in KV via
+// _health.js. Content-blocked and client aborts never trip it.
+const CIRCUIT = new Map();
+const CIRCUIT_FAILURES = 3;
+const CIRCUIT_OPEN_MS = 60_000;
+export function circuitOpen(providerId, model, now = Date.now()) {
+  const entry = CIRCUIT.get(`${providerId}:${model}`);
+  return Boolean(entry && entry.openUntil > now);
+}
+export function recordCircuit(providerId, model, ok, now = Date.now()) {
+  const key = `${providerId}:${model}`;
+  if (ok) { CIRCUIT.delete(key); return; }
+  const entry = CIRCUIT.get(key) || { failures: 0, openUntil: 0 };
+  entry.failures += 1;
+  if (entry.failures >= CIRCUIT_FAILURES) {
+    entry.openUntil = now + CIRCUIT_OPEN_MS;
+    entry.failures = 0;
+  }
+  CIRCUIT.set(key, entry);
+}
+export function resetCircuitsForTests() { CIRCUIT.clear(); }
+
+// Ordered [{ provider, model, premium?, free? }] attempts.
+// Privacy: sensitive content never goes to Gemini Free or
+// OpenRouter. EEA/CH/UK standard content never goes to Gemini Free.
+// Zero-spend: paid providers (Meta/Claude/Gemini Pro) appear only
+// when paidModelsEnabled(env) — a key alone never spends.
+// Attachments: standard files may use Gemini Free outside blocked
+// regions; sensitive files only paid Claude/Gemini Pro, otherwise
+// the caller reports attachments_unavailable honestly.
+export function buildProviderChain(env, {
+  primaryModel, hasAttachments, tier = "free", heavy = false,
+  privacy = null,
+} = {}) {
+  const paid = paidModelsEnabled(env);
+  const sensitive = privacy?.dataClass === "sensitive";
+  const nonStandard = sensitive || privacy?.dataClass === "personal";
+  const geminiFreeAllowed = !sensitive &&
+    privacy?.geminiFreeAllowed !== false;
   const chain = [];
-  if (tier === "pro" && heavy) {
-    if (claudeProvider.isConfigured(env)) {
-      chain.push({ provider: claudeProvider, model: claudeProvider.resolveModel(env), premium: true });
+  const push = (provider, model, extra = {}) => {
+    if (provider.isConfigured(env) &&
+        !chain.some((e) => e.provider.id === provider.id && e.model === model)) {
+      chain.push({ provider, model, ...extra });
     }
+  };
+
+  if (hasAttachments) {
+    if (!sensitive && geminiFreeAllowed) {
+      push(geminiProvider, primaryModel, { free: true });
+      return chain;
+    }
+    if (paid && tier === "pro") {
+      push(claudeProvider, claudeProvider.resolveModel(env), { premium: true });
+      const proKey = geminiProApiKey(env);
+      if (proKey) {
+        chain.push({ provider: geminiProvider,
+          model: resolveGeminiProModel(env), apiKeyOverride: proKey,
+          premium: true });
+      }
+    }
+    return chain;
+  }
+
+  if (paid && tier === "pro" && heavy) {
+    push(metaProvider, META_HEAVY_MODEL, { premium: true });
+    push(claudeProvider, claudeProvider.resolveModel(env), { premium: true });
+    push(metaProvider, META_PRO_MODEL, { premium: true });
     const proKey = geminiProApiKey(env);
     if (proKey) {
-      chain.push({ provider: geminiProvider, model: resolveGeminiProModel(env),
-        apiKeyOverride: proKey, premium: true });
+      chain.push({ provider: geminiProvider,
+        model: resolveGeminiProModel(env), apiKeyOverride: proKey,
+        premium: true });
     }
+  } else if (paid && tier === "pro") {
+    // Ordinary Pro replies: cheapest paid Meta tier first.
+    push(metaProvider, META_ECONOMY_MODEL, { premium: true });
   }
-  if (geminiProvider.isConfigured(env)) {
-    chain.push({ provider: geminiProvider, model: primaryModel });
+
+  if (geminiFreeAllowed) {
+    push(geminiProvider, primaryModel, { free: true });
   }
-  if (hasAttachments) {
-    // Attachments: Gemini/Claude only, never dropped to text-only
-    // fallbacks. Claude entries above already handle image/PDF.
-    return chain.filter((e) => e.provider.id === "gemini" || e.provider.id === "claude");
+  // Privacy-safe free core (ZDR/no-training routes).
+  push(cloudflareAiProvider, heavy
+    ? CLOUDFLARE_AI_HEAVY_MODEL : CLOUDFLARE_AI_DEFAULT_MODEL, { free: true });
+  const groqFirst = groqProvider.resolveModel(env);
+  for (const model of [groqFirst,
+    ...GROQ_MODELS.filter((m) => m !== groqFirst)]) {
+    push(groqProvider, model, { free: true });
   }
-  for (const provider of FALLBACK_PROVIDERS) {
-    if (provider.isConfigured(env)) {
-      chain.push({ provider, model: provider.resolveModel(env) });
-    }
+  if (heavy) {
+    push(cloudflareAiProvider, CLOUDFLARE_AI_DEFAULT_MODEL, { free: true });
+  }
+  if (!nonStandard) {
+    // Two exact free models: enough fallback without burning the
+    // shared 50/day free-model budget on a long failure parade.
+    const first = openRouterProvider.resolveModel(env);
+    push(openRouterProvider, first, { free: true });
+    const second = OPENROUTER_FREE_MODELS.find((m) => m !== first);
+    if (second) push(openRouterProvider, second, { free: true });
   }
   return chain;
 }
@@ -137,6 +216,7 @@ export async function generateWithFallback(chain, opts) {
   let trimmedSameProviderRetry = false;
   for (let i = 0; i < chain.length; i++) {
     const { provider, model, apiKeyOverride } = chain[i];
+    if (circuitOpen(provider.id, model) && i + 1 < chain.length) continue;
     // Fallback models (free tier) have smaller contexts than Gemini:
     // never hand them an untrimmed accumulated history.
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
@@ -149,6 +229,7 @@ export async function generateWithFallback(chain, opts) {
         apiKeyOverride,
         signal: attempt.signal,
       });
+      recordCircuit(provider.id, model, true);
       return { text, providerId: provider.id, model };
     } catch (err) {
       if (opts.signal?.aborted) throw err;
@@ -172,6 +253,7 @@ export async function generateWithFallback(chain, opts) {
         throw err;
       }
       if (!isRetryableProviderError(err)) throw err;
+      recordCircuit(provider.id, model, false);
       lastError = err;
     } finally {
       attempt.cleanup();
@@ -196,6 +278,7 @@ export async function streamWithFallback(chain, opts) {
 
   for (let i = 0; i < chain.length; i++) {
     const { provider, model, apiKeyOverride } = chain[i];
+    if (circuitOpen(provider.id, model) && i + 1 < chain.length) continue;
     if (i > 0) messages = trimMessagesForRetry(messages, { budgetChars: 32_000 });
     const attempt = attemptSignal(opts.signal);
     const iterator = provider
@@ -218,6 +301,7 @@ export async function streamWithFallback(chain, opts) {
       if (timer) clearTimeout(timer);
 
       if (!first.done && first.value) {
+        recordCircuit(provider.id, model, true);
         return {
           firstChunk: first.value,
           iterator: wrapIterator(iterator, attempt.cleanup),
@@ -267,6 +351,7 @@ export async function streamWithFallback(chain, opts) {
         throw failure;
       }
       if (!isRetryableProviderError(failure)) throw failure;
+      recordCircuit(provider.id, model, false);
       lastError = failure;
     }
   }

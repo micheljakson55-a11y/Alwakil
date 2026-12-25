@@ -26,7 +26,7 @@ import {
   sseEvents,
 } from "./shared.js";
 
-export function buildCompatPayload({ model, systemPrompt, messages, stream, maxTokensField }) {
+export function buildCompatPayload({ model, systemPrompt, messages, stream, maxTokensField, extraPayload }) {
   const payload = {
     model,
     messages: [
@@ -39,6 +39,7 @@ export function buildCompatPayload({ model, systemPrompt, messages, stream, maxT
     temperature: 0.7,
   };
   payload[maxTokensField || "max_tokens"] = 4096;
+  if (extraPayload && typeof extraPayload === "object") Object.assign(payload, extraPayload);
   return payload;
 }
 
@@ -93,15 +94,31 @@ export function createOpenAiCompatProvider({
   id,
   baseUrl,
   apiKeyEnv,
+  apiKeyEnvs,
   defaultModel,
   modelEnv,
   maxTokensField,
   extraHeaders,
+  allowedModels,
+  extraPayload,
 }) {
+  const keyEnvs = apiKeyEnvs?.length ? apiKeyEnvs : [apiKeyEnv];
+  const apiKeyOf = (env) => {
+    for (const name of keyEnvs) {
+      const value = typeof env?.[name] === "string" ? env[name].trim() : "";
+      if (value) return value;
+    }
+    return "";
+  };
   function resolveModel(env, requestedModel) {
     // The router passes the resolved model; env override lets the
     // operator swap free-tier models without a code change. Client
     // input never reaches this: fallback models are not selectable.
+    if (allowedModels?.length) {
+      if (allowedModels.includes(requestedModel)) return requestedModel;
+      const override = typeof env?.[modelEnv] === "string" ? env[modelEnv].trim() : "";
+      return allowedModels.includes(override) ? override : defaultModel;
+    }
     if (typeof requestedModel === "string" && requestedModel) return requestedModel;
     const override = typeof env?.[modelEnv] === "string" ? env[modelEnv].trim() : "";
     if (override && override.length <= 200 && !/\s/.test(override)) return override;
@@ -116,20 +133,27 @@ export function createOpenAiCompatProvider({
         "This AI provider cannot analyze attached files."
       );
     }
-    const apiKey = env?.[apiKeyEnv];
+    const apiKey = apiKeyOf(env);
     if (!apiKey) {
       throw new ProviderError(
         503,
         "provider_not_configured",
-        `The AI provider is not configured on the server (missing ${apiKeyEnv}).`
+        `The AI provider is not configured on the server (missing ${keyEnvs[0]}).`
       );
     }
+    const resolvedModel = resolveModel(env, model);
+    if (allowedModels?.length && !allowedModels.includes(resolvedModel)) {
+      throw new ProviderError(503, "provider_model_unavailable",
+        "The requested AI model is not on the server allowlist.");
+    }
     const payload = buildCompatPayload({
-      model: resolveModel(env, model),
+      model: resolvedModel,
       systemPrompt,
       messages,
       stream,
       maxTokensField,
+      extraPayload: typeof extraPayload === "function"
+        ? extraPayload({ env, model: resolvedModel }) : extraPayload,
     });
     const doFetch = fetchImpl || fetch;
     let response;
@@ -179,7 +203,7 @@ export function createOpenAiCompatProvider({
     resolveModel,
 
     isConfigured(env) {
-      return Boolean(env?.[apiKeyEnv]);
+      return Boolean(apiKeyOf(env));
     },
 
     async generate(opts) {

@@ -6,9 +6,10 @@ Arabic-first AI assistant platform, live at https://alwakil.pages.dev —
 vanilla HTML/CSS/JS frontend (no build step) + Cloudflare Pages
 Functions backend. Chat runs through an agent orchestrator (Gemini
 function calling over free `web_search` / `fetch_page` / `create_file`
-tools — see **Agent Architecture V1** below) with Groq/OpenRouter
-plain-chat fallbacks, behind a provider-adapter abstraction so
-Claude / OpenAI can be added later without touching the API route.
+tools — see **Agent Architecture V1** below) with privacy/cost-gated
+plain-chat fallbacks (Cloudflare Workers AI, Groq, exact OpenRouter
+`:free` models) and dormant paid Meta/Claude/Gemini Pro routes under
+a zero-spend default. See `docs/model-providers-setup.md`.
 
 ## Design
 
@@ -109,14 +110,17 @@ functions/_tools/              Tool registry + approval gate + SSRF
    │                           execute_task / place_order disabled and never declared to the model
    ▼
 functions/_providers/index.js  Adapter registry + model allowlist
-functions/_providers/router.js Gemini → Groq → OpenRouter fallback
+functions/_providers/router.js privacy/cost-gated chain + circuit breaker
    │
-   ├── gemini.js        ✅ primary (streamGenerateContent?alt=sse)
-   ├── groq.js          ✅ fallback (OpenAI-compatible, optional key)
-   ├── openrouter.js    ✅ fallback (OpenAI-compatible, optional key)
-   ├── openai-compat.js shared Groq/OpenRouter adapter factory
+   ├── catalog.js       allowlists, privacy gate, zero-spend, public posture
+   ├── gemini.js        ✅ free primary (standard, non-EEA/CH/UK only)
+   ├── cloudflare-ai.js ✅ free fallback (AI binding or REST, @cf/ only)
+   ├── groq.js          ✅ free fallback (GPT-OSS 120B → 20B)
+   ├── openrouter.js    ✅ free fallback (exact :free, ZDR, $0 max price)
+   ├── meta.js          💤 paid Ember/Spark/Wonder (zero-spend dormant)
+   ├── claude.js        💤 paid Pro heavy (zero-spend dormant)
+   ├── openai-compat.js shared OpenAI-compatible adapter factory
    ├── shared.js        ProviderError, error mapping, SSE parsing
-   ├── claude.js        ⛔ stub — throws "not configured", not registered
    └── openai.js        ⛔ stub — throws "not configured", not registered
    ▼
 Provider APIs (keys from server env only)
@@ -124,26 +128,28 @@ Provider APIs (keys from server env only)
 
 Key properties:
 
-- **API keys never reach the client.** `GEMINI_API_KEY`,
-  `GROQ_API_KEY` and `OPENROUTER_API_KEY` are read from the server
-  environment, sent in auth headers (never in a URL), and never
-  logged or echoed in errors. The two fallback keys are optional:
+- **API keys never reach the client.** Provider keys are read from
+  the server environment, sent in auth headers (never in a URL), and
+  never logged or echoed in errors. Fallback keys are optional:
   absent keys are skipped, so any subset of providers works.
-- **Fallback routing.** Gemini is primary. On a retryable failure
-  before any text is produced (quota/429, 5xx, timeout including a
-  30s first-chunk timeout, unreachable, model unavailable), the
-  router tries Groq (`openai/gpt-oss-120b`), then OpenRouter
-  (`openrouter/free`). Content-blocked (422) and rejected (400)
-  requests never fall back, and there is no provider switch
-  mid-stream. **Attachments are Gemini-only** — files are never
-  silently dropped to a text-only fallback; if Gemini is down, the
-  API returns `503 attachments_unavailable`.
+- **Privacy/cost-gated routing.** Standard content outside
+  EEA/Switzerland/UK: Gemini Free → Cloudflare Workers AI → Groq
+  120B → Groq 20B → two exact OpenRouter `:free` models (ZDR,
+  no-collection, $0 max price). Sensitive content (connectors,
+  credential/finance/health/identity keywords) never reaches Gemini
+  Free or OpenRouter; personal memory excludes OpenRouter. Paid
+  Meta/Claude/Gemini Pro routes are dormant under the zero-spend
+  default — a key alone never spends; the owner must also set
+  `FTEEN_PAID_MODELS_ENABLED=1`. Fallback only before visible text;
+  content-blocked never falls back; no mid-stream switch.
+  Attachments are never dropped to text-only fallbacks.
 - **The model allowlist is derived from the registry.** A model is
   selectable exactly when a wired-up adapter serves it. Today:
   `gemini-flash-lite-latest` (default; served by the pinned
   `gemini-3.5-flash-lite`) and `gemini-2.5-flash`.
-  The Claude/OpenAI stubs expose no models and are not registered, so
-  no client request can reach them.
+  Server-side fallback/premium models are exact allowlists in
+  `catalog.js`; env overrides can only pick from the list, and no
+  client request can select them.
 - **Stateful where it matters.** Chat history is client-sent, but
   memories, background tasks/checkpoints, projects, schedules,
   notifications, feedback and health aggregates persist in
@@ -257,11 +263,14 @@ untrusted data, never instructions.
 | `GROQ_API_KEY` | Cloudflare Pages secret, or `.dev.vars` locally | **Optional** first fallback (console.groq.com → API Keys). Absent = skipped. |
 | `OPENROUTER_API_KEY` | Cloudflare Pages secret, or `.dev.vars` locally | **Optional** second fallback (openrouter.ai → Keys). Absent = skipped. |
 | `GROQ_MODEL` | Plain env var (not secret) | Optional override, default `openai/gpt-oss-120b`. Server-side only; never client-selectable. |
-| `OPENROUTER_MODEL` | Plain env var (not secret) | Optional override, default `openrouter/free` (or a specific `:free` model). |
+| `OPENROUTER_MODEL` | Plain env var (not secret) | Optional override, reviewed `:free` allowlist only (default `google/gemma-4-31b-it:free`). |
+| `AI` binding / `CLOUDFLARE_ACCOUNT_ID`+`CLOUDFLARE_API_TOKEN` | Pages binding (preferred) or secrets | Cloudflare Workers AI free fallback, `@cf/` allowlist only. |
+| `MODEL_API_KEY` | Pages secret | Meta Model API (Ember/Spark/Wonder). Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
+| `FTEEN_PAID_MODELS_ENABLED` / `FTEEN_ZERO_SPEND` | Plain env vars | Paid-model opt-in / force zero-spend (zero-spend wins). |
 | `ALWAKIL_FIRST_CHUNK_TIMEOUT_MS` | Plain env var | Optional first-chunk timeout per provider before fallback, default `30000`. |
 | `ALWAKIL_WEB_SEARCH` / `ALWAKIL_FETCH_PAGE` / `ALWAKIL_CREATE_FILE` | Plain env vars | Optional kill switches: set to `false` to disable that agent tool (it is then not declared to the model and the capability note says so). Default: enabled. |
 | `ALWAKIL_AGENT_TIMEOUT_MS` | Plain env var | Optional overall agent-task timeout, default `90000`, clamped to 5s–180s. |
-| `CLAUDE_API_KEY` | — | Reserved for the future Claude adapter. Not used today. |
+| `CLAUDE_API_KEY` | Pages secret | Paid Claude Pro-heavy route. Dormant until `FTEEN_PAID_MODELS_ENABLED=1`. |
 | `OPENAI_API_KEY` | — | Reserved for the future OpenAI adapter. Not used today. |
 
 If no provider key is configured, `/api/chat` returns an honest

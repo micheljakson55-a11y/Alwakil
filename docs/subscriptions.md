@@ -11,7 +11,7 @@ The UI says so honestly and the upgrade button is disabled.
 | Points | 30/day | 6,000/month (≈200/day average) |
 | Fair-use cap | 30/day | 400/day |
 | Price | — | 59 SAR / 16 USD per month |
-| Models | economical (Gemini Flash family, Groq/OpenRouter fallbacks) | heavy work on paid Claude / Gemini Pro once keys exist; ordinary replies stay economical |
+| Models | economical (Gemini Flash family, Groq/OpenRouter fallbacks) | heavy work on paid Meta Wonder/Spark, Claude, or Gemini Pro once keys exist AND FTEEN_PAID_MODELS_ENABLED=1 (zero-spend default); ordinary Pro replies use Meta Ember when paid is enabled, otherwise the free gated chain |
 
 Point costs: reply 1 · search 2 · file/code 3 · browser 5 ·
 long task 10–20, hard cap 20 per task. Long tasks are charged once

@@ -12,14 +12,13 @@
 //   }
 //   opts = { env, model, systemPrompt, messages, attachments, signal }
 //
-// Gemini is the primary provider and the only client-selectable one.
-// Groq and OpenRouter are server-side fallbacks (see router.js): they
-// expose no selectable models, their keys are optional, and they are
-// tried only when Gemini fails retryably before producing text.
-// claude.js and openai.js remain stubs, deliberately not registered.
+// Gemini is the only client-selectable provider. Cloudflare Workers
+// AI, Groq, and OpenRouter are server-side free fallbacks; Meta and
+// Claude are paid premium routes dormant under zero-spend. None of
+// them expose selectable models. OpenAI remains an unregistered stub.
 
 import { geminiProvider } from "./gemini.js";
-import { FALLBACK_PROVIDERS, PRIMARY_PROVIDER } from "./router.js";
+import { ALL_PROVIDERS, FALLBACK_PROVIDERS, PRIMARY_PROVIDER } from "./router.js";
 
 export { ProviderError } from "./shared.js";
 export {
@@ -29,7 +28,7 @@ export {
   streamWithFallback,
 } from "./router.js";
 
-const PROVIDERS = [PRIMARY_PROVIDER, ...FALLBACK_PROVIDERS];
+const PROVIDERS = ALL_PROVIDERS;
 
 export const DEFAULT_MODEL = "gemini-flash-lite-latest";
 
@@ -51,6 +50,7 @@ export function listProviders() {
   return PROVIDERS.map((p) => ({
     id: p.id,
     models: [...p.models],
-    role: p === PRIMARY_PROVIDER ? "primary" : "fallback",
+    role: p === PRIMARY_PROVIDER ? "primary"
+      : FALLBACK_PROVIDERS.includes(p) ? "fallback" : "premium",
   }));
 }
