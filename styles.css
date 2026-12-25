@@ -1526,3 +1526,63 @@ kbd{font-family:var(--mono);font-size:11.5px;padding:2px 7px;border-radius:7px;
   .msg,.panel{animation:none}
   .suggestion,.idea-card,.tool-card,.decision-option{transition:none}
 }
+
+/* Studio first-entry layer (Google-studio/Hark spirit, pure-black monochrome).
+   Append to styles.css. Targets existing landing classes + .studio-* additions. */
+.ftue-landing{position:relative;background:#000;color:#fff;overflow-x:clip}
+.ftue-landing::before{content:"";position:absolute;inset:0 0 auto;height:720px;pointer-events:none;
+  background:radial-gradient(720px 420px at 50% -120px,rgba(255,255,255,.14),transparent 65%),
+             radial-gradient(520px 320px at 85% 120px,rgba(255,255,255,.05),transparent 60%)}
+.landing-hero{position:relative;max-width:56rem;margin:0 auto;padding:4rem 1.5rem 3.5rem;text-align:center;
+  display:flex;flex-direction:column;align-items:center}
+@media(min-width:768px){.landing-hero{padding:6rem 1.5rem 5rem}}
+.landing-eyebrow{font-size:13px;letter-spacing:.04em;color:rgba(255,255,255,.55);margin:0}
+.landing-title{margin:1rem auto 0;max-width:48rem;font-weight:600;letter-spacing:-.03em;line-height:1.08;
+  text-wrap:balance;font-size:clamp(2.5rem,5.4vw,4.35rem)}
+.landing-title .landing-hello,.landing-title .landing-question{display:block}
+.landing-desc{margin:1.25rem auto 0;max-width:36rem;font-size:1.0625rem;line-height:1.7;color:rgba(255,255,255,.62)}
+.landing-start-cta{margin-top:2.25rem;height:3rem;padding:0 1.75rem;border-radius:999px;border:0;
+  background:#fff;color:#000;font-size:.9375rem;font-weight:600;cursor:pointer;
+  box-shadow:0 10px 28px -8px rgba(255,255,255,.25);transition:transform .15s,opacity .15s}
+.landing-start-cta:active{transform:scale(.97)}
+.landing-guest-note{margin-top:1rem;font-size:.8125rem;color:rgba(255,255,255,.5)}
+.landing-character-wrap{display:none} /* sculptural type hero replaces character art */
+/* Floating product preview panel */
+.studio-preview{position:relative;max-width:72rem;margin:0 auto;padding:0 1.25rem 6rem}
+@media(min-width:768px){.studio-preview{padding:0 2rem 8rem}}
+.studio-preview-panel{border-radius:28px;padding:1.25rem;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(18px);
+  box-shadow:0 32px 80px -32px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.07)}
+.studio-preview-head{display:flex;align-items:center;justify-content:space-between;
+  font-size:.8125rem;color:rgba(255,255,255,.55);padding:.25rem .5rem 1rem}
+.studio-msg{max-width:78%;padding:.8rem 1rem;border-radius:20px;font-size:.9375rem;line-height:1.65;margin:.5rem 0}
+.studio-msg-user{margin-inline-start:auto;background:#fff;color:#000;border-end-end-radius:6px}
+.studio-msg-agent{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.08);border-end-start-radius:6px}
+.studio-decision{margin-top:1rem;border-radius:24px;padding:1.1rem;background:rgba(255,255,255,.05);
+  border:1px solid rgba(255,255,255,.12)}
+.studio-decision h3{margin:0 0 .4rem;font-size:1rem}
+.studio-decision p{margin:0;color:rgba(255,255,255,.62);font-size:.9rem;line-height:1.65}
+.studio-decision-options{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.9rem}
+.studio-decision-options span{padding:.55rem 1rem;border-radius:999px;font-size:.875rem;
+  border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.04)}
+.studio-decision-options span:first-child{background:#fff;color:#000;font-weight:600}
+/* Calm panels statement */
+.studio-panels{max-width:64rem;margin:0 auto;padding:0 1.5rem 6rem;display:grid;gap:5rem}
+.studio-panels h2{font-size:clamp(1.5rem,3vw,1.875rem);font-weight:600;letter-spacing:-.02em;text-wrap:balance;margin:0 0 .75rem}
+.studio-panels .studio-lead{color:rgba(255,255,255,.62);line-height:1.75;font-size:.9375rem;margin:0}
+.studio-panel-grid{display:grid;grid-template-columns:1fr 1fr;gap:.875rem}
+.studio-panel{border-radius:24px;padding:1.25rem;background:rgba(255,255,255,.04);
+  border:1px solid rgba(255,255,255,.09);display:flex;flex-direction:column;gap:1.5rem}
+.studio-panel small{font-size:.75rem;color:rgba(255,255,255,.55)}
+.studio-panel strong{font-size:1.5rem;font-weight:600;font-variant-numeric:tabular-nums}
+.studio-panel-wide{grid-column:span 2;flex-direction:row;align-items:center;justify-content:space-between;gap:1rem}
+@media(min-width:768px){.studio-panels-row{display:grid;grid-template-columns:1fr 1fr;gap:4rem;align-items:center}}
+@media(prefers-reduced-motion:reduce){.landing-start-cta{transition:none}}
+
+.landing-google-btn{display:none!important}
+.landing-hero-copy{display:flex;flex-direction:column;align-items:center}
+.landing-login,.landing-discover{margin-top:1rem}
+.landing-visual{display:none!important}
+.landing-title .landing-hello{color:rgba(255,255,255,.55)}
+body:has(.ftue-landing:not([hidden])){background:#000}
+.ftue-inner:has(.ftue-landing:not([hidden])) .ftue-top{color:#fff}
