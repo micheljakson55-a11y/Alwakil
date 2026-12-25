@@ -1548,7 +1548,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=65";
+        frame.src = "/preview?v=66";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1806,7 +1806,8 @@
     var message = clean(task.message);
     var terminal = isTerminalTask(task.status);
     var needsAttention = display.state === "approval" || display.state === "partial" ||
-      task.status === "error" || task.status === "paused";
+      task.status === "error" || task.status === "paused" ||
+      task.status === "cancelled";
     if (!terminal || needsAttention) {
       var line = document.createElement("div");
       line.className = "task-progress-row";
@@ -1815,7 +1816,13 @@
       mark.setAttribute("aria-hidden", "true");
       var text = document.createElement("span");
       text.className = "task-progress-text"; text.dir = "auto";
-      text.textContent = display.state === "approval"
+      /* Terminal/paused states name themselves (Hark #41): a cancelled
+         card must say «أُلغيت», not keep showing its last step or the
+         approval copy it had before the user cancelled. */
+      text.textContent = task.status === "cancelled" ? t("taskCancelledNote")
+        : task.status === "paused" ? t("taskPaused")
+        : display.state === "partial" ? t("taskPartial")
+        : display.state === "approval"
         ? (message && message !== title ? message : t("taskWaiting"))
         : (current && current !== title ? current
           : message && message !== title ? message
@@ -1878,10 +1885,11 @@
       }
       if (detail.childNodes.length) card.appendChild(detail);
     }
-    if (task.decisionCard) {
+    if (task.decisionCard && task.status !== "cancelled") {
       var dc = buildDecisionCard(null, { decisionCard: task.decisionCard });
       if (dc) card.appendChild(dc);
-    } else if (task.approvalRequest && task.approvalRequest.status === "pending") {
+    } else if (task.approvalRequest && task.approvalRequest.status === "pending" &&
+        task.status !== "cancelled") {
       var ap = document.createElement("div"); ap.className = "approval-request";
       var apText = document.createElement("pre"); apText.dir = "auto";
       var apArgs = task.approvalRequest.args || {};
