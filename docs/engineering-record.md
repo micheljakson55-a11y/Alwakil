@@ -154,7 +154,7 @@ fastcompany Hark Pro (secondary summaries flagged; vendor counts unverified).
 | 2 | ~~P1~~ done | Workers AI `AI` binding | Live config `binding:true` 2026-12-25 | 4th privacy-safe route live | Verify route actually serves + neuron burn |
 | 3 | P1 | Verify Cloudflare plan/CPU/subrequests (Hark #36) | KV-limit alert implies Free | Dashboard evidence; mitigation or owner spend decision | $0 check; Paid $5/mo = owner |
 | 4 | P1 | Continuation/resume for partial runs + «كمّل» UI (Hark #28/#33) | 8 rounds/16 tools/90s caps | Partial run resumable in same chat, stopReason shown | $0; UI screenshots req. |
-| 5 | P1 | Task-specific background planning + summary step (Hark #35) | Fixed 4-step plan in unified.js | Plan from request, replan on failure, final summary | Model calls; points-priced |
+| 5 | ~~P1~~ done v68 | Task-specific background planning + summary step (Hark #35) | Fixed 4-step plan in unified.js | Plan from request, replan on failure, final summary | 1 cheap plan call/task; fallback on failure |
 | 6 | P2 | DO-per-task runtime behind flag (Hark #34); grants/cards to D1/DO | KV no CAS | Transactional state, one round per alarm | $0; migration risk |
 | 7 | P2 | Per-step agent logs (Hark #30); tool filtering + search deadline (#29) | Invisible retries/fallback | stopReason/model/retry in Workers Logs | $0 |
 | 8 | P2 | Hermes reviewed learning loop | 5 static packs only | Skill proposals via decision card, undo/archive | Bounded model cost |
