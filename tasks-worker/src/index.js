@@ -1112,12 +1112,20 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
   const owner = ownerId || `tick-${now}-${Math.random().toString(36).slice(2, 10)}`;
   const summary = { scanned: 0, executed: 0, skipped: {}, outcomes: [] };
 
-  if (!onlyKey) {
+  // KV list budget: the free plan allows 1,000 list ops/day and each
+  // scan below is one list per tick. scheduled() passes scanSchedules /
+  // scanTasks = false on off-minutes (see sweepPlan); queue deliveries
+  // use onlyKey and never list.
+  if (!onlyKey && cfg.scanSchedules !== false) {
     try {
       summary.schedulesFired = await processDueSchedules(kv, now, cfg);
     } catch (err) {
       summary.schedulesError = String(err?.message || err).slice(0, 200);
     }
+  }
+  if (!onlyKey && cfg.scanTasks === false) {
+    summary.skipped.sweep = 1;
+    return summary;
   }
   const keys = onlyKey ? [onlyKey] : await scanTaskKeys(kv, cfg);
   const candidates = [];
@@ -1264,6 +1272,33 @@ async function runTickInner({ kv, fetchImpl = fetch, now, nowFn, config = {}, ow
 }
 
 // ----------------------------------------------------------------- worker
+// Which full KV scans a cron tick runs. Cloudflare's free KV plan caps
+// list() at 1,000/day; scanning schedules + tasks every minute cost
+// 2,880/day and tripped the limit (Dec 25 2026). With the TASK_QUEUE
+// binding, create/resume/approve and every follow-up step are queue
+// deliveries (onlyKey, no list), so the task scan is only a recovery
+// sweep: default every 15 min (96 lists/day). Without the queue the
+// cron is the only driver and keeps scanning every minute. Schedules
+// are swept every 10 min by default (144/day); the app's own run_due
+// path still fires a signed-in user's due schedules on open.
+//   TASK_SWEEP_MINUTES / SCHEDULE_SWEEP_MINUTES override (1 = every tick).
+export function sweepPlan(env = {}, scheduledTime = Date.now()) {
+  const every = (v, fallback) => {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) && n >= 1 ? Math.min(n, 1440) : fallback;
+  };
+  const taskEvery = every(env.TASK_SWEEP_MINUTES, env.TASK_QUEUE ? 15 : 1);
+  const scheduleEvery = every(env.SCHEDULE_SWEEP_MINUTES, 10);
+  const t = Number(scheduledTime);
+  const minute = Math.floor((Number.isFinite(t) ? t : Date.now()) / 60_000);
+  return {
+    scanTasks: minute % taskEvery === 0,
+    scanSchedules: minute % scheduleEvery === 0,
+    taskEvery,
+    scheduleEvery,
+  };
+}
+
 function configFromEnv(env = {}) {
   const num = (v, fallback) => {
     const n = Number(v);
@@ -1326,7 +1361,12 @@ export default {
     await Promise.all(workers);
   },
   async scheduled(event, env, ctx) {
-    const tick = runTick({ kv: env.FATEEN_KV, config: configFromEnv(env) })
+    const plan = sweepPlan(env, event?.scheduledTime);
+    if (!plan.scanTasks && !plan.scanSchedules) return; // off-minute: no KV ops
+    const tick = runTick({ kv: env.FATEEN_KV, config: {
+      ...configFromEnv(env),
+      scanTasks: plan.scanTasks, scanSchedules: plan.scanSchedules,
+    } })
       .then((summary) => console.log("fateen-tasks tick", JSON.stringify(summary)))
       .catch((err) => console.error("fateen-tasks tick failed", err?.message || err));
     ctx?.waitUntil ? ctx.waitUntil(tick) : await tick;

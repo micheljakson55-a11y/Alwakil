@@ -1026,3 +1026,24 @@ built and mock-tested but **no real payment is taken** until the
 owner completes provider/legal setup — see `docs/subscriptions.md`.
 Free-provider limits/terms and the zero-spend router plan are audited in
 `docs/free-model-apis.md` (checked 2026-12-25).
+
+## Improvement plan (2026-12-25) — owner checklist
+
+Each item below shipped as its own small PR. Anything that needs an
+external key or account is **off by default**.
+
+### 1. KV list-op budget
+- Cause of the 25 Dec "KV daily operation limit exceeded" alert: the
+  `fateen-tasks` cron ran two `kv.list()` scans (schedules + tasks)
+  every minute = 2,880 list ops/day against the free 1,000/day cap.
+  (`GET /api/tasks` itself reads the per-user index key, not `list()`.)
+- The cron now sweeps tasks every **15 min** when the `TASK_QUEUE`
+  binding exists (the queue drives every step; the sweep only
+  recovers stragglers) and schedules every **10 min** = 240 lists/day.
+  Without the queue binding tasks still sweep every minute.
+  Override with `TASK_SWEEP_MINUTES` / `SCHEDULE_SWEEP_MINUTES` vars.
+- The PWA polls `/api/tasks` with backoff (5 s → 30 s while nothing
+  changes, fast again after any change/action) and not at all while
+  the tab is hidden.
+- **Owner action:** redeploy the worker — `cd tasks-worker && npx wrangler deploy`
+  (it does not auto-deploy with Pages).

@@ -2375,7 +2375,7 @@
       serverTasksErrorKind = classifyApiError(err);
       serverTasksInFlight = false;
       renderServerTasks(true);
-      ensureServerTaskPolling(); /* retry on the 5s tick while nonterminal */
+      ensureServerTaskPolling(); /* retry on the backoff tick while nonterminal */
       return false;
     });
   }
@@ -2393,6 +2393,7 @@
     serverTasksState = "ok";
     renderServerTasks(true);
     syncBackgroundTasksToConversation();
+    if (!isTerminalTask(task.status)) resetServerTaskPollDelay(); /* new live task: fast poll */
     return true;
   }
   function runServerTaskAction(task, action, message) {
@@ -2408,7 +2409,7 @@
         delete serverTaskActionPending[task.id];
         if (!upsertServerTask(data)) { renderServerTasks(true); fetchServerTasks(); }
         refreshBackgroundTaskDom(task.id);
-        ensureServerTaskPolling();
+        resetServerTaskPollDelay();
         return true;
       }, function (err) {
         delete serverTaskActionPending[task.id];
@@ -2450,6 +2451,7 @@
         if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
         if (els.bgTaskInput) els.bgTaskInput.value = "";
         if (!upsertServerTask(data)) fetchServerTasks();
+        resetServerTaskPollDelay();
       }, function (err) {
         serverTaskCreating = false;
         if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
@@ -2470,15 +2472,44 @@
       if (els.bgTaskForm.requestSubmit) els.bgTaskForm.requestSubmit();
     }
   });
+  /* KV budget (Dec 2026): the old fixed 5s interval spent ~17k
+     /api/tasks reads per open tab per day. Poll with backoff instead:
+     5s after a change or user action, then x1.5 per unchanged poll up
+     to 30s, and never while the tab is hidden (the visibilitychange
+     handler refreshes on return). */
+  var SERVER_TASK_POLL_MIN_MS = 5000, SERVER_TASK_POLL_MAX_MS = 30000;
+  var serverTaskPollDelay = SERVER_TASK_POLL_MIN_MS;
+  var serverTaskPollSig = "";
+  function serverTaskSignature() {
+    return serverTasks.map(function (task) {
+      return task.id + ":" + task.status + ":" + (task.updatedAt || "");
+    }).join("|");
+  }
+  function resetServerTaskPollDelay() {
+    serverTaskPollDelay = SERVER_TASK_POLL_MIN_MS;
+    if (serverTaskPollTimer) { clearTimeout(serverTaskPollTimer); serverTaskPollTimer = null; }
+    ensureServerTaskPolling();
+  }
   function ensureServerTaskPolling() {
     if (serverTaskPollTimer) return;
-    serverTaskPollTimer = setInterval(function () {
-      /* Poll every 5s while any task is nonterminal — panel closed or
-         not — so the in-conversation card stays live; the optional
-         history panel also refreshes while open. */
-      if (openPanelId === "tasksPanel" || hasNonterminalServerTask())
-        fetchServerTasks();
-    }, 5000);
+    serverTaskPollTimer = setTimeout(function serverTaskPollTick() {
+      serverTaskPollTimer = null;
+      /* Poll while any task is nonterminal — panel closed or not — so
+         the in-conversation card stays live; the optional history
+         panel also refreshes while open. Idle once all terminal. */
+      var wanted = openPanelId === "tasksPanel" || hasNonterminalServerTask();
+      if (!wanted) { serverTaskPollDelay = SERVER_TASK_POLL_MIN_MS; return; }
+      if (document.hidden) { ensureServerTaskPolling(); return; }
+      var before = serverTaskSignature();
+      Promise.resolve(fetchServerTasks()).then(function () {
+        var after = serverTaskSignature();
+        serverTaskPollDelay = after !== before || after !== serverTaskPollSig
+          ? SERVER_TASK_POLL_MIN_MS
+          : Math.min(SERVER_TASK_POLL_MAX_MS, Math.round(serverTaskPollDelay * 1.5));
+        serverTaskPollSig = after;
+        ensureServerTaskPolling();
+      });
+    }, serverTaskPollDelay);
   }
   function startServerTaskPolling() {
     fetchServerTasks();
@@ -5715,13 +5746,13 @@
   document.addEventListener("visibilitychange", function () {
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if (hiddenAt && Date.now() - hiddenAt > 30000) {
-      fetchServerTasks(); ensureServerTaskPolling(); /* refresh after absence */
+      fetchServerTasks(); resetServerTaskPollDelay(); /* refresh after absence */
       if (currentView === "chat" && activeChat()) scrollToBottom();
     }
     hiddenAt = 0;
   });
   loadServerMemories();
-  startServerTaskPolling(); /* fetch + 5s poll while nonterminal, panel or not */
+  startServerTaskPolling(); /* fetch + 5s→30s backoff poll while nonterminal, panel or not */
   bindFtue();
   /* First-time (no completed onboarding) always lands on the intro,
      even if local chats exist. Returning completed users and future
