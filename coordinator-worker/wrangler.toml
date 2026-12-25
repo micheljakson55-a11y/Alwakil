@@ -1,0 +1,12 @@
+name = "fteen-provider-coordinator"
+main = "src/index.js"
+compatibility_date = "2025-09-17"
+workers_dev = false
+
+[[durable_objects.bindings]]
+name = "PROVIDER_COORDINATOR"
+class_name = "ProviderCoordinator"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ProviderCoordinator"]

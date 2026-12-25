@@ -446,7 +446,7 @@ export function providerQueueKey(providerId, model) {
 }
 
 // FNV-1a hash: fairness buckets need stability, not the raw user id.
-function fairnessBucket(fairnessKey) {
+export function fairnessBucket(fairnessKey) {
   if (fairnessKey == null || fairnessKey === "") {
     anonBucketCounter += 1;
     return `anon:${anonBucketCounter}`;
@@ -541,7 +541,7 @@ export function acquireProviderSlot(providerId, model, {
     entry.active += 1;
     entry.activeByUser.set(b, activeOf(b) + 1);
     let released = false;
-    return () => {
+    const release = () => {
       if (released) return;
       released = true;
       // A test reset may have detached this entry; never drive a
@@ -554,6 +554,9 @@ export function acquireProviderSlot(providerId, model, {
       pump();
       cleanupEntry();
     };
+    release.report = () => {};
+    release.coordinated = false;
+    return release;
   };
   const pump = () => {
     while (entry.active < entry.maxConcurrent && entry.waiters.length) {
@@ -619,8 +622,10 @@ export function acquireProviderSlot(providerId, model, {
       waiter.timer = setTimeout(
         () => settle(reject, busyError(providerId, model, { freeTier })),
         limits.queueTimeoutMs);
-      // Never keep a Node process (tests) alive for a queue wait.
-      waiter.timer.unref?.();
+      // Deliberately ref'd: this timer is the only thing that can
+      // settle the queued promise. unref() lets Node's event loop
+      // drain first, cancelling the waiter (and, under node --test,
+      // the rest of the file) instead of shedding it as busy.
     }
     entry.waiters.push(waiter);
     // A slot may be free while this user was over their per-user

@@ -2019,9 +2019,13 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
     messages: parsed.messages,
     attachments: parsed.attachments,
     signal: request.signal,
-    // Fair-queue identity: hashed inside the provider gate, never
-    // logged or exposed; one user cannot monopolise a route.
-    userKey: session?.gid || parsed.guestId || undefined,
+    // Fair-queue identity: server-verified only (signed session for
+    // foreground, verified task owner for background), hashed inside
+    // the provider gate and never logged/exposed. The body's guestId
+    // is client-supplied and must not let a caller mint fairness
+    // buckets to monopolise a route.
+    userKey: session?.gid ||
+      (parsed.background && worker ? projectContext?.ownerId : undefined),
   };
   // Plain-chat options for fallback: the prompt must not claim tools
   // the fallback provider does not have.

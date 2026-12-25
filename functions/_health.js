@@ -8,7 +8,7 @@
 import { envString, flagOn } from "./_security/flags.js";
 import { googleConfig } from "./_connectors/google.js";
 import { supabaseConfig } from "./_security/supabase.js";
-import { buildProviderChain, providerCapacitySnapshot } from "./_providers/router.js";
+import { buildProviderChain, providerCapacitySnapshotAsync } from "./_providers/router.js";
 
 const PROVIDERS = ["gemini", "cloudflare-ai", "groq", "openrouter", "meta", "claude", "openai"];
 const dayKey = (date = new Date()) => date.toISOString().slice(0, 10);
@@ -80,9 +80,12 @@ async function scanPrefix(kv, prefix, cap = 1000) {
     const keys = (Array.isArray(page?.keys) ? page.keys : [])
       .map((k) => (typeof k === "string" ? k : k?.name))
       .filter((k) => typeof k === "string" && k.startsWith(prefix));
-    for (const key of keys) {
-      const record = await getJson(kv, key);
-      if (record && typeof record === "object") records.push({ key, record });
+    for (let i = 0; i < keys.length; i += 32) {
+      const chunk = await Promise.all(keys.slice(i, i + 32)
+        .map(async (key) => ({ key, record: await getJson(kv, key) })));
+      for (const { key, record } of chunk) {
+        if (record && typeof record === "object") records.push({ key, record });
+      }
     }
     if (page?.list_complete || !page?.cursor) break;
     cursor = page.cursor;
@@ -135,13 +138,14 @@ export async function ownerHealthSummary(env, { now = Date.now() } = {}) {
         googleConfig(env, "https://alwakil.pages.dev/").configured,
       browserConfigured: Boolean(envString(env, "BROWSER_RUNTIME_URL") && envString(env, "BROWSER_RUNTIME_TOKEN")),
       queueConfigured: Boolean(env?.TASK_QUEUE),
+      providerCoordinatorConfigured: Boolean(env?.FTEEN_PROVIDER_COORDINATOR),
     },
     // Live in-isolate pressure/headroom (circuit, queue, outcomes);
     // owner-only summary, no secrets or user keys.
-    capacity: (() => {
+    capacity: await (async () => {
       try {
-        return providerCapacitySnapshot(
-          buildProviderChain(env, { tier: "pro", heavy: true }), now);
+        return await providerCapacitySnapshotAsync(
+          env, buildProviderChain(env, { tier: "pro", heavy: true }), now);
       } catch { return null; }
     })(),
     providers: PROVIDERS.map((provider) => ({

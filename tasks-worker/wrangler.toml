@@ -24,6 +24,9 @@ preview_id = "8c669b1500c54d5d9ea8e376ec450855"
 CHAT_API_URL = "https://alwakil.pages.dev/api/chat"
 # One step total per tick by default; raise only with provider quota in mind.
 MAX_TASKS_PER_TICK = "1"
+MAX_CONCURRENT_TASKS = "4"
+MAX_CONCURRENT_TASKS_PER_USER = "1"
+QUEUE_CONCURRENCY = "4"
 MAX_SCAN_KEYS = "1000"
 LEASE_MS = "180000"
 FETCH_TIMEOUT_MS = "110000"
@@ -42,5 +45,8 @@ binding = "TASK_QUEUE"
 
 [[queues.consumers]]
 queue = "fateen-tasks-q"
-max_batch_size = 1
-max_retries = 3
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+max_concurrency = 4
+dead_letter_queue = "fateen-tasks-dlq"

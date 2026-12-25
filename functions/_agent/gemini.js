@@ -11,11 +11,11 @@ import { buildGeminiPayload, extractGeminiText, resolveGeminiModel } from "../_p
 import { sanitizeContents } from "./context.js";
 import {
   ProviderError,
-  acquireProviderSlot,
   combinedSignal,
   isAbortError,
   providerErrorFromResponse,
 } from "../_providers/shared.js";
+import { acquireProviderSlot } from "../_providers/slots.js";
 
 export { ProviderError };
 
@@ -209,7 +209,13 @@ export async function callGeminiAgent(opts) {
     fairnessKey: opts.fairnessKey ?? opts.userKey,
   });
   try {
-    return await callGeminiAgentUpstream(opts);
+    const result = await callGeminiAgentUpstream(opts);
+    release.report?.({ ok: true });
+    return result;
+  } catch (err) {
+    if (!signal?.aborted) release.report?.({ ok: false, code: err?.code,
+      retryAfterSeconds: err?.retryAfterSeconds, limitKind: err?.limitKind });
+    throw err;
   } finally {
     release();
   }

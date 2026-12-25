@@ -56,10 +56,11 @@ import {
 } from "./catalog.js";
 
 import {
-  ProviderError, acquireProviderSlot, isAbortError,
+  ProviderError, isAbortError,
   isProviderRejectedError, providerQueueStats,
   sanitiseRetryAfterSeconds, trimMessagesForRetry,
 } from "./shared.js";
+import { acquireProviderSlot, coordinatedRouteSnapshot } from "./slots.js";
 export { isProviderRejectedError };
 export const PRIMARY_PROVIDER = geminiProvider;
 export const FALLBACK_PROVIDERS = [
@@ -277,7 +278,9 @@ async function sleepBeforeFallback(ms, signal, sleepImpl) {
       signal?.removeEventListener?.("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
+    // Ref'd for the same reason as the queue timer in shared.js:
+    // an unref'd sleep can let the event loop drain before the
+    // fallback promise settles.
     signal?.addEventListener?.("abort", onAbort, { once: true });
   });
 }
@@ -546,6 +549,7 @@ export async function generateWithFallback(chain, opts) {
       });
       recordCircuit(provider.id, model, true);
       recordOutcome(entry, "success");
+      release?.report?.({ ok: true });
       return { text, providerId: provider.id, model };
     } catch (err) {
       if (opts.signal?.aborted) throw err;
@@ -578,6 +582,8 @@ export async function generateWithFallback(chain, opts) {
       } else {
         recordCircuit(provider.id, model, false, Date.now(), err);
         recordOutcome(entry, "failure", err);
+        release?.report?.({ ok: false, code: err.code,
+          retryAfterSeconds: err.retryAfterSeconds, limitKind: err.limitKind });
       }
       lastError = err;
       pendingBackoffMs = i + 1 < chain.length
@@ -662,6 +668,7 @@ export async function streamWithFallback(chain, opts) {
       if (!first.done && first.value) {
         recordCircuit(provider.id, model, true);
         recordOutcome(entry, "success");
+        release?.report?.({ ok: true });
         return {
           firstChunk: first.value,
           iterator: wrapIterator(iterator, () => {
@@ -761,4 +768,29 @@ function wrapIterator(iterator, cleanup) {
       return this;
     },
   };
+}
+
+
+// Cross-isolate capacity snapshot: coordinator state when the DO
+// binding exists, local snapshot otherwise. Owner/health use only.
+export async function providerCapacitySnapshotAsync(env, chain = [], now = Date.now()) {
+  const local = providerCapacitySnapshot(chain, now);
+  if (!env?.FTEEN_PROVIDER_COORDINATOR) return { ...local, coordinated: false };
+  const routes = await Promise.all(local.routes.map(async (route) => {
+    try {
+      const snap = await coordinatedRouteSnapshot(env, route.providerId, route.model);
+      return snap ? { ...route, ...snap, providerId: route.providerId,
+        model: route.model, freeTier: route.freeTier, premium: route.premium } : route;
+    } catch { return { ...route, coordinatorError: true }; }
+  }));
+  const queued = routes.reduce((n, r) => n + (r.queue?.queued || 0), 0);
+  const circuitOpenCount = routes.filter((r) => r.circuitOpen).length;
+  return { routes, coordinated: true, summary: {
+    routes: routes.length,
+    availableRoutes: routes.length - circuitOpenCount,
+    circuitOpenRoutes: circuitOpenCount,
+    queued,
+    pressure: routes.length && circuitOpenCount === routes.length ? "exhausted"
+      : circuitOpenCount || queued ? "degraded" : "healthy",
+  } };
 }

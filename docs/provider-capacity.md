@@ -111,8 +111,8 @@ outcome counters (attempts/successes/failures/quota/busy sheds/
 circuit skips, last success/failure), a per-route `headroom`
 (`available|queued|saturated|circuit_open`), and a summary
 `pressure` (`healthy|degraded|exhausted`). Counts only — no secrets,
-prompts, or user keys. State is in-isolate and best-effort; durable
-aggregates belong in the existing KV health path.
+prompts, or user keys. State is global per route when the coordinator binding exists,
+in-isolate otherwise; durable aggregates belong in the KV health path.
 
 Operational reading: `degraded` for long stretches = free capacity
 is the bottleneck (enable paid capacity fallback or raise paid
@@ -120,22 +120,13 @@ concurrency); `exhausted` = users are seeing the generic busy error
 now. Watch `quotaFailures` per route against the daily ceilings
 above, especially OpenRouter's 50/day where failed attempts count.
 
-## Wiring still needed outside the provider layer
+## Wiring status
 
-These need one-line changes in files this work deliberately did not
-touch (`functions/api/chat.js`, `functions/_agent/orchestrator.js`):
-
-1. **Fairness identity**: pass `userKey` (signed-in user id or a
-   stable guest/session id) in the options given to
-   `generateWithFallback`/`streamWithFallback` and to
-   `callGeminiAgent`. Until then each request is its own fairness
-   bucket: global caps and queueing still apply, per-user fairness
-   does not.
-2. **Health exposure**: include `providerCapacitySnapshot(chain)` in
-   the internal health response/logs so headroom is visible before
-   users feel it.
-3. **Paid activation decision**: set `FTEEN_PAID_MODELS_ENABLED=1`
-   (+ provider keys and a provider-side budget cap) for Pro primary,
-   and `FTEEN_PAID_CAPACITY_FALLBACK=1` when free exhaustion should
-   spend rather than shed. Verify points pricing covers the paid
-   tail's cost per request before enabling the latter.
+Fairness identity and owner-health capacity exposure are wired
+(server-verified session/task-owner identity only; coordinated
+snapshot when the Durable Object binding exists — see
+`docs/scalability.md`). Remaining owner decision: paid activation
+(`FTEEN_PAID_MODELS_ENABLED=1` + provider keys + provider-side budget
+cap for Pro primary, `FTEEN_PAID_CAPACITY_FALLBACK=1` when free
+exhaustion should spend rather than shed). Verify points pricing
+covers the paid tail's cost per request before enabling the latter.

@@ -67,11 +67,14 @@ async function indexAdd(kv, indexKey, id, cap, recordKeyFor) {
   }
 }
 async function listByIndex(kv, indexKey, recordKeyFor, limit) {
+  const ids = await readIndex(kv, indexKey);
   const out = [];
-  for (const id of await readIndex(kv, indexKey)) {
-    if (out.length >= limit) break;
-    const record = await kvGetJson(kv, recordKeyFor(id));
-    if (record) out.push(record);
+  for (let i = 0; i < ids.length && out.length < limit; i += 32) {
+    const chunk = await Promise.all(ids.slice(i, i + 32)
+      .map((id) => kvGetJson(kv, recordKeyFor(id))));
+    for (const record of chunk) {
+      if (record && out.length < limit) out.push(record);
+    }
   }
   return out;
 }
