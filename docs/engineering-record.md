@@ -231,3 +231,19 @@ backlog #4 (continuation) unless Hark severity reorders it.
   decision card + approval request no longer render once cancelled.
   Resume-from-cancelled stays (backend-supported feature).
 - Verified: new core-ui test; full suite + check below in PR.
+
+## Cycle 2026-12-26 01:53 +03 (Glint autonomous) — continuation primitives merge (#28 slice 1, v71)
+- Discovered: PR #61 (pure continuation decision logic + design) was
+  opened unmerged because the prior cycle's checkout was flagged and
+  the full suite never ran; live was v70, no other open PRs.
+- Changed: clean checkout of the PR branch; reviewed primitives
+  against the orchestrator's real stop reasons
+  (exhausted/stalled/timeout/budget — match); added
+  `tests/continuation.test.mjs` to `npm test` and both new files to
+  `npm run check`; stamped v71. No runtime wiring yet — behaviour
+  unchanged until checkpoint store + resume path land (design doc).
+- Verified: full suite + check (counts in PR #61 merge comment);
+  live smoke after deploy.
+- Remaining: #28 wiring steps (checkpoint store, signed token,
+  orchestrator resumeFrom, dedupe restore); #45.2-6; #34 DO runtime;
+  #36 plan evidence (owner dashboard). Points stay disabled.
