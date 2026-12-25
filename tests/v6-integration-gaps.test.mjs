@@ -237,7 +237,7 @@ test("chat background: metadata objective/planDag/budget/limits stored", async (
   assert.equal(stored.metadata.budget.basis, "upper_bound_not_prediction");
   assert.equal(stored.metadata.limits.maxToolCallsPerRun, 16);
   assert.deepEqual(stored.steps[1].dependsOn, ["step-1"]);
-  assert.equal(stored.steps[0].kind, "scope");
+  assert.equal(stored.steps[0].kind, "plan", "model-planned shape (#35)");
   assert.equal(sent.length, 1, "queued once");
 });
 
