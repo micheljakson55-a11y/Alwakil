@@ -447,9 +447,16 @@ export async function googleAccessToken(env, { userId, service, signal, mode = "
 // the background task objective they wrote) explicitly names that
 // service/data. OAuth consent is standing permission to connect;
 // this is per-request approval to read. Negations fail closed.
+// Generic words (appointments, meetings, mail, drafts, مواعيد،
+// اجتماعات، بريد، مسودات) are ordinary planning/chat topics, NOT a
+// request to touch a connected account. A service is approved only
+// when the user names it (Gmail / Google Calendar / Drive) or refers
+// to their own connected copy possessively (my calendar, بريدي،
+// تقويمي). This keeps e.g. "خطّط لغدٍ: أولويات ومواعيد" a plain
+// planning request with no connector context at all.
 const SERVICE_SIGNALS = {
-  gmail: /\b(gmail|inbox|e-?mail|mail|drafts?)\b|بريد|إيميل|ايميل|رسائل(?:ي)?\s*(?:في\s*)?(?:البريد|الجيميل)|جيميل|مسودات|مسودة/i,
-  calendar: /\b(calendar|appointments?|meetings?|events?)\b|تقويم|مواعيد|موعدي|اجتماعات/i,
+  gmail: /\b(gmail|my\s+(?:inbox|e-?mail))\b|جيميل|بريدي|رسائلي\s*(?:في\s*)?(?:البريد|الجيميل)/i,
+  calendar: /\b(google\s+calendar|my\s+calendar)\b|تقويم\s*(?:جوجل|قوقل|Google)|تقويمي/i,
   drive: /\b(google\s+drive|drive)\b|درايف/i,
 };
 // "my files/documents" alone is ambiguous (could mean Fteen files);
@@ -465,8 +472,8 @@ const WRITE_NEGATION =
 // nothing here (schedule tools have their own gate).
 const WRITE_SIGNALS = {
   gmail: /\b(?:send|draft|create|delete|trash|remove|clean\s*up|organize|organise|label|archive|star|mark|reply|forward)\b[^.\n]{0,60}\b(?:e-?mail|mail|gmail|inbox|drafts?|messages?)\b|\b(?:e-?mail|gmail)\b[^.\n]{0,40}\b(?:send|delete|trash|label|archive)\b|(?:أرسل|ارسل|ابعث|احذف|امسح|نظّف|نظف|صنّف|صنف|أرشف|ارشيف|أنشئ|انشئ|جهّز|جهز)[^.\n]{0,50}(?:إيميل|ايميل|بريد|جيميل|مسودات|مسودة|رسائل)/i,
-  calendar: /\b(?:create|add|schedule|book|update|edit|change|move|reschedule|delete|remove|cancel)\b[^.\n]{0,60}\b(?:calendar|event|meeting|appointment)\b|(?:أنشئ|انشئ|أضف|اضف|احجز|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|ألغِ|الغِ|الغي)[^.\n]{0,50}(?:تقويم|موعد|اجتماع|حدث)/i,
-  drive: /\b(?:create|upload|update|edit|rename|move|trash|delete|remove|organize|organise)\b[^.\n]{0,60}\b(?:drive|file|document|doc|folder)\b|(?:أنشئ|انشئ|ارفع|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|نظّم|نظم)[^.\n]{0,50}(?:درايف|ملف|مستند|مجلد)/i,
+  calendar: /\b(?:create|add|schedule|book|update|edit|change|move|reschedule|delete|remove|cancel)\b[^.\n]{0,60}\b(?:google\s+calendar|my\s+calendar|calendar)\b|(?:أنشئ|انشئ|أضف|اضف|احجز|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|ألغِ|الغِ|الغي)[^.\n]{0,50}(?:تقويمي|تقويم)/i,
+  drive: /\b(?:create|upload|update|edit|rename|move|trash|delete|remove|organize|organise)\b[^.\n]{0,60}\b(?:google\s+)?drive\b|(?:أنشئ|انشئ|ارفع|عدّل|عدل|غيّر|غير|انقل|احذف|امسح|نظّم|نظم)[^.\n]{0,50}(?:درايف|Drive)/i,
 };
 
 export function approvedGoogleServices(text) {

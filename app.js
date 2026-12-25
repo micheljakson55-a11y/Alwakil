@@ -3536,13 +3536,20 @@
   }
 
   function serverError(status, data) {
+    var code = data && data.error && typeof data.error === "object"
+      ? data.error.code : "";
     var msg = data && (data.error || data.message);
     if (typeof msg === "object" && msg) msg = msg.message;
     var err = new Error("request failed");
     err.status = status;
-    err.userMessage = (typeof msg === "string" && msg.trim())
-      ? msg.trim().slice(0, 300)
-      : apiErrorMessage(err);
+    err.code = code;
+    /* Known codes render in the UI language; never dump raw server
+       English into an Arabic conversation. */
+    err.userMessage = code === "privacy_route_unavailable"
+      ? t("errorPrivacyRoute")
+      : (typeof msg === "string" && msg.trim())
+        ? msg.trim().slice(0, 300)
+        : apiErrorMessage(err);
     return err;
   }
 

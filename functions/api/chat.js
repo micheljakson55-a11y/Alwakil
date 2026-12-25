@@ -1760,11 +1760,19 @@ async function handleChatInner(context, log, backgroundProjectContext = null) {
   const agentModel = proGeminiKey ? resolveGeminiProModel(env) : parsed.model;
   const agentPrivacyAllowed = Boolean(proGeminiKey) ||
     privacy.geminiFreeAllowed;
-  if ((connectorContext || scheduleContext) && parsed.agent &&
-      !agentPrivacyAllowed) {
+  // Only an explicitly approved connected-account request may be
+  // refused here: connector tools run on the Gemini agent, so without
+  // a privacy-allowed agent route they cannot execute honestly.
+  // Schedule context alone never refuses — planning/reminder talk
+  // falls back to the plain privacy-gated chain (Cloudflare/Groq for
+  // sensitive content) instead of erroring at the user.
+  if (connectorContext && parsed.agent && !agentPrivacyAllowed) {
     if (billing) await billing.settle(0);
-    return errorResponse(503, "privacy_route_unavailable",
-      "Connected-account work needs a privacy-safe paid model route, which is not enabled yet. Nothing was executed.");
+    const arabic = classification.language === "ar" ||
+      /[\u0600-\u06FF]/.test(lastUserMessage(parsed.messages));
+    return errorResponse(503, "privacy_route_unavailable", arabic
+      ? "طلبك يحتاج الوصول إلى حسابك المربوط، ومسار النموذج الآمن لهذا النوع من العمل غير مفعّل بعد. لم يُنفَّذ شيء."
+      : "This request needs access to your connected account, and the privacy-safe model route for that work is not enabled yet. Nothing was executed.");
   }
   if (chain.length === 0) {
     if (billing) await billing.settle(0);

@@ -295,6 +295,37 @@ test("callback redirects with status only, no code/token", async () => {
   assert.ok(!loc.includes("auth-code") && !loc.includes("google-refresh"));
 });
 
+test("regression: generic planning words are not a connector request", () => {
+  // Screenshot bug: this suggestion was classified as Calendar work
+  // ("مواعيد") and refused by the privacy route. Generic planning
+  // vocabulary must never create connector context.
+  for (const text of [
+    "خطّط لغدٍ في خمس دقائق: أولويات ومواعيد",
+    "نظّم اجتماعاتي ومواعيدي غدًا",
+    "راجع بريدي ومسوداتي", // possessive inbox is explicit, see below
+    "plan tomorrow in five minutes: priorities and appointments",
+    "organize my meetings and events",
+    "اكتب لي إيميل اعتذار",
+  ]) {
+    const services = approvedGoogleServices(text);
+    if (text.startsWith("راجع")) assert.deepEqual(services, ["gmail"]);
+    else assert.deepEqual(services, [], text);
+    assert.deepEqual(approvedGoogleWrites(text), [], text);
+  }
+  // Named/possessive connected services still approve.
+  assert.deepEqual(approvedGoogleServices("شوف تقويمي بكرة"), ["calendar"]);
+  assert.deepEqual(approvedGoogleServices("check my Google Calendar"), ["calendar"]);
+  assert.deepEqual(approvedGoogleServices("check my inbox"), ["gmail"]);
+  // The refusal gate must not trigger on schedule context alone, and
+  // its message is localized (Arabic for Arabic requests).
+  const chat = read("functions/api/chat.js");
+  assert.ok(!chat.includes("(connectorContext || scheduleContext)"));
+  assert.match(chat, /privacy_route_unavailable[\s\S]{0,400}حسابك المربوط/);
+  const ui = read("app.js") + read("i18n.js");
+  assert.match(ui, /errorPrivacyRoute/);
+  assert.match(ui, /privacy_route_unavailable/);
+});
+
 test("approval: explicit service naming only, negation fails closed", () => {
   assert.deepEqual(approvedGoogleServices("لخّص آخر رسائل بريدي في Gmail"),
     ["gmail"]);
