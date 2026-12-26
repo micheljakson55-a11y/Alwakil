@@ -1869,11 +1869,21 @@
     /* Approval must show what is being approved (Hark #39): the
        exact request and the plan steps, not just «بانتظار موافقتك».
        textContent only, like every other server string. */
+    /* Hark #39 follow-up: a background task's stored prompt carries
+       server-side context ("Conversation context: … Current request: …",
+       functions/api/chat.js maybeCreateBackgroundTask). The card shows
+       only the request itself, never the replayed chat history. */
+    function approvalRequestText(prompt) {
+      var s = typeof prompt === "string" ? prompt : "";
+      var marker = "Current request:\n";
+      var i = s.lastIndexOf(marker);
+      return i >= 0 ? s.slice(i + marker.length) : s;
+    }
     if (display.state === "approval" && !task.decisionCard &&
         !(task.approvalRequest && task.approvalRequest.status === "pending")) {
       var detail = document.createElement("div");
       detail.className = "task-approval-detail";
-      var exact = clean(task.prompt) || title;
+      var exact = clean(approvalRequestText(task.prompt)) || title;
       if (exact) {
         var reqHead = document.createElement("p");
         reqHead.className = "task-approval-head";
