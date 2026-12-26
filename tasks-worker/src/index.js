@@ -575,7 +575,8 @@ export function unresolvedPartialSteps(plan) {
 
 // Insert one "continue" step right after a partial step. Steps that
 // depended on the partial step now also wait for its continuation.
-export function insertContinuationStep(plan, index, reason, config = DEFAULT_CONFIG) {
+const CONTINUATION_TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+export function insertContinuationStep(plan, index, reason, config = DEFAULT_CONFIG, token = null) {
   const cfg = { ...DEFAULT_CONFIG, ...config };
   const step = plan[index];
   // The budget is per original step: a continuation that stops early
@@ -599,6 +600,12 @@ export function insertContinuationStep(plan, index, reason, config = DEFAULT_CON
     continuationOf: step.id,
     continuationRoot: rootId,
     continueReason: reason,
+    // #28 exact-resume credential, server-side task record only:
+    // stripped from every client payload (gate.js), cleared after
+    // the continuation step runs, never logged or shown.
+    ...(typeof token === "string" && token.length <= 1024 &&
+        CONTINUATION_TOKEN_RE.test(token)
+      ? { continuationToken: token } : {}),
   };
   for (const other of plan) {
     if (other !== step && Array.isArray(other.dependsOn) && other.dependsOn.includes(step.id)) {
@@ -1176,6 +1183,11 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
         // anything by themselves.
         specialist: taskSpecialist(task, step),
         ...(task.metadata?.limits ? { limits: task.metadata.limits } : {}),
+        // Exact resume (#28): the checkpoint token chat issued with
+        // the partial step; chat consumes it single-use against the
+        // server-verified task owner. Absent = label-only step.
+        ...(typeof step.continuationToken === "string" && step.continuationToken
+          ? { continuationToken: step.continuationToken } : {}),
         messages: buildStepMessages(task, plan, stepIndex, config),
       }),
       signal: AbortSignal.timeout(config.fetchTimeoutMs),
@@ -1188,6 +1200,25 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
     }
   } catch (err) {
     failure = `chat_api_unreachable:${err?.name === "TimeoutError" ? "timeout" : "fetch_failed"}`;
+  }
+
+  // Expired/refused checkpoint (#28): chat answered an honest 409
+  // instead of silently restarting. The continuation step closes as
+  // partial carrying the parent step's actual result — no repeated
+  // tool calls, no fake completion; remaining steps (summary) still
+  // run and the task is labelled partial.
+  if (failure === "chat_api_409:continuation_expired" &&
+      typeof step.continuationToken === "string" && step.continuationToken) {
+    const parent = plan.find((st) => st.id === step.continuationOf);
+    const arabic = /[\u0600-\u06FF]/.test(step.label || parent?.label || "");
+    payload = {
+      text: parent?.result || (arabic
+        ? "انتهت صلاحية الاستئناف الدقيق لهذه الخطوة، فبقيت نتيجتها جزئية كما هي دون إعادة تنفيذ."
+        : "The exact-resume checkpoint for this step expired, so its result stays partial as-is without re-execution."),
+      stopReason: "partial_budget",
+      partial: true,
+    };
+    failure = null;
   }
 
   const finishedAt = Math.max(now, nowFn());
@@ -1269,6 +1300,7 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
       merged.currentStep = stepIndex + 1;
       delete merged.nextAttemptAt;
     } else if (attempts >= config.maxAttempts) {
+      delete freshPlan[stepIndex].continuationToken;
       freshPlan[stepIndex].status = "failed";
       merged.status = "failed";
       merged.currentStep = stepIndex;
@@ -1336,9 +1368,11 @@ async function executeClaimed({ kv, fetchImpl, key, task, plan, stepIndex, owner
   if (stepPartial) freshPlan[stepIndex].partial = true;
   else delete freshPlan[stepIndex].partial;
   delete freshPlan[stepIndex].lastError;
+  delete freshPlan[stepIndex].continuationToken; // single-use, spent
   let continuation = null;
   if (stepPartial && !heldByUser) {
-    continuation = insertContinuationStep(freshPlan, stepIndex, stopReason, config);
+    continuation = insertContinuationStep(
+      freshPlan, stepIndex, stopReason, config, payload.continuationToken);
   }
   // Model planner: replace fallback steps with the derived plan.
   // Unusable JSON keeps the fallback; either way the raw planning
