@@ -1,3 +1,4 @@
+import { stripSelfIntroduction } from "./language.js";
 // Quality/trust layer: source records from REAL tool outputs only,
 // deterministic artifact checks, and evidence-based verification.
 // A source is "verified" only when fetch/browser returned page content;
@@ -73,7 +74,8 @@ const DATE_RE_SRC =
   "\\d{1,2}\\s+(?:يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\\s+\\d{4})";
 export function sanitizeFinalText(text) {
   if (typeof text !== "string" || !text) return text ?? "";
-  let out = text;
+  // Hark #76: no reply opens with a self-introduction («أنا فطين. …»).
+  let out = stripSelfIntroduction(text);
   // Markdown image/link with a sandbox: target -> keep the label as
   // plain text (usually the filename); drop it when the label is the
   // fake URL itself or empty.
