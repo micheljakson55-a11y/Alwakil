@@ -717,7 +717,7 @@
       });
     var lines = text.split("\n"), html = [], para = [], list = null, quoteLines = [];
     function flushPara(){ if(para.length){ html.push("<p>"+para.map(function(l){return renderInline(escapeHtml(l));}).join("<br>")+"</p>"); para=[]; } }
-    function flushList(){ if(list){ html.push("<"+list.type+">"+list.items.map(function(i){return "<li>"+renderInline(escapeHtml(i))+"</li>";}).join("")+"</"+list.type+">"); list=null; } }
+    function flushList(){ if(list){ html.push("<"+list.type+(list.type==="ol"&&list.start>1?' start="'+list.start+'"':"")+">"+list.items.map(function(i){return "<li>"+renderInline(escapeHtml(i))+"</li>";}).join("")+"</"+list.type+">"); list=null; } }
     function flushQuote(){ if(quoteLines.length){ html.push("<blockquote>"+quoteLines.map(function(l){return "<p>"+renderInline(escapeHtml(l))+"</p>";}).join("")+"</blockquote>"); quoteLines=[]; } }
     function flushAll(){ flushPara(); flushList(); flushQuote(); }
     function splitRow(line){ return line.trim().replace(/^\||\|$/g,"").split(/(?<!\\)\|/).map(function(c){return c.trim().replace(/\\\|/g,"|");}); }
@@ -742,10 +742,10 @@
       var quote = line.match(/^>\s?(.*)$/);
       if (quote) { flushPara(); flushList(); if (quote[1].trim()) quoteLines.push(quote[1]); continue; }
       flushQuote();
-      var ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      var ul = line.match(/^\s*[-*•]\s+(.*)$/), ol = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
       if (ul || ol) { flushPara(); var type=ul?"ul":"ol";
-        if (!list || list.type!==type){ flushList(); list={type:type,items:[]}; }
-        list.items.push((ul||ol)[1]); continue; }
+        if (!list || list.type!==type){ flushList(); list={type:type,items:[],start:ol?Number(ol[1]):1}; }
+        list.items.push(ul?ul[1]:ol[2]); continue; }
       if (!line.trim()) { flushAll(); continue; }
       flushList(); para.push(line);
     }
@@ -1565,7 +1565,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=85";
+        frame.src = "/preview?v=86";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -3821,6 +3821,12 @@
       saveChats();
       assistant.content = visible; /* …without jumping the typewriter */
     }
+    function keptOnStop() {
+      if (received && received.trim()) return received;
+      if (assistant.content) return assistant.content;
+      var txt = streamNode && streamNode.isConnected ? (streamNode.textContent||"").trim() : "";
+      return txt;
+    }
     function renderShown() {
       assistant.content = received.slice(0, shown);
       persistPartial(false);
@@ -3910,7 +3916,7 @@
     activeStreamStop = function () {
       stopRequested = true;
       if (abortController) abortController.abort();
-      assistant.content = received.slice(0, shown); /* freeze what's visible */
+      assistant.content = keptOnStop(); /* freeze what's visible */
       finishDrain();
     };
 
@@ -4033,7 +4039,7 @@
         delete assistant.errorKind; delete assistant.errorMessage;
         ensureServerTaskPolling();
       } else if (stopRequested) {
-        assistant.content = received.slice(0, shown);
+        assistant.content = keptOnStop();
         finalizeTask("cancelled");
         assistant.status = "stopped";
         delete assistant.errorKind; delete assistant.errorMessage;
@@ -4063,7 +4069,7 @@
         ensureServerTaskPolling();
         fetchServerTasks();
       } else if ((err && err.name === "AbortError") || stopRequested) {
-        assistant.content = received.slice(0, shown);
+        assistant.content = keptOnStop();
         finalizeTask("cancelled");
         assistant.status = "stopped";
         delete assistant.errorKind; delete assistant.errorMessage;
