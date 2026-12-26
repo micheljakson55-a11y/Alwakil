@@ -143,3 +143,11 @@ test("alarm: lease expiry requeues, deadline ends partial, terminal none", () =>
   assert.equal(nextTaskRunnerAlarm(done, T0), null);
   assert.equal(taskRunnerAlarm(done, T0 + 1).result.woke, false);
 });
+
+import { readFileSync } from "node:fs";
+test("slice2 wiring guards", () => {
+  assert.match(readFileSync("tasks-worker/src/index.js","utf8"), /export \{ TaskRunner \}/);
+  const w=readFileSync("tasks-worker/wrangler.toml","utf8");
+  assert.match(w,/TASK_RUNNER/); assert.match(w,/task-runner-v1/); assert.match(w,/new_sqlite_classes/);
+  assert.match(readFileSync("functions/api/config.js","utf8"), /taskRuntime/);
+});
