@@ -151,7 +151,7 @@
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=75"
+          icon: "/icons/icon-192.png?v=76"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -160,7 +160,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=75"
+            icon: "/icons/icon-192.png?v=76"
           }).catch(show);
         } else show();
       }).catch(show);
@@ -470,7 +470,7 @@
         var detail = el("small", "",
           (s.lastRunAt ? t("last") + " " + formatWhen(s.lastRunAt) + " · " : "") +
           t("runs") + " " + (s.runCount || 0));
-        meta.append(titleEl, sub, detail);
+        meta.append(titleEl, " ", sub, " ", detail); /* separators: no joined nodes (Hark #45.6) */
         row.appendChild(meta);
         var actions = el("div", "schedule-actions");
         if (s.status === "active" || s.status === "paused") {
