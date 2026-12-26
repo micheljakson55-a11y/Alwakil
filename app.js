@@ -1581,7 +1581,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=90";
+        frame.src = "/preview?v=91";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -3448,6 +3448,7 @@
   function memoryHint() {
     var parts = ["You are Fteen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done. Do not introduce yourself or open a reply with your name unless the user explicitly asks who you are."];
     if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; that is your one name in this conversation — never call yourself Fteen or any other name.");
+    if (prefs.memoryClearedAt) parts.push("The user cleared their memory: ignore personal facts from earlier messages in this conversation and treat them as unknown unless stated again after the clear. Their name and reply style remain valid.");
     if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
       prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
     if(prefs.addressing==="female")parts.push("Address the user in Arabic with feminine grammar.");
@@ -5516,9 +5517,8 @@
   els.clearMemoryBtn.addEventListener("click", function () {
     if (!window.confirm(t("confirmClearMemory"))) return;
     var serverIds = prefs.memories.map(function (m) { return m.serverId; }).filter(Boolean);
-    prefs.memoryName = ""; prefs.memoryStyle = ""; prefs.memories = [];
-    els.memoryName.value = ""; els.memoryStyle.value = "";
-    savePrefs(); renderProfile(); renderMemories(); els.savedNote.textContent = t("saved");
+    prefs.memories = []; prefs.memoryClearedAt = Date.now();
+    savePrefs(); renderProfile(); renderMemories(); els.savedNote.textContent = t("memoryCleared");
     serverIds.forEach(function (id) { syncMemoryDelete(id); });
   });
   els.clearChatsBtn.addEventListener("click", function () {
