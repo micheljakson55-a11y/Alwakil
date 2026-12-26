@@ -53,3 +53,11 @@ max_batch_timeout = 5
 max_retries = 5
 max_concurrency = 2
 dead_letter_queue = "fateen-tasks-dlq"
+
+[[durable_objects.bindings]]
+name = "TASK_RUNNER"
+class_name = "TaskRunner"
+
+[[migrations]]
+tag = "task-runner-v1"
+new_sqlite_classes = ["TaskRunner"]
