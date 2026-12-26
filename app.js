@@ -1565,7 +1565,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=83";
+        frame.src = "/preview?v=84";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1877,11 +1877,29 @@
     /* Approval must show what is being approved (Hark #39): the
        exact request and the plan steps, not just «بانتظار موافقتك».
        textContent only, like every other server string. */
+    /* Hark #39 follow-up: a background task's stored prompt carries
+       server-side context ("Conversation context: … Current request: …",
+       functions/api/chat.js maybeCreateBackgroundTask). The card shows
+       only the request itself, never the replayed chat history. */
+    function approvalRequestText(prompt) {
+      var s = typeof prompt === "string" ? prompt : "";
+      /* Only the server wrapper is stripped; a plain user request that
+         merely mentions the marker stays intact. Stored prompts are
+         whitespace-collapsed (cleanShortText in _db.js), so the live
+         form is single-line "… Current request: <request>", not the
+         newline form chat.js built. A wrapper whose marker was cut
+         off by truncation yields "" so the card falls back to the
+         title instead of leaking replayed context. */
+      if (s.indexOf("Conversation context:") !== 0) return s;
+      var marker = "Current request:";
+      var i = s.lastIndexOf(marker);
+      return i >= 0 ? s.slice(i + marker.length).replace(/^\s+/, "") : "";
+    }
     if (display.state === "approval" && !task.decisionCard &&
         !(task.approvalRequest && task.approvalRequest.status === "pending")) {
       var detail = document.createElement("div");
       detail.className = "task-approval-detail";
-      var exact = clean(task.prompt) || title;
+      var exact = clean(approvalRequestText(task.prompt)) || title;
       if (exact) {
         var reqHead = document.createElement("p");
         reqHead.className = "task-approval-head";
