@@ -196,7 +196,7 @@
   function taskActionsFor(task) {
     var status = normStatus(task && task.status);
     var actions = [];
-    if (status === "waiting") actions.push("approve");
+    if (status === "waiting") actions.push("approve", "reject");
     if (status === "pending" || status === "waiting" || status === "running")
       actions.push("pause");
     if (status === "paused" || status === "error" || status === "cancelled")
