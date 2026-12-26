@@ -1155,6 +1155,13 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
 .msg-body:dir(rtl){font-size:19px;line-height:1.88}
 .msg-assistant{align-items:stretch}
 .msg-assistant .msg-body{max-width:100%;margin-inline:0;text-align:start}
+/* Hark #45.4: dir=auto flips text-align:start with the reply's own
+   language, detaching a short LTR reply («Tokyo.») to the far side of
+   an RTL thread. Align to the page/assistant side physically; the
+   text direction itself stays auto. Code blocks stay LTR-left. */
+html[dir="rtl"] .msg-assistant .msg-body{text-align:right}
+html[dir="ltr"] .msg-assistant .msg-body{text-align:left}
+.msg-assistant .msg-body pre,.msg-assistant .msg-body .code-block{direction:ltr;text-align:left}
 .msg-user{align-items:stretch}
 .msg-user .msg-body{max-width:min(78%,560px);margin-left:auto;margin-right:0;
   border-radius:25px;padding:11px 19px;box-shadow:none}
