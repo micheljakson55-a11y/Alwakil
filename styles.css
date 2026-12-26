@@ -891,6 +891,8 @@ body.ftue-open .skip-link{display:none}
 .server-task-bar{flex:1;margin-top:0}
 .server-task-result{margin-top:12px;background:var(--surface);border:1px solid var(--border);
   border-radius:16px;padding:13px 15px}
+.server-task-result-body{margin-top:7px;color:var(--text);font-size:14.5px;line-height:1.75;overflow-wrap:anywhere}
+.server-task-result-body p{margin:0 0 7px}
 .server-task-result p{margin:7px 0 0;color:var(--text);font-size:14.5px;line-height:1.75;
   white-space:pre-wrap;overflow-wrap:anywhere}
 .server-task-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}

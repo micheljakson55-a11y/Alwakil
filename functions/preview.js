@@ -27,7 +27,7 @@ const HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fteen preview</title>
 <style>html,body{margin:0;height:100%;background:#fff}</style>
-</head><body><script src="/preview.js?v=81"></script></body></html>`;
+</head><body><script src="/preview.js?v=82"></script></body></html>`;
 
 export function onRequest(context) {
   if (context.request.method !== "GET" && context.request.method !== "HEAD") {

@@ -79,7 +79,7 @@ test("task display state: running/approval/partial/failed/completed", () => {
 test("task actions mirror the backend state machine exactly", () => {
   // functions/_db.js TRANSITIONS + clarifyTask.
   assert.deepEqual(core.taskActionsFor({ status: "waiting" }),
-    ["approve", "pause", "clarify", "cancel"]);
+    ["approve", "reject", "pause", "clarify", "cancel"]);
   assert.deepEqual(core.taskActionsFor({ status: "running" }),
     ["pause", "clarify", "cancel"]);
   assert.deepEqual(core.taskActionsFor({ status: "pending" }),
@@ -345,7 +345,7 @@ test("isolated preview shell: own CSP, nested sandbox, no app origin", async () 
 
 test("cancelled/paused task card names its state, no approval UI (Hark #41)", () => {
   const app = read("app.js"), i18n = read("i18n.js");
-  assert.match(app, /task\.status === "cancelled" \? t\("taskCancelledNote"\)/);
+  assert.match(app, /task\.status === "cancelled"\s*\n?\s*\? t\(task\.rejected \? "taskRejectedNote" : "taskCancelledNote"\)/);
   assert.match(app, /task\.status === "paused" \? t\("taskPaused"\)/);
   assert.match(app, /task\.decisionCard && task\.status !== "cancelled"/);
   assert.equal(i18n.split("taskCancelledNote:").length - 1, 2);

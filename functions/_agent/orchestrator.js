@@ -690,6 +690,7 @@ export async function runAgent(opts = {}) {
     maxToolCalls,
     toolNames: declarations.map((d) => d.name),
     fileDeliverable: createFileDeclared ? fileDeliverable : null,
+    approvedAction: projectContext?.taskApproved === true,
   });
   const history = prepareHistory(messages);
   const historyMessages = history.messages;

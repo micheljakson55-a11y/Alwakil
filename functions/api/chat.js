@@ -134,6 +134,7 @@ import {
 } from "../_tools/index.js";
 import { runAgent } from "../_agent/index.js";
 import { loadTaskApprovalExecution } from "../_tools/approval-requests.js";
+import { APPROVED_ACTION_BLOCK } from "../_agent/prompt.js";
 import { sanitizeFinalText, verifyArtifact } from "../_agent/quality.js";
 import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
@@ -2028,7 +2029,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   // explicitly named in the user's own request/objective. Body/model
   // fields cannot create it; absent approval means no connector read.
   let connectorContext = null;
-  if (googleConfig(env, request.url).configured) {
+  let googleAccountLinked = false;
+  const googleConfigured = googleConfig(env, request.url).configured;
+  if (googleConfigured) {
     const rawRequest = lastUserMessage(parsed.messages);
     const objective = parsed.background
       ? (rawRequest.match(/Objective:\n([\s\S]*?)(?:\n\nUser clarifications|\n\nPlan:|$)/)?.[1] || "")
@@ -2047,6 +2050,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
           env, bearerToken(request)).catch(() => null);
         accountUserId = account?.id || "";
       }
+      googleAccountLinked = Boolean(accountUserId);
       if (accountUserId) {
         // Sensitive writes (send/delete/edit) only inside the gated
         // step the user approved; foreground explicit requests cover
@@ -2082,6 +2086,27 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const verifiedUserId = parsed.background && worker ? String(projectContext?.ownerId||"").replace(/^guest:/,"") : session?.gid || null;
   const approvalContext = parsed.background && worker && projectContext?.taskId && verifiedUserId
     ? await loadTaskApprovalExecution(env.FATEEN_KV, projectContext.taskId, verifiedUserId).catch(()=>null) : null;
+  // Hark #70: an approved email send for a guest (no linked account,
+  // so no Gmail tool can exist) ends deterministically and honestly
+  // instead of the model re-refusing for "missing approval" or the
+  // step hanging. Only the server-verified gated step reaches here.
+  if (parsed.background && worker && projectContext?.taskApproved &&
+      !googleAccountLinked &&
+      !connectorContext?.sensitiveServices?.includes("gmail")) {
+    const rawStep = lastUserMessage(parsed.messages);
+    const objective = rawStep.match(/Objective:\n([\s\S]*?)(?:\n\nUser clarifications|\n\nPlan:|$)/)?.[1] || "";
+    const emailSend = /(?:\bsend\b[^.\n]{0,60}\b(?:e-?mail|mail|gmail)\b|(?:أرسل|ارسل|ابعث)[^.\n]{0,50}(?:إيميل|ايميل|بريد|جيميل))/i.test(objective);
+    if (emailSend) {
+      const arabic = /[\u0600-\u06FF]/.test(objective);
+      log.set({ mode: "approval_terminal", provider: "fteen-approval" });
+      return jsonResponse({
+        text: arabic
+          ? "لم يُرسل البريد: Gmail غير مربوط بحسابك. سجّل الدخول واربط Gmail ثم أعد المحاولة."
+          : "The email was not sent: Gmail isn't connected to your account. Sign in, connect Gmail, then try again.",
+        model: null, provider: "fteen-approval", stopReason: "completed",
+      });
+    }
+  }
   const hasAttachments = parsed.attachments.length > 0;
   // V5 routing. A background step message names its specialist
   // explicitly ("Specialist: research. …"); honour that over keywords.
@@ -2286,7 +2311,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
 
   const adapterOpts = {
     env,
-    systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)),
+    systemPrompt: buildSystemPrompt(parsed.memory, env, agentEnabled, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)) +
+      (projectContext?.taskApproved ? `\n${APPROVED_ACTION_BLOCK}` : ""),
     // Plain routes get a char-budgeted history from the FIRST
     // provider: an unbounded 50-turn main chat blew Groq's free
     // TPM/context and every route failed identically. The agent
@@ -2311,6 +2337,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const plainOpts = {
     ...adapterOpts,
     systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)) +
+      (projectContext?.taskApproved ? `\n${APPROVED_ACTION_BLOCK}` : "") +
       (isExplicitReminderRequest(parsed.messages)
         ? `\n${REMINDER_PLAIN_BLOCK}` : "") +
       (fileDeliverable

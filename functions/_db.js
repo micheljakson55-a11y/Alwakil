@@ -987,6 +987,14 @@ const TRANSITIONS = {
     from: ["awaiting_approval"],
     apply: () => ({ status: "approved" }), // record added in transitionTask
   },
+  // Hark #70: the decision card needs the approve/reject pair.
+  // Reject ends the task terminally as rejected (cancelled status +
+  // rejected flag so the UI names it «رُفضت», nothing executed).
+  reject: {
+    from: ["awaiting_approval"],
+    apply: () => ({ status: "cancelled", cancelledAt: nowIso(),
+      rejected: true, rejectedAt: nowIso(), approval: null }),
+  },
 };
 export const TASK_ACTIONS = [...Object.keys(TRANSITIONS), "clarify"];
 
@@ -1052,7 +1060,7 @@ export async function transitionTask(env, user, id, action, note) {
   if (next.pausedFrom === null) delete next.pausedFrom;
   if (next.error === null) delete next.error;
   await kvPutJson(kv, taskKey(user, id), next);
-  if (action === "cancel" || action === "pause" || action === "resume") {
+  if (action === "cancel" || action === "reject" || action === "pause" || action === "resume") {
     // Single-writer control record (see taskControlKey). Resume
     // replaces a cancel/pause so the worker may claim again.
     await kv.put(taskControlKey(user, id), JSON.stringify({ action, at: nowIso() }),
