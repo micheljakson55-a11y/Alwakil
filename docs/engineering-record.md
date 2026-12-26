@@ -408,3 +408,25 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining: #70 approval honoured, #72 memory store, PR #81
   (Hark #73, needs rebase over v79-v81 + stamp), #34 slice 2.
   Hark retest #69 reminders + search.
+
+## Cycle 2026-12-26 04:32 +03 (Glint autonomous) — approval honoured (#70, v82)
+- Discovered: root cause confirmed — idempotency.js verifies
+  taskApproved and chat.js sets sensitiveServices, but no prompt
+  (agent guide, plain fallback, worker step message) told the model
+  consent was given, so its consent rule refused the approved email
+  («لم تُمنح هذه الموافقة بعد»). No reject transition existed; Tasks
+  panel result was raw markdown; approval copy survived approval.
+- Changed: APPROVED_ACTION_BLOCK (prompt.js) wired from verified
+  taskApproved into orchestrator guide + chat adapter/plain prompts;
+  worker step messages carry approval status on every step after the
+  recorded approval; approved guest email-send ends deterministically
+  «لم يُرسل البريد: Gmail غير مربوط…» (en equivalent) with no model
+  call; reject transition (awaiting_approval → cancelled+rejected,
+  control record holds worker) with «رفض»/Reject button and
+  «رُفضت — لم يُنفَّذ شيء» label; Tasks-panel result renders escaped
+  markdown; stale approval copy suppressed once task leaves approval.
+- Verified: tests/approval-honoured.test.mjs (guide gating, worker
+  step context ar/en steps, reject state machine + control hold,
+  wiring/UI guards); full suite/check counts in PR. Points disabled.
+- Remaining: #72 memory store, PR #81 (Hark #73, rebase+stamp),
+  #34 slice 2. Hark retest #70 ar/en guest email + reject.
