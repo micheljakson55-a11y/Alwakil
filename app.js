@@ -1565,7 +1565,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=87";
+        frame.src = "/preview?v=88";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -3430,8 +3430,8 @@
 
   /* ---------------- chat request ---------------- */
   function memoryHint() {
-    var parts = ["You are Fteen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done."];
-    if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; use it naturally when introducing yourself, while Fteen remains the product/agent.");
+    var parts = ["You are Fteen (فطين), the user's AI agent and companion. Focus on helping them think, plan, and get things done. Do not introduce yourself or open a reply with your name unless the user explicitly asks who you are."];
+    if (prefs.companionName) parts.push("Your companion name chosen by the user is " + prefs.companionName.replace(/[\u0000-\u001f]/g, " ") + "; that is your one name in this conversation — never call yourself Fteen or any other name.");
     if (prefs.memories.length) parts.push("What you remember about the user (use naturally, never recite as a list unless asked): " +
       prefs.memories.slice(0, 20).map(function (m) { return m.text.replace(/[\u0000-\u001f]/g, " "); }).join("; ") + ".");
     if(prefs.addressing==="female")parts.push("Address the user in Arabic with feminine grammar.");
@@ -3445,8 +3445,7 @@
       formal: "Reply in a formal, professional tone."
     };
     if (styles[prefs.memoryStyle]) parts.push(styles[prefs.memoryStyle]);
-    parts.push(prefs.lang === "ar" ? "Prefer replying in Arabic unless the user writes in another language."
-                                  : "Prefer replying in English unless the user writes in another language.");
+    parts.push("Reply in the language of the user's latest message, even if it differs from earlier messages or the interface language (" + (prefs.lang === "ar" ? "Arabic" : "English") + " interface is only the fallback when the latest message's language is unclear).");
     return parts.join(" ");
   }
 
