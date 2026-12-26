@@ -116,6 +116,9 @@ import { consumeCheckpoint } from "../_agent/continuation-store.js";
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
 import { routeAgentModel } from "../_agent/model-routing.js";
 import { enrichPlainOptsWithSearch } from "../_agent/search-fallback.js";
+import {
+  isExplicitReminderRequest, REMINDER_PLAIN_BLOCK, tryCreateReminder,
+} from "../_agent/reminder-fallback.js";
 import { shipLogLine } from "../_security/log-sink.js";
 import {
   DEFAULT_MODEL,
@@ -2308,6 +2311,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   const plainOpts = {
     ...adapterOpts,
     systemPrompt: buildSystemPrompt(parsed.memory, env, false, savedMemories, classification, parsed.timezone, lastUserMessage(parsed.messages)) +
+      (isExplicitReminderRequest(parsed.messages)
+        ? `\n${REMINDER_PLAIN_BLOCK}` : "") +
       (fileDeliverable
         ? "\n- Server file packaging: this request is a file deliverable. Return the complete deliverable in ONE fenced code block (```html for a game/website/app, with inline CSS/JS; ```markdown for a report/document; the asked format's language otherwise). The server packages that block into a downloadable file for the user, so do not say you cannot create files, do not invent a download link, and keep any prose outside the block to one short line."
         : ""),
@@ -2330,6 +2335,42 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     }).catch(() => null);
     return plainSearchPromise;
   };
+
+  // Hark #69 (reminders): a high-confidence explicit reminder is
+  // created deterministically in KV before any model runs, so the
+  // tool-less plain route can never answer «لا أملك أداة جدولة»
+  // and agent quota is never burned on a parseable request. An
+  // explicit-but-unsettled request gets an honest clarification
+  // only when no agent route can try to parse it; otherwise the
+  // agent (and, on pre-tool failure, the plain block above) owns it.
+  if (!parsed.background && !hasAttachments &&
+      isExplicitReminderRequest(parsed.messages)) {
+    const reminder = await tryCreateReminder({
+      env, messages: parsed.messages,
+      ownerId: scheduleContext?.ownerId || session?.gid || null,
+      timezone: parsed.timezone,
+    }).catch(() => null);
+    if (reminder && (!reminder.clarification || !agentEnabled)) {
+      log.set({ mode: reminder.clarification
+        ? "reminder_clarification" : "reminder",
+        provider: "fteen-schedules", stream: parsed.stream });
+      const billingInfo = billing ? await billing.settle(1) : null;
+      if (parsed.stream) {
+        return sseFromBuffered(
+          reminder.schedule
+            ? [{ type: "schedule", schedule: reminder.schedule,
+                 deduped: reminder.deduped }]
+            : [],
+          reminder.text, null, billingInfo);
+      }
+      return jsonResponse({
+        text: reminder.text, model: null, provider: "fteen-schedules",
+        ...(reminder.schedule ? { schedule: reminder.schedule,
+          deduped: reminder.deduped } : {}),
+        ...(billingInfo ? { billing: billingInfo } : {}),
+      });
+    }
+  }
 
   // With attachments there is no fallback provider, so a retryable
   // Gemini failure is reported honestly as file analysis being down

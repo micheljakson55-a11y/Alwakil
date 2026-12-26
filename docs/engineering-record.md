@@ -384,3 +384,27 @@ backlog #4 (continuation) unless Hark severity reorders it.
   full suite/check counts in PR. Points stay disabled.
 - Remaining: #69 reminders on plain route, #70 approval honoured,
   #72 memory store, PR #81 merge+stamp, #34 slice 2. Hark retest #69.
+
+## Cycle 2026-12-26 04:25 +03 (Glint autonomous) — reminders never refuse (#69 second half, v81)
+- Discovered: v80 plain-route search live (health ok, sw v80,
+  pointsDisabled). #69 remainder: explicit reminders on the
+  tool-less plain route answered «لا أملك أداة جدولة» (2/2).
+- Changed: `functions/_agent/reminder-fallback.js` — high-confidence
+  explicit reminder (ar/en: tomorrow/today/weekday/relative,
+  clock+meridiem incl. Arabic digits/word hours, daily/weekly/
+  monthly, consent follow-up «أوافق، اضبط التذكير») created
+  deterministically in KV before any model runs, owner =
+  server-verified session/schedule context, deterministic
+  clientRequestId dedupes retries; confirmation names title,
+  local time, timezone, «القادمة», in-app (not push) notification.
+  Explicit-but-unsettled (missing/past time, missing title) gets an
+  honest clarification on the plain route; plain prompt carries a
+  never-claim-no-scheduling-tool block for agent pre-tool failure.
+  Agent still owns phrasing the parser cannot settle.
+- Verified: tests/reminder-fallback.test.mjs (Hark acceptance
+  prompts ar/en, digits/evening/recurrence/relative/weekday,
+  clarification, consent, KV create+dedupe, wiring order);
+  full suite/check counts in PR. Points stay disabled.
+- Remaining: #70 approval honoured, #72 memory store, PR #81
+  (Hark #73, needs rebase over v79-v81 + stamp), #34 slice 2.
+  Hark retest #69 reminders + search.
