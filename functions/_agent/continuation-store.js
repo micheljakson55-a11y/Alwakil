@@ -1,7 +1,9 @@
-// KV checkpoint store for resumable foreground runs (Hark #28 wiring).
+// KV checkpoint store for resumable runs (Hark #28 wiring; foreground
+// «كمّل» and background worker continuation steps share this store).
 //
 // One owner-scoped KV record per partial task:
-//   ckpt:<ownerId>:<taskId> -> { meta, contents, ledger }  (TTL 1 h)
+//   ckpt:<ownerId>:<taskId> -> { meta, contents, ledger }
+//   (TTL 1 h foreground, 24 h background queue pickup)
 // `contents` is the exact model contents array (tool results included)
 // at the point the run stopped; `ledger` is the completed-call
 // signatures the resumed run restores into its duplicate guard. The
@@ -26,7 +28,6 @@
 //     problem never fails the run that produced the partial answer.
 
 import {
-  CHECKPOINT_TTL_MS,
   buildCheckpointMeta,
   validateCheckpointMeta,
 } from "./continuation.js";
@@ -133,7 +134,7 @@ function sanitizeLedger(ledger, { keepResponses = true } = {}) {
 // unconfigured (no KV/secret/owner), ineligible (meta rules), or
 // oversized — the partial answer still returns, just without a token.
 export async function saveCheckpoint({
-  env, ownerId, taskId, stopReason, used, contents, ledger, nowMs,
+  env, ownerId, taskId, stopReason, used, contents, ledger, nowMs, ttlMs,
 } = {}) {
   try {
     if (!continuationEnabled(env)) return null;
@@ -150,6 +151,7 @@ export async function saveCheckpoint({
       taskId, ownerId, stopReason, used,
       contentsRef: key, contentsSha256,
       nowMs: Number.isFinite(nowMs) ? nowMs : Date.now(),
+      ttlMs,
     });
     if (!meta) return null;
     let record = { meta, contents: cleanContents, ledger: sanitizeLedger(ledger) };
@@ -162,7 +164,8 @@ export async function saveCheckpoint({
       if (enc.encode(serialized).length > CHECKPOINT_MAX_BYTES) return null;
     }
     await kv.put(key, serialized, {
-      expirationTtl: Math.ceil(CHECKPOINT_TTL_MS / 1000),
+      expirationTtl: Math.max(60,
+        Math.ceil((meta.expiresAtMs - Date.now()) / 1000)),
     });
     const token = await signToken(secret, {
       v: 1, kind: TOKEN_KIND, taskId: String(taskId),
