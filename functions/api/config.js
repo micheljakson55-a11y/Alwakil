@@ -51,6 +51,7 @@ export function publicConfig(env) {
     aiProviders: publicProviderConfig(env),
     // Provider names only, never keys: lets QA verify the search chain live.
     search: publicSearchConfig(env),
+    taskRuntime: env?.TASK_RUNTIME === "do" && env?.TASK_RUNNER ? "do" : "kv",
     ownerDashboard: ownerDashboardConfigured(env),
     agent: { skills: SKILL_PACKS.map(x=>({id:x.id,version:x.version})), mcp: mcpClientStatus(env), memorySubstrate: memorySubstrate(env), secondToolEngine: toolEngineRoutes(env).length>0, subagents: {enabled:true,maxParallel:3,maxDepth:1} },
   };
