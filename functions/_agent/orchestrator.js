@@ -2622,6 +2622,14 @@ export async function runAgent(opts = {}) {
               language: fileDeliverable.language,
               strippedText: rescue.strippedText,
             });
+            // Hark #74: a complete deliverable packaged from the
+            // fallback provider's full text is complete — the
+            // provider_fallback partial label described the route,
+            // not missing work. Truncated text stays partial.
+            if (stopReason === "provider_fallback" && !task.truncated) {
+              stopReason = null;
+              if (task.stopReason === "provider_fallback") task.stopReason = null;
+            }
           }
         } else if (rescue && artifacts.length > 0 &&
                    rescue.source !== "whole-text") {
