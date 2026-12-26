@@ -1431,7 +1431,8 @@ export async function runAgent(opts = {}) {
       if (/approval/.test(err?.code||"") && inv.prepared.approvalRequest && env?.FATEEN_KV && toolGate.userId) {
         try {
           const exactArgs = inv.prepared.approvalRequest.args || inv.args;
-          const req = await createApprovalRequest(env.FATEEN_KV,{userId:toolGate.userId,tool:inv.name,args:exactArgs,summary:inv.prepared.approvalRequest.summary||inv.name,taskId:projectContext?.taskId||null});
+          const ar0 = /[\u0600-\u06FF]/.test(JSON.stringify(messages || []));
+          const req = await createApprovalRequest(env.FATEEN_KV,{userId:toolGate.userId,tool:inv.name,args:exactArgs,summary:describeApproval(inv.name, exactArgs, ar0 ? "ar" : "en"),taskId:projectContext?.taskId||null});
           task.approvalRequest = req;
           emit({event:"approval",status:"pending",request:req});
           // «يحتاج قرارك»: the approval renders as a decision card
