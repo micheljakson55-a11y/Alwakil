@@ -637,8 +637,22 @@ function backgroundTaskSnapshot(task, classification, ackText) {
 // out, or KV unavailable/failed — foreground is always the fallback,
 // never an error for a request chat could have answered directly).
 async function maybeCreateBackgroundTask(env, parsed, classification) {
-  if (!classification.background || !parsed.guestId || !parsed.agent) return null;
-  if (!isStorageConfigured(env)) return null;
+  const explicitBackground = Array.isArray(classification.reasons) &&
+    classification.reasons.includes("explicit_background");
+  if (!classification.background || !parsed.guestId || !parsed.agent ||
+      !isStorageConfigured(env)) {
+    // The user explicitly asked for background execution: never
+    // silently answer in the foreground as if a task existed
+    // (Hark #71). Implicit complex work still falls through.
+    if (classification.background && explicitBackground) {
+      const arabic = classification.language === "ar";
+      return jsonResponse({ error: { code: "background_unavailable",
+        message: arabic
+          ? "تعذّر بدء المهمة في الخلفية الآن. لم يُنفَّذ شيء، أعد المحاولة بعد قليل."
+          : "The background task could not be started right now. Nothing was executed; please retry shortly." } }, 503);
+    }
+    return null;
+  }
   const request = lastUserMessage(parsed.messages);
   const lastUserIndex = parsed.messages.map((m) => m.role).lastIndexOf("user");
   const context = parsed.messages.slice(0, lastUserIndex).slice(-6)
@@ -676,7 +690,15 @@ async function maybeCreateBackgroundTask(env, parsed, classification) {
       },
     });
   } catch {
-    // Consequential work must never fall through to foreground.
+    // Consequential or explicitly-background work must never fall
+    // through to foreground pretending to be a task (Hark #71).
+    if (explicitBackground && !classification.requiresApproval) {
+      const arabic = classification.language === "ar";
+      return jsonResponse({ error: { code: "background_unavailable",
+        message: arabic
+          ? "تعذّر بدء المهمة في الخلفية الآن. لم يُنفَّذ شيء، أعد المحاولة بعد قليل."
+          : "The background task could not be started right now. Nothing was executed; please retry shortly." } }, 503);
+    }
     if (classification.requiresApproval) {
       return jsonResponse({ error: { code: "approval_unavailable",
         message: "This action needs approval, but approval storage is unavailable. Nothing was executed." } }, 503);
@@ -2155,8 +2177,9 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     ? null
     : await maybeCreateBackgroundTask(env, parsed, classification);
   if (backgroundAck) {
-    log.set({ mode: "background_task", stream: false });
-    if (billing) await billing.settle(billing.estimate.points);
+    const failed = backgroundAck.status >= 400;
+    log.set({ mode: failed ? "background_unavailable" : "background_task", stream: false });
+    if (billing) await billing.settle(failed ? 0 : billing.estimate.points);
     return backgroundAck;
   }
   // Classification wanted background but it fell through to the
