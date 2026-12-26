@@ -572,3 +572,29 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining #78: save latency (~5–10s «جارٍ الإضافة…») is server/KV
   bound, error path already exists; recheck on Hark retest.
   Next: #79 memory-clear recall, #80 tasks dialog, #82 fallback search.
+
+## Cycle 2026-12-26 05:45 +03 (Glint autonomous) — tasks dialog one list (#80, v92)
+- Discovered: base v91 (b71cd78). Tasks dialog rendered two lists:
+  server background tasks plus a local device history that only
+  foreground tool tasks write (upsertTaskHistory), so it stayed
+  «لا مهام بعد…» after background tasks ran. closePanels returned
+  to the underlying view (e.g. connectors) with its stale header;
+  pause/clarify/cancel aria-labels repeated the whole request;
+  panel cards had no explicit status label in the UI language.
+- Changed: ONE merged list — visible server tasks + local entries
+  not already present (deduped by id, newest first; foreground
+  mirrors stay out, their local entry still shows; local data and
+  detail/delete path untouched, nothing wiped). Closing the tasks
+  dialog lands on Chat (setView + syncViewChrome; settings
+  returnTo preserved). Task title once as card heading (h4,
+  screen-reader-only inline); buttons/clarify input use short
+  names («إيقاف مؤقت»/«إلغاء المهمة») + aria-describedby to the
+  heading; local row open name from content, delete short +
+  describedby. Panel status line via t(displayState.labelKey),
+  re-rendered on language switch (applyI18n). Stamp v92.
+- Verified: tests/tasks-dialog-80.test.mjs 5/5; full suite/check/
+  check:tests + screenshots in PR. Points stay disabled.
+- Remaining: #39 decision-card fields, #34 slice 3 (TASK_RUNNER
+  binding), #82 fallback search. Hark retest #80: one list after
+  background tasks; open from connectors → close lands on Chat;
+  button names short; switch language → status labels follow.

@@ -587,8 +587,9 @@ test("agent task visibility: SSE task/artifact, card, cancel, downloads, history
   assert.match(app, /function renderTaskHistory/);
   assert.match(app, /function deleteTaskHistory/);
   assert.match(app, /MAX_TASK_HISTORY = 50/);
-  for (const id of ["panelTaskList", "taskDetail", "tasksPanel"])
+  for (const id of ["taskDetail", "tasksPanel"])
     assert.ok(html.includes(`id="${id}"`), `missing ${id}`);
+  assert.ok(!html.includes('id="panelTaskList"'), "one task list only (#80)");
   assert.ok(!html.includes('id="sidebarTaskList"'), "no clutter history in sidebar");
   assert.ok(!html.includes('id="settingsTaskList"'), "no duplicate history in settings");
   assert.match(app, /tasks: taskHistory/); // export carries history
@@ -635,15 +636,14 @@ test("settings: grouped rows, focused pages, no model picker or filler", async (
 
 test("V4 task center + memory sync + guestId in chat", async () => {
   const html = read("index.html"), css = read("styles.css"), app = read("app.js");
-  // task center lives in the existing tasksPanel: create form + server
-  // list above the local history, which stays intact
+  // task center lives in the existing tasksPanel: create form + ONE
+  // merged list (server + local deduped, #80)
   const panel = html.slice(html.indexOf('id="tasksPanel"'), html.indexOf('id="profilePanel"'));
   for (const id of ["bgTaskForm", "bgTaskInput", "bgTaskBtn", "serverTaskList",
-    "serverTaskNote", "panelTaskList", "taskDetail"])
+    "serverTaskNote", "taskDetail"])
     assert.ok(panel.includes(`id="${id}"`), `tasksPanel ${id}`);
+  assert.ok(!panel.includes('id="panelTaskList"'), "no second local list (#80)");
   assert.ok(panel.indexOf('id="bgTaskForm"') < panel.indexOf('id="serverTaskList"'));
-  assert.ok(panel.indexOf('id="serverTaskList"') < panel.indexOf('id="panelTaskList"'),
-    "server tasks above local history");
   assert.match(panel, /data-i18n="taskCenter"/);
   // server list fetch keyed by the existing guest identity + polling
   // while nonterminal even with the panel closed (V5)

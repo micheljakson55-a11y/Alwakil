@@ -56,7 +56,7 @@
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote",
    "clearMemoryBtn","clearChatsBtn","exportBtn","importBtn","importInput","clearAllBtn",
-   "dataNote","panelTaskList","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","installBtn","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
+   "dataNote","taskDetail","bgTaskForm","bgTaskInput","bgTaskBtn","serverTaskList","serverTaskNote","memorySyncNote","installBtn","smartBanner","smartBannerClose","smartBannerSub","smartBannerBtn","smartBannerHelp","offlineBanner","updateBanner","updateBtn",
    "updateDismiss","errorBanner","errorReload","errorDismiss","profileName","profileAvatar","sidebarPlan","billingBalance","planGrid","pointsCosts","checkoutNote",
    "sidebarProfileName","sidebarAvatar","guestId","guestSince","composerWrap","bottomNav","ideasView","goalsView","schedulesView","libraryView","connectorsView","ideasContent","goalsContent","schedulesContent","libraryContent","connectorsContent","edgeSwipe","sidebarPin","timezoneSelect","skipLink","viewAnnouncer","navChatBtn","ftue","ftueName","ftueLang","ftueStyle","ftueLegalText","logoutGuestBtn","replayIntroBtn","landingLegalText","ftueReturnBtn","deleteServerBtn","serverDataNote","feedbackInput","feedbackBtn","feedbackNote"].forEach(function (id) { els[id] = $(id); });
 
@@ -1581,7 +1581,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=91";
+        frame.src = "/preview?v=92";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1841,7 +1841,12 @@
     var needsAttention = display.state === "approval" || display.state === "partial" ||
       task.status === "error" || task.status === "paused" ||
       task.status === "cancelled";
-    if (!terminal || needsAttention) {
+    /* In the panel the status line above the card already names
+       paused/cancelled/partial — don't say it twice (#80). */
+    var panelStatusDup = opts && opts.panel &&
+      (task.status === "paused" || task.status === "cancelled" ||
+       display.state === "partial");
+    if ((!terminal || needsAttention) && !panelStatusDup) {
       var line = document.createElement("div");
       line.className = "task-progress-row";
       var mark = document.createElement("span");
@@ -2012,6 +2017,7 @@
 
   /* Task history: persisted on this device, newest first, capped. */
   var selectedTaskId = null;
+  var taskHeadingSeq = 0; /* unique aria-describedby targets per rendered card */
   var taskHistory = (function () {
     var raw = loadJSON(TASKS_KEY, []);
     if (!Array.isArray(raw)) return [];
@@ -2072,11 +2078,13 @@
       (entry.id === selectedTaskId ? " is-selected" : "");
     var open = document.createElement("button");
     open.type = "button"; open.className = "task-history-open";
-    open.setAttribute("aria-label", t("taskView") + ": " + taskEntryTitle(entry));
+    /* Accessible name comes from the row content (title + status);
+       no verbose aria-label repeating the whole request (#80). */
     var dot = document.createElement("span");
     dot.className = "task-status-dot is-" + entry.status; dot.setAttribute("aria-hidden", "true");
     var meta = document.createElement("span"); meta.className = "task-history-meta";
     var title = document.createElement("strong"); title.textContent = taskEntryTitle(entry); title.dir = "auto";
+    title.id = "task-heading-" + (++taskHeadingSeq);
     var sub = document.createElement("small");
     sub.textContent = t(taskStatusKey(entry.status)) + " · " + taskDateLabel(entry.updatedAt);
     meta.append(title, sub);
@@ -2089,7 +2097,8 @@
     });
     var del = document.createElement("button");
     del.type = "button"; del.className = "task-history-del";
-    del.setAttribute("aria-label", t("taskDelete") + ": " + taskEntryTitle(entry));
+    del.setAttribute("aria-label", t("taskDelete"));
+    del.setAttribute("aria-describedby", title.id);
     del.title = t("taskDelete");
     del.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
     del.addEventListener("click", function () {
@@ -2099,22 +2108,12 @@
     return row;
   }
   function renderTaskHistory() {
-    [[els.sidebarTaskList, 5], [els.settingsTaskList, MAX_TASK_HISTORY],
-     [els.panelTaskList, MAX_TASK_HISTORY]].forEach(function (pair) {
-      var box = pair[0];
-      if (!box) return;
-      box.textContent = "";
-      if (!taskHistory.length) {
-        var empty = document.createElement("p"); empty.className = "task-history-empty";
-        empty.textContent = t("taskHistoryEmpty"); box.appendChild(empty);
-        return;
-      }
-      taskHistory.slice(0, pair[1]).forEach(function (entry) {
-        box.appendChild(buildTaskHistoryRow(entry));
-      });
-    });
-    if (els.tasksViewAllBtn) els.tasksViewAllBtn.hidden = taskHistory.length <= 5;
-    if (els.clearTasksBtn) els.clearTasksBtn.disabled = !taskHistory.length;
+    /* ONE task list (#80): local device entries merge into the
+       server list in renderServerTasks (deduped by id); this only
+       renders the selected local entry's detail below that list.
+       Local data itself is untouched — nothing is wiped. */
+    if (typeof serverTasks !== "undefined" && Array.isArray(serverTasks))
+      renderServerTasks(true);
     if (!els.taskDetail) return;
     els.taskDetail.textContent = "";
     var selected = null;
@@ -2324,7 +2323,30 @@
     var wrap = document.createElement("div");
     wrap.className = "server-task" + (inline ? " is-inline" : "");
     wrap.dataset.backgroundTaskId = task.id;
-    wrap.appendChild(buildTaskCard(task, task.artifacts, { streaming: false }));
+    /* Task title once, as the card heading (#80); action buttons
+       point here with aria-describedby instead of repeating the
+       whole request in every accessible name. Inline in chat the
+       heading is screen-reader-only (the message is the context). */
+    var heading = document.createElement("h4");
+    heading.className = "server-task-title" + (inline ? " visually-hidden" : "");
+    heading.id = "task-heading-" + (++taskHeadingSeq);
+    heading.dir = "auto";
+    heading.textContent = task.title || task.prompt || t("taskUntitled");
+    wrap.appendChild(heading);
+    if (!inline) {
+      /* Status label always in the current UI language; it
+         re-renders on language switch via applyI18n. Task content
+         (title/result) may stay in its own language. */
+      var statusLine = document.createElement("p");
+      statusLine.className = "server-task-status";
+      var displayState = CORE ? CORE.taskDisplayState(task, task.artifacts)
+        : { labelKey: taskStatusKey(task.status) };
+      statusLine.textContent = t(displayState.labelKey) + " · " +
+        taskDateLabel(task.updatedAt);
+      wrap.appendChild(statusLine);
+    }
+    wrap.appendChild(buildTaskCard(task, task.artifacts,
+      { streaming: false, panel: !inline }));
     /* Progress bar + label live on the card itself (inline and panel);
        inline, the result is the message body — no duplicate blocks. */
     if (!inline && task.result && task.result !== task.message) {
@@ -2351,7 +2373,7 @@
           : action === "clarify" ? "taskClarify" : "taskCancel");
         btn.disabled = !!serverTaskActionPending[task.id];
         btn.dataset.taskAction = action;
-        btn.setAttribute("aria-label", btn.textContent + ": " + (task.title || t("taskUntitled")));
+        btn.setAttribute("aria-describedby", heading.id);
         if (action === "clarify") {
           btn.setAttribute("aria-expanded", clarifyOpen[task.id] ? "true" : "false");
           btn.addEventListener("click", function () {
@@ -2376,8 +2398,8 @@
         input.maxLength = 1000; /* backend clarification cap */
         input.dir = "auto";
         input.placeholder = t("taskClarifyPlaceholder");
-        input.setAttribute("aria-label", t("taskClarify") + ": " +
-          (task.title || t("taskUntitled")));
+        input.setAttribute("aria-label", t("taskClarify"));
+        input.setAttribute("aria-describedby", heading.id);
         input.dataset.clarifyInput = task.id;
         input.value = clarifyDrafts[task.id] || "";
         input.addEventListener("input", function () {
@@ -2401,11 +2423,6 @@
         wrap.appendChild(form);
       }
     }
-    if (!inline) {
-      var when = document.createElement("p"); when.className = "server-task-when";
-      when.textContent = t("taskUpdated") + ": " + taskDateLabel(task.updatedAt);
-      wrap.appendChild(when);
-    }
     return wrap;
   }
   function renderServerTasks(force) {
@@ -2418,32 +2435,45 @@
         return [task.id, task.status, task.progressPct, task.updatedAt,
           task.message, task.result, task.steps, task.artifacts.length,
           !!serverTaskActionPending[task.id]];
-      }));
+      })) + "|" + JSON.stringify((typeof taskHistory !== "undefined"
+        ? taskHistory : []).map(function (entry) {
+          return [entry.id, entry.status, entry.updatedAt,
+            entry.id === selectedTaskId];
+        }));
     if (!force && sig === serverTaskRenderSig) return;
     serverTaskRenderSig = sig;
     els.serverTaskList.textContent = "";
-    if (!serverTasks.length) {
+    /* ONE list (#80): visible server tasks + local device entries
+       that are not already there, newest first. Foreground mirrors
+       (background === false) stay out of the panel (Hark #42/#45);
+       their local history entry still shows. Local entries keep
+       their detail/delete path; nothing local is wiped. */
+    var visibleServer = serverTasks.filter(function (task) {
+      return task.background !== false;
+    });
+    var serverIds = {};
+    visibleServer.forEach(function (task) { serverIds[task.id] = true; });
+    var merged = visibleServer.map(function (task) {
+      return { task: task, local: false };
+    }).concat((typeof taskHistory !== "undefined" ? taskHistory : [])
+      .filter(function (entry) { return !serverIds[entry.id]; })
+      .map(function (entry) { return { task: entry, local: true }; }))
+      .sort(function (a, b) {
+        return (b.task.updatedAt || 0) - (a.task.updatedAt || 0);
+      });
+    if (!merged.length) {
       if (serverTasksState === "ok") {
-        var empty = document.createElement("p"); empty.className = "task-history-empty";
+        var empty = document.createElement("p");
+        empty.className = "task-history-empty";
         empty.textContent = t("taskServerEmpty");
         els.serverTaskList.appendChild(empty);
       }
       return;
     }
-    /* Foreground mirrors are chat history, not tasks (Hark #42/#45):
-       keep them out of the panel; they stay in serverTasks so sync
-       can prune duplicates they caused. */
-    var visibleTasks = serverTasks.filter(function (task) {
-      return task.background !== false;
+    merged.forEach(function (item) {
+      els.serverTaskList.appendChild(item.local
+        ? buildTaskHistoryRow(item.task) : buildServerTask(item.task));
     });
-    if (!visibleTasks.length && serverTasksState === "ok") {
-      var emptyVisible = document.createElement("p");
-      emptyVisible.className = "task-history-empty";
-      emptyVisible.textContent = t("taskServerEmpty");
-      els.serverTaskList.appendChild(emptyVisible);
-      return;
-    }
-    visibleTasks.forEach(function (task) { els.serverTaskList.appendChild(buildServerTask(task)); });
   }
   /* ---- merge server tasks into the ONE main conversation ----
      Eligible: metadata.source "chat", conversationId "main", or legacy
@@ -5324,6 +5354,7 @@
       return;
     }
     stopServerTaskPolling();
+    var closingPanelId = openPanelId;
     var wasOpen = !!openPanelId;
     document.querySelectorAll(".panel-backdrop").forEach(function (p) { p.hidden = true; });
     openPanelId = null;
@@ -5340,6 +5371,14 @@
         else break;
       }
       if (n) consumeNav(n);
+    }
+    /* Closing the Tasks dialog lands on Chat with a fresh header
+       (#80), not back on whatever view was open underneath
+       (e.g. connectors) with its stale title. The panelReturnTo
+       branch above still returns to Settings when opened from it. */
+    if (closingPanelId === "tasksPanel") {
+      if (currentView !== "chat") setView("chat");
+      else syncViewChrome();
     }
     if (wasOpen && !keepFocus) {
       var target = lastFocused;
@@ -5770,12 +5809,6 @@
   if (els.importInput) els.importInput.addEventListener("change", function () {
     importData(els.importInput.files && els.importInput.files[0]);
     els.importInput.value = "";
-  });
-  if (els.clearTasksBtn) els.clearTasksBtn.addEventListener("click", function () {
-    if (!taskHistory.length || !window.confirm(t("confirmClearTasks"))) return;
-    taskHistory = []; selectedTaskId = null;
-    saveTaskHistory(); renderTaskHistory();
-    dataNote(t("saved"));
   });
   if (els.clearAllBtn) els.clearAllBtn.addEventListener("click", function () {
     if (generating) { dataNote(t("busyGenerating")); return; }
