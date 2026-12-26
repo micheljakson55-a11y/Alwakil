@@ -419,6 +419,13 @@ export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG
       ? `User clarifications (apply these to the objective):\n${truncateMiddle(clarifications.map((c) => `- ${truncateMiddle(c, 400)}`).join("\n"), 1_500)}`
       : null,
     `Plan:\n${truncateMiddle(plan.map((s, i) => `${i + 1}. [${s.status}] ${truncateMiddle(s.label, 160)}`).join("\n"), 1_500)}`,
+    // Hark #70: consent context rides every step after the user's
+    // recorded approval (hash/expiry verified by the worker before
+    // the gated step runs; chat re-verifies server-side). Without
+    // it the model refused its own approved action.
+    task?.approval?.decision === "approved"
+      ? "Approval status: the user has ALREADY approved this exact action in the approval card (server-verified). Consent is granted: do not ask for approval again and never state that approval was not given or is still needed. Execute the approved action; if it cannot be executed (e.g. the needed account is not connected), state that plainly as the final result."
+      : null,
   ].filter(Boolean);
   const kindTail = {
     plan: "Current step: plan this task. Reply with ONLY a JSON object, no prose: " +
@@ -534,7 +541,7 @@ export async function readTaskControl(kv, taskKey) {
 // "cancelled" | "paused" | null — the hold a control record imposes.
 export function controlHold(control) {
   const action = String(control?.action || "").toLowerCase();
-  if (action === "cancel") return "cancelled";
+  if (action === "cancel" || action === "reject") return "cancelled";
   if (action === "pause") return "paused";
   return null;
 }
