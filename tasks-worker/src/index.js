@@ -1104,7 +1104,7 @@ export async function processDueSchedules(kv, now, config = DEFAULT_CONFIG) {
     const advanced = {
       ...schedule,
       status: upcoming ? "active" : "completed",
-      nextRunAt: upcoming ? upcoming.toISOString() : schedule.nextRunAt,
+      nextRunAt: upcoming ? upcoming.toISOString() : null,
       lastRunAt: iso(dueMs),
       runCount: (Number(schedule.runCount) || 0) + 1,
       updatedAt: iso(now),
