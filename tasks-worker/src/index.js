@@ -1744,6 +1744,8 @@ function configFromEnv(env = {}) {
   };
 }
 
+export { TaskRunner } from "./task-runner.js";
+
 export default {
   async queue(batch, env, ctx) {
     const cfg = configFromEnv(env);
