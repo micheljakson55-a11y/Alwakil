@@ -100,8 +100,12 @@ export async function storageGate(request, env) {
 // Worker bookkeeping that the app never reads: claim leases, per-step
 // idempotency keys and raw upstream failure strings. Stripped unless
 // DEBUG_TASKS=1; everything the task center renders is kept.
-const TASK_INTERNAL_KEYS = ["lease", "leaseExpiresAt", "userId", "guestId"];
-const STEP_INTERNAL_KEYS = ["idempotencyKey", "lastError"];
+const TASK_INTERNAL_KEYS = ["lease", "leaseExpiresAt", "userId", "guestId",
+  "continuationToken"];
+// continuationToken is a server-side resume credential for the worker
+// (Hark #28 background slice): it must never reach the browser, not
+// even under DEBUG_TASKS.
+const STEP_INTERNAL_KEYS = ["idempotencyKey", "lastError", "continuationToken"];
 
 function stripStep(step) {
   if (!step || typeof step !== "object" || Array.isArray(step)) return step;
@@ -111,8 +115,30 @@ function stripStep(step) {
 }
 
 export function toPublicStoredTask(task, env) {
-  if (!task || typeof task !== "object" || Array.isArray(task) || flagOn(env, "DEBUG_TASKS")) {
+  if (!task || typeof task !== "object" || Array.isArray(task)) {
     return task;
+  }
+  if (flagOn(env, "DEBUG_TASKS")) {
+    const hasToken = "continuationToken" in task ||
+      [...(Array.isArray(task.steps) ? task.steps : []),
+       ...(Array.isArray(task.plan) ? task.plan : []),
+       ...(Array.isArray(task.checkpoint?.results)
+         ? task.checkpoint.results : [])]
+        .some((st) => st && typeof st === "object" &&
+          "continuationToken" in st);
+    if (!hasToken) return task;
+    const dbg = { ...task };
+    delete dbg.continuationToken;
+    if (Array.isArray(dbg.steps)) dbg.steps = dbg.steps.map(stripStep);
+    if (Array.isArray(dbg.plan)) dbg.plan = dbg.plan.map(stripStep);
+    if (dbg.checkpoint && typeof dbg.checkpoint === "object" &&
+        !Array.isArray(dbg.checkpoint)) {
+      dbg.checkpoint = { ...dbg.checkpoint };
+      if (Array.isArray(dbg.checkpoint.results)) {
+        dbg.checkpoint.results = dbg.checkpoint.results.map(stripStep);
+      }
+    }
+    return dbg;
   }
   const out = { ...task };
   for (const k of TASK_INTERNAL_KEYS) delete out[k];
