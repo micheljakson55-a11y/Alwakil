@@ -551,3 +551,24 @@ backlog #4 (continuation) unless Hark severity reorders it.
   binding), #82 fallback search. Hark retest #77: toggle off →
   reload still off; no duplicate rows; connectors row shows
   return chip; guest sees no owner row; no «إ إيلان».
+
+## Cycle 2026-12-26 05:31 +03 (Glint autonomous) — schedules honesty (#78, v90)
+- Discovered: cancelled reminders were grouped under «المنتهية» and
+  still rendered a future «التالي» (server kept nextRunAt on cancel
+  and on one-time completion); cancel had no confirmation; the
+  sidebar badge trusted the server unread total, which can diverge
+  from the inbox the user sees (phantom «1»); the native
+  datetime-local input inherited RTL segment order; recurrence copy
+  said "Every 1 day(s)".
+- Changed: separate «أُلغيت»/Cancelled group showing cancelled-at,
+  next-run text only for active/paused (legacy rows included);
+  server + tasks-worker clear nextRunAt on cancel/completion;
+  cancel confirms «إلغاء هذا التذكير؟» with the title; badge derives
+  from unread items in the returned inbox; datetime/interval inputs
+  dir=ltr; Arabic/English singular-dual-plural recurrence copy
+  (كل يوم/يومين/أيام, Every day/days). Stamp v90.
+- Verified: 5 new tests (tests/schedules-78.test.mjs); full suite +
+  check + check:tests in PR. Live guest retest is Hark's (Turnstile).
+- Remaining #78: save latency (~5–10s «جارٍ الإضافة…») is server/KV
+  bound, error path already exists; recheck on Hark retest.
+  Next: #79 memory-clear recall, #80 tasks dialog, #82 fallback search.
