@@ -6,7 +6,15 @@
 // most reliably) but is explicitly Arabic-first for the user-facing
 // answer. Budgets are injected so the model can pace itself.
 
-export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fileDeliverable = null } = {}) {
+// Server-verified approval context (Hark #70): set only from the
+// verified background-task approval record (idempotency.js
+// taskApproved), never from chat text or model args. Without it the
+// model's own consent rule refused an action the user had just
+// approved («لم تُمنح هذه الموافقة بعد»).
+export const APPROVED_ACTION_BLOCK =
+  "- APPROVAL ALREADY GIVEN (server-verified): the user has already reviewed and approved exactly this action in the approval card. Consent is granted — do NOT ask for approval again, do NOT say approval was not given or is still needed, and do not prepare a draft awaiting approval instead of acting. Execute the approved action now with the available tools. If execution is impossible (for example the needed account/service is not connected), say so plainly in one line as the final result — that is a connection limit, not missing approval.";
+
+export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fileDeliverable = null, approvedAction = false } = {}) {
   const hasTools = toolNames.length > 0;
   const hasCreateFile = toolNames.includes("create_file");
   const lines = [
@@ -32,6 +40,7 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fi
       );
     }
   }
+  if (approvedAction) lines.push(APPROVED_ACTION_BLOCK);
   lines.push(
     "- Final answer: lead with the answer itself, then only the detail that helps. Be concise; use short bullets or a small table for lists and comparisons. Do not narrate your tool use or internal steps. Never repeat the user's request back, never pad with praise or filler, and do not re-explain what you just did.",
     "- Execute, don't narrate: when a tool can do the requested action, do it in this turn instead of describing how it could be done. Ask a question only when a missing detail would materially change the result or a sensitive action needs approval.",
