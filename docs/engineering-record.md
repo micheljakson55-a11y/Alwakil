@@ -359,3 +359,28 @@ backlog #4 (continuation) unless Hark severity reorders it.
   guards); full suite/check counts in PR. Points stay disabled.
 - Remaining: #69 tools-never-run (plain fallback), #70 approval
   honoured, #72 memory store, PR #81 merge+stamp, #34 slice 2.
+
+## Cycle 2026-12-26 04:15 +03 (Glint autonomous) — plain-route search (#69/#37, v80)
+- Discovered: Hark live v76/v77 — every search prompt answered
+  «لا أملك أداة بحث» (5/5) while /api/config lists Tavily search.
+  Root cause: agent-unavailable/pre-tool-failure requests land on
+  the tool-less plain chain whose prompt truthfully denies tools.
+- Changed: `functions/_agent/search-fallback.js` — ar/en live-search
+  intent (explicit search/sources, current price/news/events/
+  weather; never reminders/memory/code/translation), server-side
+  `runWebSearch` (12s deadline) injected into the plain prompt as
+  guarded untrusted results with cite-only-these-URLs and
+  never-claim-no-tool instructions; search failure/empty gives an
+  honest «تعذّر إتمام البحث الآن، جرّب بعد قليل» block, no invented
+  current facts. Wired lazily+once per request into every plain
+  entry point (streaming/non-stream fallback, plain stream/non-
+  stream, file-deliverable buffered, mid-run tools-off finisher,
+  stripped rescue). Skipped for sensitive privacy, attachments, or
+  ALWAKIL_WEB_SEARCH=false. Plain streaming now uses plainOpts.
+  Reminder creation on plain route (#69 second half) remains open.
+- Verified: tests/search-fallback.test.mjs (intent ar/en, block,
+  enrich, failure, skips, wiring guard, Groq-only integration with
+  mocked search asserting cited URLs reach the model prompt);
+  full suite/check counts in PR. Points stay disabled.
+- Remaining: #69 reminders on plain route, #70 approval honoured,
+  #72 memory store, PR #81 merge+stamp, #34 slice 2. Hark retest #69.
