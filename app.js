@@ -1564,7 +1564,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=78";
+        frame.src = "/preview?v=79";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2682,16 +2682,27 @@
     /* clientRequestId makes a retried create idempotent server-side:
        if the first POST landed but its response was lost (page
        closed), the retry returns the same task, never a duplicate. */
-    /* Retry/regenerate reuses the original key so a reply the server
-       completed but the client lost dedupes instead of double-running
-       (and double-charging). Fresh sends mint a new key. */
-    var clientRequestId = retryClientRequestId || ("req-" + uid() + uid());
-    apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
+    /* Fresh id per panel start (retry ids belong to chat sends;
+       referencing that parameter here threw ReferenceError and
+       stuck the button on the creating label — Hark #71). */
+    var clientRequestId = "req-" + uid() + uid();
+    var request;
+    try {
+      request = apiJsonRetry("/api/tasks", { method: "POST", timeoutMs: 30000,
       body: { guestId: guest.id, prompt: prompt, lang: prefs.lang,
         conversationId: MAIN_CHAT_ID,
         metadata: { source: "chat", conversationId: MAIN_CHAT_ID },
-        clientRequestId: clientRequestId } }, 3)
-      .then(function (data) {
+        clientRequestId: clientRequestId } }, 3);
+    } catch (err) {
+      serverTaskCreating = false;
+      if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
+      if (els.serverTaskNote) {
+        els.serverTaskNote.textContent = apiErrorMessage(err, "taskCreateError");
+        els.serverTaskNote.classList.add("is-local");
+      }
+      return;
+    }
+    request.then(function (data) {
         serverTaskCreating = false;
         if (els.bgTaskBtn) { els.bgTaskBtn.disabled = false; els.bgTaskBtn.textContent = t("taskCreateBtn"); }
         if (els.bgTaskInput) els.bgTaskInput.value = "";
@@ -3647,7 +3658,7 @@
       .map(function (m) { return { role: m.role, content: m.content }; })
       .slice(-50); // backend accepts at most 50 messages
     while (history.length && history[0].role !== "user") history.shift();
-    var clientRequestId = "req-" + uid() + uid();
+    var clientRequestId = retryClientRequestId || ("req-" + uid() + uid());
     assistant.clientRequestId = clientRequestId;
     var payload = {
       messages: history,
