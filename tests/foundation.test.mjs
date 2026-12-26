@@ -668,7 +668,11 @@ test("V4 task center + memory sync + guestId in chat", async () => {
     "taskResult", "sanitizeServerArtifacts", "buildTaskCard(task, task.artifacts"])
     assert.ok(app.includes(needle), `missing ${needle}`);
   const srv = app.slice(app.indexOf("function buildServerTask"), app.indexOf("function renderServerTasks"));
-  assert.ok(!/innerHTML\s*=\s*[^'"]/.test(srv), "server task strings via textContent only");
+  // Result renders through the escaped markdown renderer (Hark #70);
+  // every other server string stays textContent-only.
+  assert.ok(srv.includes("body.innerHTML = renderMarkdown(task.result)"));
+  assert.ok(!/innerHTML = (?!(?:renderMarkdown\(task\.result\)|""))/.test(srv),
+    "server task strings via textContent/escaped markdown only");
   // honest failure: last list kept + error note, no fake empty state
   assert.match(app, /serverTasksState = "error"; \/\* keep last known list \+ results \*\//);
   assert.match(app, /taskServerError/);
