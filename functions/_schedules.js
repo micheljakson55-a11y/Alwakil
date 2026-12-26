@@ -433,7 +433,8 @@ export async function transitionSchedule(env, gid, id, action) {
       throw new DbError(409, "invalid_transition",
         `Cannot cancel a schedule that is "${current.status}".`);
     }
-    next = { ...current, status: "cancelled", cancelledAt: nowIso() };
+    next = { ...current, status: "cancelled", cancelledAt: nowIso(),
+      nextRunAt: null }; /* cancelled has no next run (Hark #78) */
   } else {
     throw validation('"action" must be "pause", "resume" or "cancel".');
   }
@@ -521,7 +522,7 @@ export async function runDueSchedules(env, gid, { now = Date.now(), max = 10 } =
     const advanced = {
       ...schedule,
       status: upcoming ? "active" : "completed",
-      nextRunAt: upcoming ? upcoming.toISOString() : schedule.nextRunAt,
+      nextRunAt: upcoming ? upcoming.toISOString() : null,
       lastRunAt: new Date(dueMs).toISOString(),
       runCount: (Number(schedule.runCount) || 0) + 1,
       updatedAt: new Date(now).toISOString(),
