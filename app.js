@@ -1309,6 +1309,7 @@
     var decisionCard = sanitizeDecisionCard(raw.decisionCard);
     if (decisionCard) out.decisionCard = decisionCard;
     if (raw.partial === true) out.partial = true;
+    if (raw.rejected === true) out.rejected = true;
     /* Preserve the foreground/background distinction (Hark #42):
        dropping it made foreground mirror tasks look like background
        tasks and duplicated replies into the main chat. */
@@ -1564,7 +1565,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=81";
+        frame.src = "/preview?v=82";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1835,14 +1836,21 @@
       /* Terminal/paused states name themselves (Hark #41): a cancelled
          card must say «أُلغيت», not keep showing its last step or the
          approval copy it had before the user cancelled. */
-      text.textContent = task.status === "cancelled" ? t("taskCancelledNote")
+      /* Approval copy must not survive approval (Hark #70): the
+         acknowledgement message stays in history, but once the
+         task leaves the approval state the card names its real
+         state instead of repeating «تحتاج موافقتك…». */
+      var staleApprovalCopy = display.state !== "approval" && message &&
+        /تحتاج موافقتك|needs your approval/i.test(message);
+      text.textContent = task.status === "cancelled"
+        ? t(task.rejected ? "taskRejectedNote" : "taskCancelledNote")
         : task.status === "paused" ? t("taskPaused")
         : display.state === "partial" ? t("taskPartial")
         : display.state === "approval"
         ? (message && message !== title ? message : t("taskWaiting"))
         : (current && current !== title ? current
-          : message && message !== title ? message
-          : title || t(display.labelKey));
+          : message && message !== title && !staleApprovalCopy ? message
+          : t(display.labelKey));
       line.append(mark, text);
       if (opts && opts.streaming && !terminal) {
         var cancel = document.createElement("button");
@@ -2268,7 +2276,7 @@
   function serverTaskActions(task) {
     if (CORE) return CORE.taskActionsFor(task);
     var actions = [];
-    if (task.status === "waiting") { actions.push("approve"); actions.push("pause"); }
+    if (task.status === "waiting") { actions.push("approve"); actions.push("reject"); actions.push("pause"); }
     if (task.status === "pending" || task.status === "running") actions.push("pause");
     if (task.status === "paused" || task.status === "error" || task.status === "cancelled")
       actions.push("resume");
@@ -2289,7 +2297,8 @@
       var result = document.createElement("div"); result.className = "server-task-result";
       var head = document.createElement("div"); head.className = "task-artifacts-title";
       head.textContent = t("taskResult");
-      var body = document.createElement("p"); body.textContent = task.result; body.dir = "auto";
+      var body = document.createElement("div"); body.className = "server-task-result-body";
+      body.dir = "auto"; body.innerHTML = renderMarkdown(task.result);
       result.append(head, body);
       wrap.appendChild(result);
     }
@@ -2300,8 +2309,9 @@
         var btn = document.createElement("button");
         btn.type = "button";
         btn.className = "btn btn-small " + (action === "approve" ? "btn-primary"
-          : action === "cancel" ? "btn-ghost btn-danger-text" : "btn-ghost");
+          : action === "cancel" || action === "reject" ? "btn-ghost btn-danger-text" : "btn-ghost");
         btn.textContent = t(action === "approve" ? "taskApprove"
+          : action === "reject" ? "rejectAction"
           : action === "resume" ? "taskResume"
           : action === "pause" ? "taskPause"
           : action === "clarify" ? "taskClarify" : "taskCancel");
