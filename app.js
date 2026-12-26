@@ -1564,7 +1564,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=75";
+        frame.src = "/preview?v=76";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -2774,7 +2774,7 @@
     if (msg.backgroundTaskId) wrap.dataset.backgroundTaskId = msg.backgroundTaskId;
 
     var srRole = document.createElement("span"); srRole.className = "visually-hidden";
-    srRole.textContent = t(msg.role === "assistant" ? "assistant" : "you");
+    srRole.textContent = t(msg.role === "assistant" ? "assistant" : "you") + ": "; /* separator: no joined node for SR/copy (Hark #45.6) */
     wrap.appendChild(srRole);
 
     if (msg.attachments && msg.attachments.length) {
@@ -2839,7 +2839,7 @@
       var p = document.createElement("span");
       p.textContent = msg.errorKind === "interrupted" ? t("errorInterrupted")
         : msg.errorMessage || t("errorGeneric");
-      err.append(strong, p); wrap.appendChild(err);
+      err.append(strong, " ", p); wrap.appendChild(err); /* space: no joined node (Hark #45.6) */
     }
 
     if (msg.role === "assistant" && msg.status !== "streaming") {
