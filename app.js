@@ -1564,7 +1564,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=76";
+        frame.src = "/preview?v=77";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
