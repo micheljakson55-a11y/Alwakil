@@ -525,3 +525,29 @@ backlog #4 (continuation) unless Hark severity reorders it.
   fields, #34 slice 3 (needs TASK_RUNNER binding). Hark retest #76:
   English request → English answer + English background result,
   no «أنا …» opening, one name only.
+
+## Cycle 2026-12-26 05:20 +03 (Glint autonomous) — Settings persistence/back/owner row (#77, v89)
+- Discovered: v88 live base 00ae025, no open PRs. #77 root causes:
+  in-app notifications was static copy (no control/pref at all);
+  six duplicate root destinations; view rows exited Settings with
+  no visible return; owner row rendered unconditionally while
+  /api/config already reports ownerDashboard; agent initial was a
+  text node («إ إيلان») and identity label/value ran together.
+- Changed: real role=switch toggle persisted as
+  prefs.inAppNotifications (localStorage + whole-prefs account
+  sync, default on) gating reminder browserNotify + unread badge;
+  duplicate rows removed (switchAccount, appLock→security page
+  sections, messagingChannels, codeTools, addHome, helpSupport,
+  historyData), security row relabelled to its page title;
+  «رجوع إلى الإعدادات» return chip for view rows (returns to the
+  originating settings page, hides on other navigation/panels);
+  owner row hidden unless config.ownerDashboard===true (default
+  hidden, settings search cannot unhide it); agent initial via
+  CSS attr(data-initial) + aria-hidden, identity separators.
+- Verified: tests/settings-77.test.mjs 5/5; full suite/check
+  counts in PR. Points stay disabled, no env changes.
+- Remaining: #78 schedules, #79 memory clear recall, #80 tasks
+  dialog, #39 decision-card fields, #34 slice 3 (TASK_RUNNER
+  binding), #82 fallback search. Hark retest #77: toggle off →
+  reload still off; no duplicate rows; connectors row shows
+  return chip; guest sees no owner row; no «إ إيلان».
