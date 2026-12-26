@@ -450,3 +450,25 @@ backlog #4 (continuation) unless Hark severity reorders it.
   Points stay disabled, no env changes.
 - Remaining: PR #81 (Hark #73, rebase+stamp), #34 slice 2. Hark retest
   #72 acceptance ar/en + panel count.
+
+## Cycle 2026-12-26 04:48 +03 (Glint autonomous) — approval request text (#73/PR #81, v84)
+- Discovered: Hark PR #81 (client strip of «Conversation context: …
+  Current request: …») conflicted only in package.json over v79–v83,
+  and its newline marker would never match live data: createTask's
+  cleanShortText whitespace-collapses the stored prompt to one line.
+  Also chat.js slice(0,4000) could truncate the request (and marker)
+  away entirely behind long context; client sanitize truncates the
+  prompt to 2000 chars before the card strips it.
+- Changed: Hark's approvalRequestText landed with collapsed-form +
+  truncated-wrapper (empty → title fallback, never leak) + plain-
+  request-mentioning-marker handling; server-side publicTaskPrompt in
+  gate.js (toPublicStoredTask always sends request-only prompt);
+  chat.js records requestText and caps replayed context to the room
+  the request leaves; _db.js createTask whitelists requestText.
+  PR #81 closed as superseded by this branch (same client fix, credited).
+- Verified: tests/approval-request-text.test.mjs 9/9 (ar/en, nested,
+  collapsed live form, truncation, server public prompt, wiring);
+  full suite/check counts in PR. Points stay disabled, no env changes.
+- Remaining: #34 slice 2 (TaskRunner wiring behind TASK_RUNTIME),
+  #39 recipient/subject/before-after card fields. Hark retest #73:
+  send the test@example.com email twice, «طلبك بالضبط» = request only.
