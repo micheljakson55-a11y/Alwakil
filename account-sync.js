@@ -439,6 +439,7 @@
     var meta = el("div", "connector-suggest-meta");
     meta.appendChild(el("strong", "", it("connectorSuggestTitle")
       .replace("{service}", serviceLabel(service))));
+    meta.appendChild(document.createTextNode(" ")); /* no joined node (Hark #45.6) */
     meta.appendChild(el("span", "", session
       ? it("connectorSuggestDesc")
       : it("connectorSuggestSignIn").replace("{service}", serviceLabel(service))));

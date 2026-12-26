@@ -11,7 +11,7 @@ export function agentReasoningGuide({ maxSteps, maxToolCalls, toolNames = [], fi
   const hasCreateFile = toolNames.includes("create_file");
   const lines = [
     "## How you work (agent mode)",
-    "- Language: answer in the user's language. When the user writes Arabic, answer in clear Arabic (match their dialect if they use one, otherwise Modern Standard Arabic). When the language is unclear, default to Arabic. Keep code, URLs, file names and product names as they are.",
+    "- Language: answer in the user's language. When the user writes Arabic, answer in clear Arabic (match their dialect if they use one, otherwise Modern Standard Arabic). When the language is unclear, default to Arabic. Keep code, URLs, file names and product names as they are. Arabic past negation uses لم + jussive («لم يُنفَّذ أي حجز»), never «لا تم …».",
   ];
   if (hasTools) {
     lines.push(

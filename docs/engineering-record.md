@@ -302,3 +302,19 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining: background-worker continuation enqueue (#28 step 5, with
   #34 DO store for CAS); timeout-mid-tool checkpoint gap (in-flight
   call not in ledger); #45.2-6; #36 plan evidence.
+
+## Cycle 2026-12-26 03:12 +03 (Glint autonomous) — Hark #45 remainder, v76
+- Discovered: #45.1 (v70) and #45.3 (v75) fixed; #45.5 en connector-chip
+  keys and #45.7 foreground-mirror task-log filter already present
+  (verified, regression-tested). Still open: #45.4 bidi (dir=auto flips
+  text-align:start, short LTR reply detaches to far side of RTL thread),
+  #45.6 joined text nodes, #45.2 «لا تم» grammar (model output).
+- Changed: assistant body aligns physically to page side (rtl→right,
+  ltr→left), code/pre stay LTR-left; separator text nodes in message
+  SR role, error card, schedule rows, connector suggestion, smart
+  banner, plan name, About card; both prompt paths (chat.js base +
+  agent guide) require لم + jussive past negation.
+- Verified: tests/arabic-polish.test.mjs; full suite/check + screenshots
+  in PR. Points stay disabled.
+- Remaining: #34 DO task runtime, #36 plan evidence (owner dashboard),
+  #28 background continuation enqueue. Hark retest #45.
