@@ -345,3 +345,105 @@ test("wiring: chat consumes before billing, 409 on refusal; client sends token o
   const i18n = read("i18n.js");
   assert.equal(i18n.split("continuationExpired:").length - 1, 2);
 });
+
+// ------------------------------------------------- background (#28 slice)
+
+import { toPublicStoredTask } from "../functions/_security/gate.js";
+import { BACKGROUND_CHECKPOINT_TTL_MS } from "../functions/_agent/continuation.js";
+
+const bgContext = (stepId) => ({
+  ownerId: "owner-1234", taskId: "t1", stepId,
+  scopeKey: `fateen-task:t1:step:${stepId}`,
+  taskApproved: false, mode: "background",
+});
+
+test("background: partial step checkpoints (24h), continuation resumes exact, ledger blocks repeat write", async () => {
+  const kv = fakeKv();
+  const env = { GEMINI_API_KEY: "test-key", ...storeEnv(kv) };
+  const runs = [];
+  const registry = createToolRegistry([writeTool(runs)]);
+
+  const h1 = scriptedModel(["a", "b"]);
+  const r1 = await runAgent({
+    env, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "Objective:\ndo writes a b c" }],
+    fetchImpl: h1.fetchImpl, registry, maxSteps: 2,
+    projectContext: bgContext("s1"),
+    continuation: { ownerId: "owner-1234" },
+  });
+  assert.equal(r1.stopReason, "partial_budget");
+  assert.deepEqual(runs, ["a", "b"]);
+  const token = r1.outcome.continuation?.token;
+  assert.equal(typeof token, "string", "background partial issues token");
+  const ckptKey = [...kv.map.keys()].find((k) => k.startsWith("ckpt:"));
+  assert.ok(ckptKey, "checkpoint stored");
+  const record = JSON.parse(kv.map.get(ckptKey));
+  assert.ok(record.meta.expiresAtMs - record.meta.createdAtMs >
+    BACKGROUND_CHECKPOINT_TTL_MS - 60_000, "background TTL ~24h");
+  assert.equal(record.ledger.length, 2);
+
+  // Other owner cannot consume it; checkpoint untouched.
+  const refused = await consumeCheckpoint({
+    env, ownerId: "owner-5678", token });
+  assert.equal(refused.error, "missing");
+  assert.ok(kv.map.has(ckptKey));
+
+  const resumed = await consumeCheckpoint({ env, ownerId: "owner-1234", token });
+  assert.equal(resumed.error, undefined);
+
+  // Continuation step: new step/scope, exact contents seeded, model
+  // repeats write b (blocked by ledger) then writes c and finishes.
+  const h2 = scriptedModel(["b", "c"]);
+  const r2 = await runAgent({
+    env, model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "Objective:\ncontinue" }],
+    fetchImpl: h2.fetchImpl, registry,
+    projectContext: bgContext("s1-cont1"),
+    continuation: { ownerId: "owner-1234", resume: resumed },
+  });
+  assert.equal(r2.stopReason, "completed");
+  assert.deepEqual(runs, ["a", "b", "c"], "completed write b not repeated");
+  assert.match(JSON.stringify(h2.bodies[0].contents), /do writes a b c/,
+    "exact checkpoint contents seeded");
+});
+
+test("background: continuation owner mismatching trusted context issues no token", async () => {
+  const kv = fakeKv();
+  const runs = [];
+  const h = scriptedModel(["a", "b"]);
+  const r = await runAgent({
+    env: { GEMINI_API_KEY: "test-key", ...storeEnv(kv) },
+    model: "gemini-flash-lite-latest", systemPrompt: "sys",
+    messages: [{ role: "user", content: "Objective:\ndo writes" }],
+    fetchImpl: h.fetchImpl,
+    registry: createToolRegistry([writeTool(runs)]),
+    maxSteps: 2,
+    projectContext: bgContext("s1"),
+    continuation: { ownerId: "owner-5678" },
+  });
+  assert.equal(r.stopReason, "partial_budget");
+  assert.equal(r.outcome.continuation, undefined);
+  assert.ok(![...kv.map.keys()].some((k) => k.startsWith("ckpt:")));
+});
+
+test("client payload: continuationToken stripped from stored task (incl. DEBUG)", () => {
+  const task = {
+    id: "t1", status: "pending", continuationToken: "aaa.bbb",
+    plan: [{ id: "s1-cont1", label: "x", status: "pending",
+      continuationToken: "aaa.bbb", idempotencyKey: "k" }],
+    steps: [{ id: "s1-cont1", label: "x", continuationToken: "aaa.bbb" }],
+    checkpoint: { results: [{ stepId: "s1", result: "r",
+      continuationToken: "aaa.bbb" }] },
+  };
+  for (const env of [{}, { DEBUG_TASKS: "1" }]) {
+    const pub = toPublicStoredTask(structuredClone(task), env);
+    assert.ok(!JSON.stringify(pub).includes("aaa.bbb"),
+      "token absent from GET /api/tasks payload");
+    assert.ok(!JSON.stringify(pub).includes("continuationToken"));
+  }
+  const chat = read("functions/api/chat.js");
+  assert.match(chat, /parsed\.background && worker\n    \? projectContext\?\.ownerId/);
+  const worker = read("tasks-worker/src/index.js");
+  assert.match(worker, /continuationToken: step\.continuationToken/);
+  assert.match(worker, /chat_api_409:continuation_expired/);
+});
