@@ -338,3 +338,24 @@ backlog #4 (continuation) unless Hark severity reorders it.
   malformed token dropped). Full suite/check in PR. Points disabled.
 - Remaining: #34 DO-per-task (CAS single-use), timeout-mid-tool
   checkpoint gap, #36 owner plan evidence. Hark retest #28 background.
+
+## Cycle 2026-12-26 04:13 +03 (Glint autonomous) — Tasks panel start crash (#71, v79)
+- Discovered: new Hark highs #69-72 filed 01:09 UTC outrank inert
+  TaskRunner slice 2. Root cause of #71 panel crash verified in code:
+  `createServerTask` referenced `retryClientRequestId`, a parameter of
+  `performRequest` only — ReferenceError on every «بدء المهمة» click,
+  after disabling the button, so it stuck on «جارٍ البدء…». Also
+  `performRequest` ignored its retry id and always minted a new one,
+  defeating retry dedupe. Arabic explicit-background classification
+  already worked in isolation (score 3, explicit_background); the live
+  miss is consistent with silent foreground fallthrough when task
+  storage/guest/agent gating fails.
+- Changed: panel start mints its own id, sync failures caught with
+  button restored + inline error; chat retry reuses original id;
+  explicit-background requests that cannot create a task return honest
+  bilingual 503 `background_unavailable` (never silent foreground),
+  settled at 0 points. Implicit complex work still falls through.
+- Verified: tests/task-start.test.mjs (ar/en classification, source
+  guards); full suite/check counts in PR. Points stay disabled.
+- Remaining: #69 tools-never-run (plain fallback), #70 approval
+  honoured, #72 memory store, PR #81 merge+stamp, #34 slice 2.
