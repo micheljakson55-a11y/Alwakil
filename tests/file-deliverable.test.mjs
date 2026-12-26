@@ -69,10 +69,11 @@ test("detector: Arabic/English make/save deliverables", () => {
     ["اعمل تطبيق مهام", "app", "html"],
     ["جهز تقرير مبيعات PDF", "report", "pdf"],
     ["أنشئ ملف اكسل للمصروفات", "spreadsheet", "xlsx"],
-    ["اكتب لي تقرير عن السوق", "report", "md"],
+    ["اكتب لي تقرير عن السوق كملف", "report", "md"],
+    ["اكتب تقريرًا واحفظه كملف PDF", "report", "pdf"],
     ["make me a snake game", "game", "html"],
     ["build a landing page for my shop", "website", "html"],
-    ["create a report about sales", "report", "md"],
+    ["create a report about sales as a pdf file", "report", "pdf"],
     ["save it as a file", "file", "md"],
     ["export this as csv", "file", "csv"],
   ];
@@ -107,6 +108,12 @@ test("detector: explanations, browsing and refusals are not files", () => {
     "افتح الموقع وتفحصه", "الموقع بطيء اليوم", "the report is late",
     "لا تحفظه", "don't save it", "اكتب مقال عن البحر", "make notes",
     "weather in Riyadh?", "مرحبا كيف حالك",
+    // Hark #74: prose reports + summarize-a-file answer inline.
+    "اكتب تقريرًا من 10 أقسام مرقمة عن الطاقة الشمسية في السعودية، كل قسم بعنوان وفقرة",
+    "اكتب لي تقرير عن السوق", "جهز تقرير مبيعات",
+    "create a report about sales", "write a document about cats",
+    "Summarize this file and what is the secret code?",
+    "write a summary of this file", "لخص هذا الملف وما الرمز؟",
   ]) {
     assert.equal(detectFileDeliverable(text), null, text);
   }
@@ -148,7 +155,7 @@ test("extraction: previous turn + whole-report packaging", () => {
 
   const report = "# تقرير المبيعات\n\n" + "نمت المبيعات هذا الربع بشكل واضح. ".repeat(12);
   const whole = buildRescueArgsFromText(
-    report, detectFileDeliverable("جهز تقرير مبيعات"));
+    report, detectFileDeliverable("جهز تقرير مبيعات كملف"));
   assert.equal(whole.args.format, "md");
   assert.equal(whole.args.filename, "report.md");
   // Prose is never packaged as a game.
@@ -347,20 +354,42 @@ test("chat: follow-up without agent saves previous code, no provider", async () 
   });
 });
 
-test("chat: plain report prose becomes a report file", async () => {
+test("chat: explicit report file carries a summary in the bubble (#74)", async () => {
   const report = "# تقرير المبيعات\n\n" + "نمت المبيعات هذا الربع. ".repeat(14);
   await withFetch(async () => jsonResponse({ choices: [{ message: {
     role: "assistant", content: report,
   } }] }), async () => {
     const res = await chatRequest(
-      { stream: false, messages: [{ role: "user", content: "جهز تقرير مبيعات" }] },
+      { stream: false, messages: [{ role: "user", content: "جهز تقرير مبيعات كملف" }] },
       { GROQ_API_KEY: "g" }
     );
     const data = await res.json();
     assert.equal(data.artifacts.length, 1);
     assert.equal(data.artifacts[0].name, "report.md");
     assert.match(data.artifacts[0].content, /تقرير المبيعات/);
-    assert.doesNotMatch(data.text, /نمت المبيعات/);
+    // Bubble: heading + first line summary + saved-file line, not
+    // the whole report and not only «حفظته في ملف».
+    assert.match(data.text, /تقرير المبيعات/);
+    assert.match(data.text, /نمت المبيعات هذا الربع/);
+    assert.match(data.text, /حفظته في ملف report\.md/);
+    assert.ok(data.text.length < report.length, data.text);
+  });
+});
+
+
+test("chat: prose report answers inline, no file card (#74)", async () => {
+  const report = "1. الطاقة الشمسية\n\nفقرة أولى.\n\n2. التخزين\n\nفقرة ثانية.";
+  await withFetch(async () => jsonResponse({ choices: [{ message: {
+    role: "assistant", content: report,
+  } }] }), async () => {
+    const res = await chatRequest(
+      { stream: false, messages: [{ role: "user", content: "اكتب تقريرًا من قسمين مرقمين عن الطاقة الشمسية" }] },
+{ GROQ_API_KEY: "g" }
+    );
+    const data = await res.json();
+    assert.equal((data.artifacts || []).length, 0, JSON.stringify(data));
+    assert.match(data.text, /2\. التخزين/);
+    assert.doesNotMatch(data.text, /حفظته في ملف/);
   });
 });
 
