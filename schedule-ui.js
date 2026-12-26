@@ -17,7 +17,8 @@
       when: "الوقت", recurrence: "التكرار", once: "مرة واحدة", daily: "يومياً",
       weekly: "أسبوعياً", monthly: "شهرياً", interval: "كل",
       add: "إضافة الجدولة", adding: "جارٍ الإضافة…",
-      active: "القادمة", paused: "المتوقفة", done: "المنتهية",
+      active: "القادمة", paused: "المتوقفة", done: "المنتهية", cancelled: "أُلغيت",
+      cancelConfirm: "إلغاء هذا التذكير؟", cancelledAt: "أُلغي",
       empty: "لا جداول بعد. أنشئ أول تذكير أو مهمة متكررة.",
       pause: "إيقاف مؤقت", resume: "استئناف", cancel: "إلغاء",
       next: "التالي", last: "آخر تشغيل", runs: "مرات التشغيل",
@@ -28,6 +29,9 @@
       notifyUnsupported: "هذا المتصفح لا يدعم إشعارات الويب؛ إشعارات فطين الداخلية تعمل.",
       weekdays: ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"],
       every: "كل", days: "يوم", weeks: "أسبوع", months: "شهر",
+      days2: "يومين", daysPlural: "أيام", daysMany: "يوماً",
+      weeks2: "أسبوعين", weeksPlural: "أسابيع", weeksMany: "أسبوعاً",
+      months2: "شهرين", monthsPlural: "أشهر", monthsMany: "شهراً",
       ownerDormant: "لوحة المالك غير مفعّلة على الخادم بعد: أضف OWNER_DASHBOARD_TOKEN في Cloudflare Pages ثم أعد النشر.",
       ownerError: "تعذّر فتح صحة فطين. تحقق من سر المالك وحاول مجدداً.",
       providers: "المزودون اليوم", tasks: "المهام", schedules: "الجداول",
@@ -46,7 +50,8 @@
       when: "Time", recurrence: "Repeat", once: "Once", daily: "Daily",
       weekly: "Weekly", monthly: "Monthly", interval: "Every",
       add: "Add schedule", adding: "Adding…",
-      active: "Upcoming", paused: "Paused", done: "Finished",
+      active: "Upcoming", paused: "Paused", done: "Finished", cancelled: "Cancelled",
+      cancelConfirm: "Cancel this reminder?", cancelledAt: "Cancelled",
       empty: "No schedules yet. Create your first reminder or recurring task.",
       pause: "Pause", resume: "Resume", cancel: "Cancel",
       next: "Next", last: "Last run", runs: "Runs",
@@ -56,7 +61,8 @@
       notifyDenied: "Browser notifications are blocked in browser settings; in-app notifications still work.",
       notifyUnsupported: "This browser does not support web notifications; in-app notifications still work.",
       weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-      every: "Every", days: "day(s)", weeks: "week(s)", months: "month(s)",
+      every: "Every", days: "day", weeks: "week", months: "month",
+      daysPlural: "days", weeksPlural: "weeks", monthsPlural: "months",
       ownerDormant: "Owner dashboard is not enabled on the server yet: add OWNER_DASHBOARD_TOKEN in Cloudflare Pages and redeploy.",
       ownerError: "Fteen health could not open. Check the owner secret and retry.",
       providers: "Providers today", tasks: "Tasks", schedules: "Schedules",
@@ -127,9 +133,20 @@
   }
   function recurrenceLabel(s) {
     if (!s || s.recurrence === "once") return t("once");
-    var unit = s.recurrence === "daily" ? t("days")
-      : s.recurrence === "weekly" ? t("weeks") : t("months");
-    var label = t("every") + " " + (s.interval || 1) + " " + unit;
+    var n = Math.max(1, Math.floor(Number(s.interval) || 1));
+    var base = s.recurrence === "daily" ? "days"
+      : s.recurrence === "weekly" ? "weeks" : "months";
+    var label;
+    if (lang() === "ar") {
+      /* كل يوم / كل يومين / كل ٣ أيام / كل ١١ يوماً (Hark #78) */
+      label = n === 1 ? t("every") + " " + t(base)
+        : n === 2 ? t("every") + " " + t(base + "2")
+        : t("every") + " " + n + " " +
+          t(base + (n <= 10 ? "Plural" : "Many"));
+    } else {
+      label = n === 1 ? t("every") + " " + t(base)
+        : t("every") + " " + n + " " + t(base + "Plural");
+    }
     if (s.recurrence === "weekly" && Array.isArray(s.weekdays)) {
       label += " · " + s.weekdays.map(function (d) {
         return t("weekdays")[d];
@@ -158,7 +175,7 @@
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=89"
+          icon: "/icons/icon-192.png?v=90"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -167,7 +184,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=89"
+            icon: "/icons/icon-192.png?v=90"
           }).catch(show);
         } else show();
       }).catch(show);
@@ -206,7 +223,12 @@
       state.schedules = Array.isArray(data.schedules) ? data.schedules : [];
       state.notifications = Array.isArray(data.notifications)
         ? data.notifications : [];
-      state.unread = Number(data.unread) || 0;
+      /* Badge counts unread items in the inbox itself, never a
+         server total that could diverge from what the user sees
+         (phantom «1» with no reminders, Hark #78). */
+      state.unread = state.notifications.filter(function (n) {
+        return !n.readAt;
+      }).length;
       state.error = false;
       state.loading = false;
       surfaceNewNotifications();
@@ -384,11 +406,15 @@
     prompt.placeholder = t("promptPlaceholder");
     var when = el("input", "input");
     when.type = "datetime-local"; when.required = true;
+    /* Native segment order is LTR; forcing it keeps typed digits in
+       the right segment inside the RTL form (Hark #78). */
+    when.dir = "ltr"; when.lang = lang() === "ar" ? "ar" : "en";
     when.value = defaultLocalDateTime();
     var recurrence = select([["once", t("once")], ["daily", t("daily")],
       ["weekly", t("weekly")], ["monthly", t("monthly")]], "once");
     var interval = el("input", "input");
     interval.type = "number"; interval.min = "1"; interval.max = "30";
+    interval.dir = "ltr";
     interval.value = "1";
     var weekdayWrap = el("div", "schedule-weekdays");
     weekdayWrap.hidden = true;
@@ -456,10 +482,10 @@
 
     /* Lists */
     [["active", t("active")], ["paused", t("paused")],
-     ["done", t("done")]].forEach(function (group) {
+     ["done", t("done")], ["cancelled", t("cancelled")]]
+      .forEach(function (group) {
       var items = state.schedules.filter(function (s) {
-        return group[0] === "done"
-          ? ["completed", "cancelled"].includes(s.status)
+        return group[0] === "done" ? s.status === "completed"
           : s.status === group[0];
       });
       if (!items.length && group[0] !== "active") return;
@@ -470,10 +496,18 @@
         var row = el("div", "schedule-row");
         var meta = el("div", "schedule-meta");
         var titleEl = el("strong", "", s.title); titleEl.dir = "auto";
+        /* Cancelled/completed never show a future «التالي», even
+           for legacy rows stored before nextRunAt was cleared. */
+        var whenPart = (s.status === "active" || s.status === "paused") &&
+            s.nextRunAt
+          ? " · " + t("next") + " " + formatWhen(s.nextRunAt)
+          : s.status === "cancelled" && s.cancelledAt
+            ? " · " + t("cancelledAt") + " " + formatWhen(s.cancelledAt)
+            : "";
         var sub = el("span", "",
           (s.kind === "task" ? t("task") : t("reminder")) + " · " +
-          recurrenceLabel(s) + " · " + t("next") + " " +
-          formatWhen(s.nextRunAt) + " · " + (s.timezone || timezone()));
+          recurrenceLabel(s) + whenPart +
+          " · " + (s.timezone || timezone()));
         var detail = el("small", "",
           (s.lastRunAt ? t("last") + " " + formatWhen(s.lastRunAt) + " · " : "") +
           t("runs") + " " + (s.runCount || 0));
@@ -493,6 +527,8 @@
           cancel.type = "button";
           cancel.disabled = !!busyKeys["sched-" + s.id];
           cancel.addEventListener("click", function () {
+            if (!window.confirm(t("cancelConfirm") +
+                (s.title ? "\n" + s.title : ""))) return;
             runAction("sched-" + s.id, cancel,
               { action: "cancel", id: s.id });
           });
