@@ -138,20 +138,27 @@
     return label;
   }
 
+  function inAppNotificationsEnabled() {
+    try {
+      var p = JSON.parse(localStorage.getItem("alwakil_prefs_v1") || "{}");
+      return !p || p.inAppNotifications !== false;
+    } catch (e) { return true; }
+  }
   function updateBadge() {
     var badge = document.getElementById("scheduleUnreadBadge");
     if (!badge) return;
-    badge.hidden = !state.unread;
+    badge.hidden = !state.unread || !inAppNotificationsEnabled();
     badge.textContent = state.unread ? String(state.unread) : "";
   }
 
   function browserNotify(notification) {
+    if (!inAppNotificationsEnabled()) return; /* Hark #77 toggle */
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     var show = function () {
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=88"
+          icon: "/icons/icon-192.png?v=89"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -160,7 +167,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=88"
+            icon: "/icons/icon-192.png?v=89"
           }).catch(show);
         } else show();
       }).catch(show);
@@ -651,7 +658,8 @@
   window.FATEEN_SCHEDULES = {
     render: render,
     open: function () { render(); load(true); },
-    refresh: function () { return load(true); }
+    refresh: function () { return load(true); },
+    updateBadge: updateBadge
   };
   document.addEventListener("fateen:lang", function () {
     initTimezone(); render();

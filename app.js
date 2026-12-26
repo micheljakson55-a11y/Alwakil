@@ -51,7 +51,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var els = {};
   ["sidebar","scrim","menuBtn","sidebarClose","brandHome","companionSelect","chatIntro","memoryList","memoryAddInput","memoryAddBtn",
-   "usageMini","chatTitle","agentStatus","settingsSearchInput","settingsSearchEmpty","settingsPlanPercent","settingsPlanMeta","settingsAgentName","settingsAgentMeta","settingsAgentInitial","identityAgentName","identityAddressingValue","identityResetBtn","usagePointsValue","usageRenewalValue","usageCosts","storageValue","settingsAppLockValue","settingsBack","settingsTitle","settingsPlanName","settingsPlanPoints","settingsPlanFill","settingsThemeValue","settingsLangValue","notificationStatus","notificationEnableBtn","installStatus",
+   "usageMini","chatTitle","agentStatus","settingsSearchInput","settingsSearchEmpty","settingsPlanPercent","settingsPlanMeta","settingsAgentName","settingsAgentMeta","settingsAgentInitial","identityAgentName","identityAddressingValue","identityResetBtn","usagePointsValue","usageRenewalValue","usageCosts","storageValue","settingsBack","settingsTitle","settingsPlanName","settingsPlanPoints","settingsPlanFill","settingsThemeValue","settingsLangValue","notificationStatus","notificationEnableBtn","inAppNotifToggle","inAppNotifValue","settingsOwnerRow","settingsReturnBtn","installStatus",
    "chatScroll","emptyState","emptyGreeting","suggestions","messages","searchBtn","searchInput","searchResults","searchStatus","liveStatus","notice","attachPreview",
    "composerForm","composerInput","attachBtn","fileInput","sendBtn","stopBtn","micBtn",
    "themeSelect","langSelect","memoryName","memoryStyle","savedNote",
@@ -142,6 +142,7 @@
   prefs.memoryName = typeof prefs.memoryName === "string" ? prefs.memoryName : "";
   prefs.onboardingDone = prefs.onboardingDone === true;
   prefs.installBannerDismissed = prefs.installBannerDismissed === true;
+  prefs.inAppNotifications = prefs.inAppNotifications !== false; /* Hark #77: persisted toggle, default on */
   prefs.memoryStyle = typeof prefs.memoryStyle === "string" ? prefs.memoryStyle : "";
   prefs.timezone = typeof prefs.timezone === "string" && prefs.timezone ? prefs.timezone : "Asia/Riyadh";
   /* Companion names offered to a new user inside the one main chat.
@@ -614,6 +615,12 @@
      subscription keep their existing panels and return here on close. */
   var settingsPage = "root";
   function renderNotificationSettings() {
+    if (els.inAppNotifToggle) {
+      var inAppOn = prefs.inAppNotifications !== false;
+      els.inAppNotifToggle.setAttribute("aria-checked", inAppOn ? "true" : "false");
+      if (els.inAppNotifValue) els.inAppNotifValue.textContent =
+        t(inAppOn ? "notificationsOn" : "notificationsOff");
+    }
     if (!els.notificationStatus) return;
     var supported = "Notification" in window;
     var perm = supported ? Notification.permission : "unsupported";
@@ -631,12 +638,21 @@
     if (els.settingsThemeValue) els.settingsThemeValue.textContent =
       t(prefs.theme === "light" ? "themeLight" : "themeDark");
     renderNotificationSettings();
+    if (els.settingsOwnerRow) {
+      els.settingsOwnerRow.hidden =
+        !(typeof appConfig !== "undefined" && appConfig &&
+          appConfig.ownerDashboard === true);
+      if (typeof appConfig !== "undefined" && !appConfig &&
+          !ownerConfigRequested && typeof loadAppConfig === "function") {
+        ownerConfigRequested = true;
+        loadAppConfig().then(function () { renderSettingsChrome(); });
+      }
+    }
     if(els.settingsAgentName)els.settingsAgentName.textContent=companionName();
-    if(els.settingsAgentInitial)els.settingsAgentInitial.textContent=companionName().slice(0,1);
+    if(els.settingsAgentInitial)els.settingsAgentInitial.dataset.initial=companionName().slice(0,1);
     if(els.settingsAgentMeta)els.settingsAgentMeta.textContent=t("agentCard")+" · "+t("memoriesCount").replace("{count}",String((prefs.memories||[]).length));
     if(els.identityAgentName)els.identityAgentName.textContent=companionName();
     if(els.identityAddressingValue)els.identityAddressingValue.textContent=prefs.addressing?t("addressing"+prefs.addressing.charAt(0).toUpperCase()+prefs.addressing.slice(1)):t("addressingNeutral");
-    if(els.settingsAppLockValue)els.settingsAppLockValue.textContent=t("notAvailableYet");
     if(els.storageValue&&navigator.storage&&navigator.storage.estimate){navigator.storage.estimate().then(function(e){if(els.storageValue)els.storageValue.textContent=e&&e.usage!=null?(Math.round(e.usage/1024/102.4)/10)+" MB":t("storageUnknown");}).catch(function(){if(els.storageValue)els.storageValue.textContent=t("storageUnknown");});}else if(els.storageValue)els.storageValue.textContent=t("storageUnknown");
     if (settingsPage !== "root") {
       var page = $("settingsPage-" + settingsPage);
@@ -1565,7 +1581,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=88";
+        frame.src = "/preview?v=89";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -4120,6 +4136,7 @@
   var sessionVerifiedThisLoad = false;
   var TURNSTILE_SRC = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
   var appConfig = null, appConfigPromise = null, turnstilePromise = null;
+  var ownerConfigRequested = false;
   function loadAppConfig(force) {
     if (appConfigPromise && !force) return appConfigPromise;
     appConfigPromise = fetch("/api/config", { headers: { "Accept": "application/json" }, cache: "no-store", signal: withTimeoutSignal(null, 10000) })
@@ -4127,7 +4144,8 @@
       .then(function (cfg) {
         appConfig = (cfg && typeof cfg === "object") ? {
           turnstileSiteKey: typeof cfg.turnstileSiteKey === "string" ? cfg.turnstileSiteKey : "",
-          sessionRequired: cfg.sessionRequired === true
+          sessionRequired: cfg.sessionRequired === true,
+          ownerDashboard: cfg.ownerDashboard === true
         } : null;
         return appConfig;
       })
@@ -4923,6 +4941,11 @@
     }
     if (view !== "chat") stopDictation();
     currentView = view;
+    if (els.settingsReturnBtn && typeof settingsReturnView !== "undefined" &&
+        view !== settingsReturnView) {
+      els.settingsReturnBtn.hidden = true;
+      settingsReturnPage = null; settingsReturnView = null;
+    }
     document.body.dataset.view = view;
     document.querySelectorAll("[data-view-panel]").forEach(function (panel) {
       panel.hidden = panel.getAttribute("data-view-panel") !== view;
@@ -4992,11 +5015,22 @@
     setView(btn.getAttribute("data-view-target"));
     closeSidebar();
   });
+  var settingsReturnPage = null, settingsReturnView = null;
   document.querySelectorAll(".settings-row[data-view-target]").forEach(function (btn) {
     btn.addEventListener("click", function () {
+      settingsReturnPage = settingsPage;
+      settingsReturnView = btn.getAttribute("data-view-target");
       closePanels(true);
-      setView(btn.getAttribute("data-view-target"));
+      setView(settingsReturnView);
+      if (els.settingsReturnBtn) els.settingsReturnBtn.hidden = false;
     });
+  });
+  if (els.settingsReturnBtn) els.settingsReturnBtn.addEventListener("click", function () {
+    els.settingsReturnBtn.hidden = true;
+    var page = settingsReturnPage;
+    settingsReturnPage = null; settingsReturnView = null;
+    openPanel("settingsPanel");
+    if (page && page !== "root") showSettingsPage(page);
   });
 
   /* ---------------- sidebar & panels ---------------- */
@@ -5254,6 +5288,7 @@
   }
   function openPanel(id, options) {
     options = options || {};
+    if (els.settingsReturnBtn) els.settingsReturnBtn.hidden = true;
     if (!$(id)) return;
     var wasOpen = !!openPanelId;
     if (!wasOpen) {
@@ -5365,6 +5400,9 @@
         var text = CORE ? CORE.normalizeSearchText(row.textContent)
           : row.textContent.toLowerCase();
         var hit = !q || text.indexOf(q) !== -1;
+        if (row.id === "settingsOwnerRow" &&
+            !(typeof appConfig !== "undefined" && appConfig &&
+              appConfig.ownerDashboard === true)) hit = false;
         row.hidden = !hit; if (hit) groupAny = true;
       });
       group.hidden = !groupAny; if (groupAny) any = true;
@@ -5396,6 +5434,13 @@
   });
   document.querySelectorAll("[data-theme-choice]").forEach(function (btn) {
     btn.addEventListener("click", function () { setTheme(btn.getAttribute("data-theme-choice")); });
+  });
+  if (els.inAppNotifToggle) els.inAppNotifToggle.addEventListener("click", function () {
+    prefs.inAppNotifications = prefs.inAppNotifications === false;
+    savePrefs(); /* localStorage + account sync (whole-prefs merge) */
+    renderNotificationSettings();
+    if (window.FATEEN_SCHEDULES && window.FATEEN_SCHEDULES.updateBadge)
+      window.FATEEN_SCHEDULES.updateBadge();
   });
   if (els.notificationEnableBtn) els.notificationEnableBtn.addEventListener("click", function () {
     if (!("Notification" in window)) return;
