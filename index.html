@@ -14,17 +14,17 @@
 <meta name="application-name" content="فطين">
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="https://alwakil.pages.dev/">
-<link rel="manifest" href="/manifest.webmanifest?v=88">
-<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=88">
-<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=88">
-<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=88">
+<link rel="manifest" href="/manifest.webmanifest?v=89">
+<link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=89">
+<link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png?v=89">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=89">
 <!-- Open Graph / social -->
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="فطين | Fteen">
 <meta property="og:title" content="فطين — مساعدك الذكي بالعربية أولاً">
 <meta property="og:description" content="محادثة وكتابة وبرمجة وتحليل صور وملفات، بالعربية أولاً. Arabic-first AI assistant.">
 <meta property="og:url" content="https://alwakil.pages.dev/">
-<meta property="og:image" content="https://alwakil.pages.dev/og-image.png?v=88">
+<meta property="og:image" content="https://alwakil.pages.dev/og-image.png?v=89">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:locale" content="ar_SA">
@@ -32,16 +32,16 @@
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="فطين — مساعدك الذكي بالعربية أولاً">
 <meta name="twitter:description" content="Arabic-first AI assistant: chat, writing, coding, image &amp; file analysis.">
-<meta name="twitter:image" content="https://alwakil.pages.dev/og-image.png?v=88">
+<meta name="twitter:image" content="https://alwakil.pages.dev/og-image.png?v=89">
 <script type="application/ld+json">
 {"@context":"https://schema.org","@type":"WebApplication","name":"فطين","alternateName":"Fteen","url":"https://alwakil.pages.dev/","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":["ar","en"],"offers":{"@type":"Offer","price":"0","priceCurrency":"SAR"}}
 </script>
 <title>فطين | Fteen — مساعدك الذكي بالعربية أولاً</title>
-<script src="/theme-init.js?v=88"></script>
+<script src="/theme-init.js?v=89"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=Noto+Naskh+Arabic:wght@500;600;700&family=Source+Serif+4:opsz,wght@8..60,500;8..60,600&display=swap">
-<link rel="stylesheet" href="styles.css?v=88">
+<link rel="stylesheet" href="styles.css?v=89">
 </head>
 <body>
 <a class="skip-link" id="skipLink" href="#composerInput" data-i18n="skipToChat">تخطَّ إلى المحادثة</a>
@@ -64,14 +64,14 @@
 <div class="ftue" id="ftue" hidden>
   <div class="smart-banner" id="smartBanner" hidden>
     <button type="button" class="smart-banner-close" id="smartBannerClose" data-i18n-aria="dismissBanner" aria-label="إغلاق"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-    <img class="smart-banner-icon" src="/icons/icon-192.png?v=88" alt="" width="56" height="56">
+    <img class="smart-banner-icon" src="/icons/icon-192.png?v=89" alt="" width="56" height="56">
     <div class="smart-banner-text"><strong data-i18n="appName">فطين</strong> <small id="smartBannerSub"></small></div>
     <button type="button" class="smart-banner-btn" id="smartBannerBtn" data-i18n="downloadBtnLabel" aria-expanded="false" aria-controls="smartBannerHelp">تنزيل</button>
   </div>
   <p class="smart-banner-help" id="smartBannerHelp" role="status" hidden></p>
   <div class="ftue-inner">
     <header class="ftue-top">
-      <span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=88" alt="" width="44" height="44"><strong data-i18n="appName">فطين</strong></span>
+      <span class="ftue-brand"><img class="brand-mark" src="/icons/icon-192.png?v=89" alt="" width="44" height="44"><strong data-i18n="appName">فطين</strong></span>
       <div class="ftue-top-actions">
         <button type="button" class="btn btn-ghost lang-btn" id="ftueLangToggle" data-i18n="toggleLanguage">English</button>
       </div>
@@ -227,7 +227,7 @@
   <aside class="sidebar" id="sidebar" aria-label="Fteen">
     <div class="sidebar-head">
       <a class="brand" href="#" id="brandHome" aria-label="Fteen">
-        <img class="brand-mark" src="/icons/icon-192.png?v=88" alt="" width="42" height="42">
+        <img class="brand-mark" src="/icons/icon-192.png?v=89" alt="" width="42" height="42">
         <span class="brand-text">
           <strong data-i18n="appName">فطين</strong>
           <small data-i18n="landingAgentTag">وكيلك الذكي</small>
@@ -389,6 +389,7 @@
   </main>
 </div>
 
+<button type="button" class="settings-return" id="settingsReturnBtn" hidden data-i18n="backToSettings">رجوع إلى الإعدادات</button>
 <!-- Settings: grouped rows; every row opens one focused page -->
 <div class="panel-backdrop" id="settingsPanel" hidden>
   <section class="panel settings-panel" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
@@ -412,18 +413,14 @@
       </button>
 <section class="settings-group" data-settings-group><h3 class="settings-group-title" data-i18n="sgUsage">الاستهلاك والاشتراكات</h3><div class="settings-card"><button type="button" class="settings-row" data-settings-page="usage"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><span class="settings-row-label" data-i18n="usageLimits">الاستهلاك وحدود الاستخدام</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="billing"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/></svg></span><span class="settings-row-label" data-i18n="billingWallet">الاشتراك والفواتير والمحفظة</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><h3 class="settings-group-title" data-i18n="sgAccountSecurity">الحساب والأمان</h3><div class="settings-card"><button type="button" class="settings-row" data-open-panel="profilePanel"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span class="settings-row-label" data-i18n="profile">حسابي</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-open-panel="profilePanel"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span class="settings-row-label" data-i18n="switchAccount">تبديل الحساب / تسجيل الدخول</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="permissions"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span><span class="settings-row-label" data-i18n="permissions">الأذونات</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="security"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 4l3 3M14 7l3 3"/></svg></span><span class="settings-row-label" data-i18n="secureStore">مخزن بيانات الاعتماد</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="security"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="settings-row-label" data-i18n="appLock">قفل التطبيق</span><span class="settings-row-value" id="settingsAppLockValue"></span><span class="settings-chev" aria-hidden="true">›</span></button>
+<button type="button" class="settings-row" data-settings-page="security"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 4l3 3M14 7l3 3"/></svg></span><span class="settings-row-label" data-i18n="accountSecurity">الأمان والأذونات</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="devices"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg></span><span class="settings-row-label" data-i18n="devicesSafety">الأجهزة والسلامة</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><h3 class="settings-group-title" data-i18n="sgIntegrations">التكامل والقدرات</h3><div class="settings-card"><button type="button" class="settings-row" data-view-target="connectors"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/></svg></span><span class="settings-row-label" data-i18n="connectors">ربط التطبيقات</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-view-target="connectors"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg></span><span class="settings-row-label" data-i18n="messagingChannels">قنوات المراسلة</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="browser"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg></span><span class="settings-row-label" data-i18n="browserCap">المتصفح</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="capabilities"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg></span><span class="settings-row-label" data-i18n="capabilities">القدرات</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="capabilities"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6"/></svg></span><span class="settings-row-label" data-i18n="codeTools">البرمجة والتنفيذ</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="assistant"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></svg></span><span class="settings-row-label" data-i18n="defaultAssistant">المساعد الافتراضي</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="app"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9h-6v-6H10v6H4z"/></svg></span><span class="settings-row-label" data-i18n="addHome">الإضافة إلى الشاشة الرئيسية</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><h3 class="settings-group-title" data-i18n="sgPersonal">التخصيص والتجربة</h3>
-<button type="button" class="settings-agent-card" data-settings-page="memory"><span class="settings-agent-mark" id="settingsAgentInitial">ف</span><span class="settings-agent-main"><strong id="settingsAgentName">فطين</strong><small id="settingsAgentMeta" data-i18n="agentCard">وكيلك والذاكرة</small></span><span class="settings-chev" aria-hidden="true">›</span></button>
+</div></section><section class="settings-group" data-settings-group><h3 class="settings-group-title" data-i18n="sgPersonal">التخصيص والتجربة</h3>
+<button type="button" class="settings-agent-card" data-settings-page="memory"><span class="settings-agent-mark" id="settingsAgentInitial" data-initial="ف" aria-hidden="true"></span><span class="settings-agent-main"><strong id="settingsAgentName">فطين</strong><small id="settingsAgentMeta" data-i18n="agentCard">وكيلك والذاكرة</small></span><span class="settings-chev" aria-hidden="true">›</span></button>
 <div class="settings-card"><button type="button" class="settings-row" data-settings-page="appearance"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z"/></svg></span><span class="settings-row-label" data-i18n="theme">المظهر</span><span class="settings-row-value" id="settingsThemeValue"></span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="notifications"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 16H6c1.5-1.7 2-3.4 2-6a4 4 0 0 1 8 0c0 2.6.5 4.3 2 6zM10 20a2.2 2.2 0 0 0 4 0"/></svg></span><span class="settings-row-label" data-i18n="notifications">الإشعارات</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="voice"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span><span class="settings-row-label" data-i18n="voiceSettings">الصوت</span><span class="settings-chev" aria-hidden="true">›</span></button>
@@ -432,9 +429,8 @@
 <button type="button" class="settings-row" data-settings-page="storage"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10"/></svg></span><span class="settings-row-label" data-i18n="storageSettings">التخزين</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="data"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span><span class="settings-row-label" data-i18n="dataControls">التحكم بالبيانات</span><span class="settings-chev" aria-hidden="true">›</span></button>
 <button type="button" class="settings-row" data-settings-page="privacy"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="settings-row-label" data-i18n="privacyCenter">الخصوصية</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-open-panel="tasksPanel"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></span><span class="settings-row-label" data-i18n="historyData">السجل والبيانات</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><div class="settings-card settings-referral-card"><button type="button" class="settings-row" data-settings-page="referral"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11"/><path d="M12 10v11M4 14h16M12 10a3 3 0 1 1 3-3c0 2-3 3-3 3zM12 10a3 3 0 1 0-3-3c0 2 3 3 3 3z"/></svg></span><span class="settings-row-label" data-i18n="referralCode">استرداد رمز دعوة</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><div class="settings-card"><button type="button" class="settings-row" data-settings-page="support"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg></span><span class="settings-row-label" data-i18n="reportIssue">الإبلاغ عن مشكلة</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="support"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.4 2.3c-.6.3-.9.8-.9 1.7M12 17h.01"/></svg></span><span class="settings-row-label" data-i18n="helpSupport">المساعدة والدعم</span><span class="settings-chev" aria-hidden="true">›</span></button>
-<button type="button" class="settings-row" data-settings-page="owner"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><span class="settings-row-label" data-i18n="ownerHealthTitle">صحة فطين (للمالك)</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><p class="settings-status" id="settingsSearchEmpty" role="status" hidden data-i18n="settingsNoResults">لا خيارات مطابقة</p>
+</div></section><section class="settings-group" data-settings-group><div class="settings-card settings-referral-card"><button type="button" class="settings-row" data-settings-page="referral"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11"/><path d="M12 10v11M4 14h16M12 10a3 3 0 1 1 3-3c0 2-3 3-3 3zM12 10a3 3 0 1 0-3-3c0 2 3 3 3 3z"/></svg></span><span class="settings-row-label" data-i18n="referralCode">استرداد رمز دعوة</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><section class="settings-group" data-settings-group><div class="settings-card"><button type="button" class="settings-row" data-settings-page="support"><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4h11l-2 4 2 4H5"/></svg></span><span class="settings-row-label" data-i18n="reportIssue">الإبلاغ عن مشكلة</span><span class="settings-chev" aria-hidden="true">›</span></button>
+<button type="button" class="settings-row" id="settingsOwnerRow" data-settings-page="owner" hidden><span class="settings-row-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></span><span class="settings-row-label" data-i18n="ownerHealthTitle">صحة فطين (للمالك)</span><span class="settings-chev" aria-hidden="true">›</span></button></div></section><p class="settings-status" id="settingsSearchEmpty" role="status" hidden data-i18n="settingsNoResults">لا خيارات مطابقة</p>
       <div class="settings-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></svg><input id="settingsSearchInput" type="search" dir="auto" autocomplete="off" data-i18n-placeholder="settingsSearch" data-i18n-aria="settingsSearch" placeholder="ابحث في الإعدادات" aria-label="ابحث في الإعدادات"></div>
     </div>
 
@@ -485,7 +481,7 @@
             <option value="formal" data-i18n="styleFormal">رسمي واحترافي</option>
           </select>
         </div>
-        <div class="settings-identity"><div class="settings-info-row"><span data-i18n="agentNameLabel">اسم رفيقك</span><strong id="identityAgentName">فطين</strong></div><div class="settings-info-row"><span data-i18n="addressingLabel">صيغة المخاطبة</span><strong id="identityAddressingValue"></strong></div><button type="button" class="btn btn-ghost settings-wide-btn" id="identityResetBtn" data-i18n="identityReset">إعادة إعداد الهوية</button><select id="companionSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"></select></div>
+        <div class="settings-identity"><div class="settings-info-row"><span data-i18n="agentNameLabel">اسم رفيقك</span> <strong id="identityAgentName">فطين</strong></div><div class="settings-info-row"><span data-i18n="addressingLabel">صيغة المخاطبة</span> <strong id="identityAddressingValue"></strong></div><button type="button" class="btn btn-ghost settings-wide-btn" id="identityResetBtn" data-i18n="identityReset">إعادة إعداد الهوية</button><select id="companionSelect" class="visually-hidden" tabindex="-1" aria-hidden="true"></select></div>
       </div>
       <h3 class="settings-subhead" data-i18n="memoriesTitle">ما يتذكره فطين عنك</h3>
       <div class="settings-card settings-form-card">
@@ -501,10 +497,9 @@
 
     <div class="settings-page" id="settingsPage-notifications" data-settings-title="notifications" hidden>
       <div class="settings-card">
-        <div class="settings-info-row">
-          <span data-i18n="notificationsInApp">إشعارات داخل فطين</span>
-          <strong data-i18n="notificationsOn">مفعّلة</strong>
-        </div>
+        <button type="button" class="settings-row" id="inAppNotifToggle" role="switch" aria-checked="true">
+          <span class="settings-row-label" data-i18n="notificationsInApp">إشعارات داخل فطين</span> <strong id="inAppNotifValue">مفعّلة</strong>
+        </button>
         <div class="settings-info-row">
           <span data-i18n="notificationsBrowser">إشعارات المتصفح</span>
           <strong id="notificationStatus"></strong>
@@ -552,7 +547,7 @@
         <div class="settings-info-row" id="installStatusRow"><span data-i18n="installApp">تثبيت فطين</span><strong id="installStatus"></strong></div>
         <button type="button" class="settings-row" id="replayIntroBtn"><span class="settings-row-label" data-i18n="replayIntroBtn">عرض الصفحة التعريفية</span><span class="settings-chev" aria-hidden="true">›</span></button>
       </div>
-      <p class="settings-version">Fteen · v88</p>
+      <p class="settings-version">Fteen · v89</p>
     </div>
 
 
@@ -681,10 +676,10 @@
   </section>
 </div>
 
-<script src="i18n.js?v=88" defer></script>
-<script src="core-ui.js?v=88" defer></script>
-<script src="app.js?v=88" defer></script>
-<script src="account-sync.js?v=88" defer></script>
-<script src="schedule-ui.js?v=88" defer></script>
+<script src="i18n.js?v=89" defer></script>
+<script src="core-ui.js?v=89" defer></script>
+<script src="app.js?v=89" defer></script>
+<script src="account-sync.js?v=89" defer></script>
+<script src="schedule-ui.js?v=89" defer></script>
 </body>
 </html>
