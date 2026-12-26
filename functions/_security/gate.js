@@ -114,6 +114,23 @@ function stripStep(step) {
   return out;
 }
 
+// The stored background-task prompt wraps the worker context
+// ("Conversation context: … Current request: …", whitespace-collapsed
+// on store). Browsers must only ever see the user's own request
+// (Hark #73): prefer the explicit requestText recorded at creation,
+// else strip the wrapper, else "" (title fallback) rather than leak
+// replayed chat when truncation cut the marker off.
+export function publicTaskPrompt(task) {
+  if (typeof task?.requestText === "string" && task.requestText.trim()) {
+    return task.requestText;
+  }
+  const prompt = typeof task?.prompt === "string" ? task.prompt : "";
+  if (!prompt.startsWith("Conversation context:")) return prompt;
+  const marker = "Current request:";
+  const i = prompt.lastIndexOf(marker);
+  return i >= 0 ? prompt.slice(i + marker.length).trim() : "";
+}
+
 export function toPublicStoredTask(task, env) {
   if (!task || typeof task !== "object" || Array.isArray(task)) {
     return task;
@@ -142,6 +159,8 @@ export function toPublicStoredTask(task, env) {
   }
   const out = { ...task };
   for (const k of TASK_INTERNAL_KEYS) delete out[k];
+  if ("prompt" in out || "requestText" in out) out.prompt = publicTaskPrompt(task);
+  delete out.requestText;
   if (Array.isArray(out.steps)) out.steps = out.steps.map(stripStep);
   if (Array.isArray(out.plan)) out.plan = out.plan.map(stripStep);
   if (out.checkpoint && typeof out.checkpoint === "object" && !Array.isArray(out.checkpoint)) {
