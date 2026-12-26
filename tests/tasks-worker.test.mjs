@@ -443,3 +443,74 @@ test("pointsDisabled: scheduled occurrence allowed with no billing writes", asyn
   assert.equal(charged, true);
   assert.equal(kv.store.size, 0);
 });
+
+// ------------------------------------------- background continuation (#28)
+
+test("partial step token stored on continuation step, sent once, cleared after use", async () => {
+  const kv = mockKv();
+  kv.seedTask("guest-abc", baseTask({
+    plan: [{ id: "s1", label: "Search sources", status: "pending" }],
+  }));
+  const { calls, fetchImpl } = mockFetch((n) => n === 1
+    ? okJson({ text: "partial findings", stopReason: "partial_budget",
+        partial: true, continuable: true, continuationToken: "aaa111.bbb222" })
+    : okJson({ text: "finished findings", stopReason: "completed" }));
+
+  await runTick({ kv, fetchImpl, now: T0, ownerId: "tick-a" });
+  let task = kv.task("task:guest-abc:t1");
+  assert.equal(task.plan.length, 2);
+  assert.equal(task.plan[1].continuationOf, "s1");
+  assert.equal(task.plan[1].continuationToken, "aaa111.bbb222",
+    "token server-side on continuation step only");
+  assert.equal(task.plan[0].continuationToken, undefined);
+  assert.ok(!JSON.stringify(task.checkpoint).includes("aaa111"),
+    "token absent from checkpoint results");
+
+  await runTick({ kv, fetchImpl, now: T0 + 60_000, ownerId: "tick-b" });
+  assert.equal(calls[1].body.continuationToken, "aaa111.bbb222",
+    "continuation step call carries token for exact resume");
+  task = kv.task("task:guest-abc:t1");
+  assert.equal(task.status, "completed");
+  assert.equal(task.partial, false);
+  assert.ok(!JSON.stringify(task).includes("aaa111"),
+    "token cleared after use");
+});
+
+test("expired checkpoint 409 closes continuation honestly partial, no restart", async () => {
+  const kv = mockKv();
+  kv.seedTask("guest-abc", baseTask({
+    plan: [
+      { id: "s1", label: "Search sources", status: "completed",
+        result: "partial findings", partial: true,
+        stopReason: "partial_budget" },
+      { id: "s1-cont1", label: "Continue and finish: Search sources",
+        status: "pending", dependsOn: ["s1"], continuationOf: "s1",
+        continuationRoot: "s1", continuationToken: "aaa111.bbb222" },
+    ],
+    currentStep: 1,
+  }));
+  const { calls, fetchImpl } = mockFetch(() =>
+    errJson(409, "continuation_expired"));
+  await runTick({ kv, fetchImpl, now: T0, ownerId: "tick-a" });
+  const task = kv.task("task:guest-abc:t1");
+  assert.equal(calls.length, 1, "no silent label-only restart call");
+  assert.equal(task.status, "completed");
+  assert.equal(task.partial, true, "honestly partial after expiry");
+  assert.equal(task.stopReason, "partial_budget");
+  assert.match(task.result, /partial findings/);
+  assert.match(task.result, /stopped before finishing/);
+  assert.ok(!JSON.stringify(task).includes("aaa111"), "token cleared");
+});
+
+test("malformed token from chat is not stored on continuation step", async () => {
+  const kv = mockKv();
+  kv.seedTask("guest-abc", baseTask({
+    plan: [{ id: "s1", label: "Search sources", status: "pending" }],
+  }));
+  const { fetchImpl } = mockFetch(() => okJson({
+    text: "partial", stopReason: "partial_budget", partial: true,
+    continuationToken: "not a token!!" }));
+  await runTick({ kv, fetchImpl, now: T0, ownerId: "tick-a" });
+  const task = kv.task("task:guest-abc:t1");
+  assert.equal(task.plan[1].continuationToken, undefined);
+});

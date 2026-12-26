@@ -173,6 +173,7 @@ import { createApprovalRequest } from "../_tools/approval-requests.js";
 import { createDecisionCard } from "../_tools/decision-cards.js";
 import { describeApproval } from "../_tools/approval-summary.js";
 import {
+  BACKGROUND_CHECKPOINT_TTL_MS,
   CEILING_MAX_STEPS, CEILING_MAX_TOOL_CALLS,
   remainingTaskBudget, resolveCaps,
 } from "./continuation.js";
@@ -564,17 +565,23 @@ export async function runAgent(opts = {}) {
   });
   let maxSteps = resolvedCaps.maxSteps;
   let maxToolCalls = resolvedCaps.maxToolCalls;
-  // Continuation (#28), server-only opts set by chat.js from the
-  // verified session: { ownerId, resume? }. Foreground only — a
-  // background (manifest) run ignores resume entirely, since its
-  // write-ahead manifest already owns recovery. A resumed run
-  // inherits the per-task budget: this request's caps are narrowed
-  // to what remains, never reset.
+  // Continuation (#28), server-only opts set by chat.js from a
+  // server-verified owner: { ownerId, resume? } — foreground session
+  // gid, or background task-record owner. A background (manifest) run
+  // may resume only when the owner matches the trusted context; the
+  // manifest still owns same-step crash recovery, the checkpoint
+  // carries exact contents+ledger across the continuation step. A
+  // resumed run inherits the per-task budget: this request's caps
+  // are narrowed to what remains, never reset.
   const continuationOwnerId =
     typeof opts.continuation?.ownerId === "string" && opts.continuation.ownerId
       ? opts.continuation.ownerId : null;
+  const backgroundContinuation = Boolean(manifestStore &&
+    projectContext?.mode === "background" &&
+    continuationOwnerId && continuationOwnerId === projectContext.ownerId);
   const resumeState =
-    !manifestStore && continuationOwnerId && continuationEnabled(env) &&
+    (!manifestStore || backgroundContinuation) &&
+    continuationOwnerId && continuationEnabled(env) &&
     opts.continuation?.resume &&
     Array.isArray(opts.continuation.resume.contents) &&
     opts.continuation.resume.contents.length > 0
@@ -2249,7 +2256,7 @@ export async function runAgent(opts = {}) {
     }).contents;
 
     checkpointContents = contents;
-    if (resumeState && !manifestStore) {
+    if (resumeState) {
       // #28 resume: seed from the checkpoint's exact contents (tool
       // results included) plus one continue turn. The fresh history
       // built above is discarded — the checkpoint already carries
@@ -2792,17 +2799,19 @@ export async function runAgent(opts = {}) {
   // partial_budget | partial_quota (| error on throw). `detail` keeps
   // the internal cause. A fallback-provider finish is partial, never
   // "completed" (it used to be labelled completed).
-  // #28: a foreground partial_budget run with a budget detail
+  // #28: a partial_budget run with a budget detail
   // (exhausted|stalled|timeout|budget) saves a single-use KV
-  // checkpoint so «كمّل» resumes instead of restarting. Never for
+  // checkpoint so «كمّل» (foreground) or the worker's continuation
+  // step (background, owner-matched manifest run, 24 h TTL for queue
+  // pickup) resumes instead of restarting. Never for
   // approval/decision-blocked runs (the card owns the next step),
-  // quota/completed runs, background (manifest) runs, or the alt
-  // tool engine (its calls are not in contents/ledger, so a resume
-  // could repeat them). Save failure never fails the run: the
-  // partial answer returns without a token.
+  // quota/completed runs, or the alt tool engine (its calls are not
+  // in contents/ledger, so a resume could repeat them). Save failure
+  // never fails the run: the partial answer returns without a token.
   let continuation = null;
   const outcomeDetail = task.stopReason || (task.truncated ? "max_tokens" : null);
-  if (!manifestStore && continuationOwnerId && continuationEnabled(env) &&
+  if ((!manifestStore || backgroundContinuation) &&
+      continuationOwnerId && continuationEnabled(env) &&
       ["exhausted", "stalled", "timeout", "budget"].includes(outcomeDetail) &&
       !task.approvalRequest && !(task.decisionCards?.length) &&
       task.toolEngine !== "openai-compat" && checkpointContents?.length) {
@@ -2823,6 +2832,8 @@ export async function runAgent(opts = {}) {
         signature, ok: seen.ok === true,
         ...(seen.response ? { response: seen.response } : {}),
       })),
+      ...(backgroundContinuation
+        ? { ttlMs: BACKGROUND_CHECKPOINT_TTL_MS } : {}),
     }).catch(() => null);
     if (saved?.token) {
       continuation = {

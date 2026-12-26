@@ -42,6 +42,9 @@ export const TASK_MAX_WALL_MS = 15 * 60 * 1000;
 // worker to pick the task up, short enough that stale approvals, prices,
 // and connector state are re-read instead of trusted.
 export const CHECKPOINT_TTL_MS = 60 * 60 * 1000;
+// Background checkpoints wait on queue/sweep pickup, so they live
+// longer — still bounded and owner-scoped (Hark #28 background slice).
+export const BACKGROUND_CHECKPOINT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const PARTIAL_REASONS = new Set(["exhausted", "stalled", "timeout", "budget"]);
 
@@ -110,6 +113,7 @@ export function toolCallDedupeKey(taskId, callId) {
 // is server-verified at issue and at resume — never taken from a body.
 export function buildCheckpointMeta({
   taskId, ownerId, stopReason, used, contentsRef, contentsSha256, nowMs,
+  ttlMs,
 } = {}) {
   if (!taskId || !ownerId || !contentsRef || !contentsSha256) return null;
   if (!PARTIAL_REASONS.has(stopReason)) return null;
@@ -130,7 +134,8 @@ export function buildCheckpointMeta({
     contentsRef: String(contentsRef),
     contentsSha256: String(contentsSha256),
     createdAtMs: now,
-    expiresAtMs: now + CHECKPOINT_TTL_MS,
+    expiresAtMs: now + clampInt(ttlMs, CHECKPOINT_TTL_MS, 60_000,
+      BACKGROUND_CHECKPOINT_TTL_MS),
   };
 }
 
