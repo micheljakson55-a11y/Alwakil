@@ -820,6 +820,9 @@ export async function createTask(env, user, input = {}, { internalMirror = false
     userId: user,
     title,
     ...(prompt ? { prompt } : {}),
+    ...(input.requestText !== undefined && input.requestText !== null
+      ? { requestText: cleanShortText(String(input.requestText), "requestText", LIMITS.maxTaskPromptChars) }
+      : {}),
     status,
     background: input.background !== false,
     steps: cleanSteps(input.steps ?? input.plan,

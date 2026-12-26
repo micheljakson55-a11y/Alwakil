@@ -664,14 +664,23 @@ async function maybeCreateBackgroundTask(env, parsed, classification) {
   const context = parsed.messages.slice(0, lastUserIndex).slice(-6)
     .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
     .join("\n");
-  const prompt = (context
-    ? `Conversation context:\n${context}\n\nCurrent request:\n${request}`
-    : request).slice(0, 4000);
+  // The request itself is never truncated away by long context: cap
+  // the replayed context to whatever room the request leaves (the
+  // old slice(0, 4000) could cut the request — and the marker the
+  // approval card strips on — off entirely, Hark #73).
+  const requestText = request.slice(0, 4000);
+  const contextBudget = Math.max(0, 4000 - requestText.length - 40);
+  const trimmedContext = context.length > contextBudget
+    ? context.slice(context.length - contextBudget) : context;
+  const prompt = trimmedContext
+    ? `Conversation context:\n${trimmedContext}\n\nCurrent request:\n${requestText}`
+    : requestText;
   let task;
   try {
     task = await storeTask(env, parsed.guestId, {
       title: request.replace(/\s+/g, " ").trim().slice(0, 200),
       prompt,
+      requestText,
       status: classification.requiresApproval ? "awaiting_approval" : "pending",
       background: true,
       steps: classification.plan,
