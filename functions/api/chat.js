@@ -115,6 +115,7 @@ import { publicOutcome, runOutcome } from "../_agent/run-outcome.js";
 import { consumeCheckpoint } from "../_agent/continuation-store.js";
 import { applyServerHistory, captureAssistantText, saveServerHistory } from "../_security/server-history.js";
 import { routeAgentModel } from "../_agent/model-routing.js";
+import { enrichPlainOptsWithSearch } from "../_agent/search-fallback.js";
 import { shipLogLine } from "../_security/log-sink.js";
 import {
   DEFAULT_MODEL,
@@ -857,16 +858,20 @@ function fallbackChainForAgentError(chain, err, env) {
 // provider is configured (or attachments made the chain Gemini-only).
 // (Kept from PR #1 when merging V4: V4's chat.js had dropped it, which
 // broke the mid-run Groq fallback and its test.)
-function agentFallbackGenerate(chain, plainOpts) {
+function agentFallbackGenerate(chain, plainOpts, ensurePlainSearch = null) {
   const fallbackChain = chain.filter((entry) => entry.provider.id !== "gemini");
   if (fallbackChain.length === 0) return undefined;
-  return ({ messages, signal }) =>
-    generateWithFallback(fallbackChain, {
+  return async ({ messages, signal }) => {
+    // Search intent must survive the tool-less finish (Hark #69):
+    // server-side results ride in the plain prompt.
+    if (ensurePlainSearch) await ensurePlainSearch();
+    return generateWithFallback(fallbackChain, {
       ...plainOpts,
       messages,
       attachments: [],
       signal: signal || plainOpts.signal,
     });
+  };
 }
 
 
@@ -908,7 +913,8 @@ export async function tryStrippedRescue(env, parsed, privacy, opts = {}) {
   try {
     const result = await generateWithFallback(chain, {
       env,
-      systemPrompt: "You are Fteen (Arabic name: فطين), a helpful Arabic-first assistant. Introduce yourself with one name only, never duplicated in parentheses; if context names a user-chosen companion name, use that name. Answer the user's current message directly and concisely in their language. You do not have access to earlier conversation, memory, files, or tools in this reply; do not claim otherwise. If they asked for prepared options, present them clearly as a short numbered list with what happens if each is chosen.",
+      systemPrompt: "You are Fteen (Arabic name: فطين), a helpful Arabic-first assistant. Introduce yourself with one name only, never duplicated in parentheses; if context names a user-chosen companion name, use that name. Answer the user's current message directly and concisely in their language. You do not have access to earlier conversation, memory, files, or tools in this reply; do not claim otherwise. If they asked for prepared options, present them clearly as a short numbered list with what happens if each is chosen." +
+        (opts.searchBlock ? `\n${opts.searchBlock}` : ""),
       messages: [{ role: "user", content: last.slice(0, 6000) }],
       attachments: [],
       maxTokens: 1024,
@@ -1396,7 +1402,7 @@ async function agentStreamingResponse({
   onAgentSuccess, projectContext = null, connectorContext = null, scheduleContext = null,
   billing = null, agentModel = null, geminiApiKey = undefined,
   classification = null, fileDeliverable = null, approvalContext = null, userId = null,
-  privacy = null, continuation = null,
+  privacy = null, continuation = null, ensurePlainSearch = null,
 }) {
   const abort = new AbortController();
   const onClientAbort = () => abort.abort(adapterOpts.signal?.reason);
@@ -1435,7 +1441,7 @@ async function agentStreamingResponse({
       limits: classification.limits,
     } : {}),
     timeoutMs: agentTimeoutMs(env),
-    fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
+    fallbackGenerate: agentFallbackGenerate(chain, plainOpts, ensurePlainSearch),
     onEvent: (event) => {
       log?.event(event);
       const payload = toPublicEvent(translator.translate(event), env);
@@ -1485,6 +1491,7 @@ async function agentStreamingResponse({
       // and never reaches the client as text. Provider pressure
       // on both routes queues the file instead of rejecting it.
       try {
+        if (ensurePlainSearch) await ensurePlainSearch();
         const result = await generateWithFallback(fallbackChain, plainOpts);
         log?.clearError();
         log?.set({ provider: result.providerId, model: result.model, fallback: true });
@@ -1529,6 +1536,7 @@ async function agentStreamingResponse({
     }
     if (fallbackChain.length > 0) {
       try {
+        if (ensurePlainSearch) await ensurePlainSearch();
         const started = await streamWithFallback(fallbackChain, plainOpts);
         log?.clearError();
         log?.set({ provider: started.providerId, model: started.model, fallback: true });
@@ -1552,7 +1560,8 @@ async function agentStreamingResponse({
         }
         const rescued = await tryStrippedRescue(env, parsed, privacy, {
           signal: adapterOpts.signal, userKey: adapterOpts.userKey,
-          chain, err: fallbackErr });
+          chain, err: fallbackErr,
+          searchBlock: (await ensurePlainSearch?.())?.block || null });
         if (rescued) {
           log?.clearError();
           log?.set({ provider: rescued.providerId, model: rescued.model, fallback: true });
@@ -2304,6 +2313,24 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         : ""),
   };
 
+  // Hark #69: the plain route must not refuse search it can run
+  // server-side. Lazily (only if the plain route is actually used,
+  // so agent successes burn no search quota) and once per request,
+  // enrich plainOpts with live search results for search/current
+  // intents. The block is kept for the stripped rescue too.
+  let plainSearchPromise = null;
+  let plainSearchBlock = null;
+  const ensurePlainSearch = () => {
+    plainSearchPromise ??= enrichPlainOptsWithSearch({
+      env, text: lastUserMessage(parsed.messages), privacy,
+      hasAttachments, plainOpts, signal: request.signal, log,
+    }).then((status) => {
+      plainSearchBlock = status?.block || null;
+      return status;
+    }).catch(() => null);
+    return plainSearchPromise;
+  };
+
   // With attachments there is no fallback provider, so a retryable
   // Gemini failure is reported honestly as file analysis being down
   // rather than as a generic quota error the user cannot act on.
@@ -2370,6 +2397,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       privacy,
       continuation,
       userId: verifiedUserId,
+      ensurePlainSearch,
       onAgentSuccess: (result) =>
         persistAgentSuccess(env, parsed, result, classification),
     });
@@ -2398,7 +2426,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         specialist: classification.specialist,
         limits: classification.limits,
         timeoutMs: agentTimeoutMs(env),
-        fallbackGenerate: agentFallbackGenerate(chain, plainOpts),
+        fallbackGenerate: agentFallbackGenerate(chain, plainOpts, ensurePlainSearch),
         onEvent: (event) => {
           log.event(event);
           events.push(event);
@@ -2437,6 +2465,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         const fallbackChain = fallbackChainForAgentError(chain, err, env);
         if (fallbackChain.length > 0) {
           try {
+            await ensurePlainSearch();
             const result = await generateWithFallback(fallbackChain, plainOpts);
             log.clearError();
             log.set({ provider: result.providerId, model: result.model, fallback: true });
@@ -2470,7 +2499,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
               if (queued) return queued;
             }
             const stripped = await tryStrippedRescue(env, parsed, privacy, {
-              signal: request.signal, userKey: adapterOpts.userKey, chain, err: fallbackErr });
+              signal: request.signal, userKey: adapterOpts.userKey, chain, err: fallbackErr, searchBlock: plainSearchBlock });
             if (stripped) {
               log.clearError();
               const billingInfo = billing ? await billing.settle(1) : null;
@@ -2513,6 +2542,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
 
   if (!parsed.stream) {
     try {
+      await ensurePlainSearch();
       const result = await generateWithFallback(chain, plainOpts);
       log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
       const rescued = await rescuePlainText({
@@ -2546,7 +2576,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
         if (queued) return queued;
       }
       const stripped = await tryStrippedRescue(env, parsed, privacy, {
-        signal: request.signal, userKey: adapterOpts.userKey, chain, err });
+        signal: request.signal, userKey: adapterOpts.userKey, chain, err, searchBlock: plainSearchBlock });
       if (stripped) {
         log.clearError();
         const billingInfo = billing ? await billing.settle(1) : null;
@@ -2567,6 +2597,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   // to the client as text; provider pressure queues the file.
   if (fileDeliverable && !parsed.background) {
     try {
+      await ensurePlainSearch();
       const result = await generateWithFallback(chain, plainOpts);
       log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
       const rescued = await rescuePlainText({
@@ -2603,7 +2634,8 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
   // before we commit to an SSE response. Once a chunk exists there is
   // no provider switching (see _providers/router.js).
   try {
-    const started = await streamWithFallback(chain, adapterOpts);
+    await ensurePlainSearch();
+    const started = await streamWithFallback(chain, plainOpts);
     log.set({ provider: started.providerId, model: upstreamModel(started.providerId, started.model, env) });
     if (billing) await billing.settle(hasAttachments ? 3 : 1);
     return sseResponse(started.firstChunk, started.iterator, log);
@@ -2625,7 +2657,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       // Quota/config/model errors are excluded: a generate call would
       // fail identically and only burn more quota.
       try {
-        const result = await generateWithFallback(chain, adapterOpts);
+        const result = await generateWithFallback(chain, plainOpts);
         log.set({ provider: result.providerId, model: upstreamModel(result.providerId, result.model, env) });
         return jsonResponse({
           text: sanitizeFinalText(result.text),
@@ -2640,7 +2672,7 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       }
     }
     const stripped = await tryStrippedRescue(env, parsed, privacy, {
-      signal: request.signal, userKey: adapterOpts.userKey, chain, err });
+      signal: request.signal, userKey: adapterOpts.userKey, chain, err, searchBlock: plainSearchBlock });
     if (stripped) {
       log.clearError();
       const billingInfo = billing ? await billing.settle(1) : null;
