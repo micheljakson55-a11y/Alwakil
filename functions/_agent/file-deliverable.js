@@ -193,6 +193,27 @@ export function detectFileDeliverable(input) {
 
   const hasCreate = CREATE_VERB.test(text);
   const hasSave = SAVE_VERB.test(text);
+  // Hark #74: a prose report/document is a chat answer, not a file,
+  // unless the user explicitly asks for a file/format/save/download.
+  // "اكتب تقريرًا من 10 أقسام" and "create a report" answer inline
+  // (numbered sections render in the bubble); "اكتب تقريرًا كملف PDF"
+  // / "save the report" still deliver a file. Game/site/app/code and
+  // spreadsheet/presentation stay inherently-file deliverables.
+  const explicitFile =
+    explicitFileDemand || Boolean(filenameHint) || Boolean(formatHint) ||
+    hasSave || /\b(?:file|downloadable|attachment)\b|(?:ملف|قابل للتحميل|مرفق)/.test(text);
+  // Summarizing/analyzing an attached file is a chat answer even when
+  // phrased "write a summary of this file" / "لخص هذا الملف" — only an
+  // explicit save/format demand turns it into a deliverable.
+  const aboutAFile =
+    /\b(?:summarize|summarise|summary of|analyze|analyse|explain|what(?:'s| is) in)\b[^.\n]{0,40}\bfile\b/.test(text) ||
+    /(?:لخص|ملخص|اشرح|حلل|ما في|ماذا في)[^.\n]{0,30}(?:الملف|ملف)/.test(text);
+  if (aboutAFile && !explicitFileDemand && !filenameHint && !formatHint && !hasSave) {
+    return null;
+  }
+  if ((deliverable === "report" || deliverable === "document") && !explicitFile) {
+    return null;
+  }
   // A bare noun ("الموقع بطيء", "the report is late") is not a request.
   if (!hasCreate && !hasSave && !explicitFileDemand) return null;
   // "افتح الموقع" / "visit the website" is browsing, not building:
@@ -372,6 +393,27 @@ export function extractDeliverableCode(text, detection = null) {
   return null;
 }
 
+// Deterministic 2-3 line summary of a prose deliverable for the chat
+// bubble: the first heading (if any) plus the first real paragraph,
+// clipped. Never invents content — it excerpts the deliverable itself.
+export function summarizeDeliverableText(text, maxChars = 240) {
+  const lines = String(text || "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const picked = [];
+  for (const line of lines) {
+    const heading = line.match(/^#{1,3}\s+(.+)$/);
+    if (heading && picked.length === 0) { picked.push(heading[1].trim()); continue; }
+    if (/^#{1,3}\s/.test(line) || /^[-*|>]/.test(line) || /^\d+[.)]\s/.test(line)) {
+      if (picked.length) break;
+      continue;
+    }
+    picked.push(line.replace(/\*\*([^*]+)\*\*/g, "$1"));
+    break;
+  }
+  let out = picked.join("\n").trim();
+  if (out.length > maxChars) out = `${out.slice(0, maxChars - 1).trimEnd()}…`;
+  return out;
+}
+
 // Whole-text packaging for report/file/document replies that arrived
 // as prose (no fence): the reply itself is the deliverable. Never
 // used for game/site/app/code, where prose is not a working build.
@@ -397,7 +439,9 @@ function wholeTextArgs(text, detection) {
       filename: filenameFor({ detection, format, content: value }),
       format, content: value,
     },
-    strippedText: "",
+    // Hark #74: the bubble carries a short summary, not only the
+    // saved-file line, so the user sees what the file contains.
+    strippedText: summarizeDeliverableText(value),
     source: "whole-text",
   };
 }

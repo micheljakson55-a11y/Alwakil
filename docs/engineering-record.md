@@ -472,3 +472,27 @@ backlog #4 (continuation) unless Hark severity reorders it.
 - Remaining: #34 slice 2 (TaskRunner wiring behind TASK_RUNTIME),
   #39 recipient/subject/before-after card fields. Hark retest #73:
   send the test@example.com email twice, «طلبك بالضبط» = request only.
+
+## Cycle 2026-12-26 05:05 +03 (Glint autonomous) — report inline, not file (#74, v87)
+- Discovered: v86 live (health ok, pointsDisabled). #74 remainder:
+  detectFileDeliverable forced create_file for any create-verb +
+  report/document noun, so a 10-section report arrived only as a
+  file card labelled partial; whole-text rescue left the bubble with
+  only «حفظته في ملف…»; summarize-a-file phrased with a write verb
+  could also be captured.
+- Changed: prose report/document is a chat answer unless a file,
+  format, filename, save or download is explicitly asked
+  (game/site/app/code/spreadsheet/presentation stay file
+  deliverables); summarize/analyze/explain-a-file (ar/en) stays
+  inline without an explicit save/format demand; explicit whole-text
+  files carry a deterministic heading+first-paragraph summary
+  (≤240 chars, excerpt only) in the bubble; a complete deliverable
+  rescued from the fallback provider's full text no longer keeps the
+  provider_fallback partial label (truncated text stays partial).
+- Verified: tests/file-deliverable.test.mjs 16/16 (detector ar/en
+  inline vs explicit, inline chat no artifact, explicit file summary
+  bubble); full suite/check counts in PR. Points stay disabled.
+- Remaining: #76 reply language/identity, #39 decision-card fields,
+  #34 slice 3 (needs TASK_RUNNER binding). Hark retest #74: 10-section
+  report inline numbered 1–10 complete; summarize-file inline;
+  explicit PDF/file report with summary bubble.
