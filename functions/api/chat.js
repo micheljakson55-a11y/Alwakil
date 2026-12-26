@@ -1961,16 +1961,20 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     projectContext = foregroundProjectContext(session);
   }
 
-  // #28 continuation: foreground runs carry the verified session gid
-  // as checkpoint owner so a partial outcome can issue a token. A
-  // supplied token is consumed (single-use) BEFORE classification,
-  // billing, or any agent work; a refused token (expired, other
-  // owner, tampered, already used, feature off) is an honest 409 —
-  // never a silent fresh restart pretending to resume.
-  let continuation = null;
-  if (!parsed.background && !worker && session?.gid) {
-    continuation = { ownerId: session.gid };
-  }
+  // #28 continuation: checkpoint owner is always server-verified —
+  // foreground: the signed session gid; background: the task-record
+  // owner in the trusted ProjectContext (never the body). A supplied
+  // token is consumed (single-use) BEFORE classification, billing, or
+  // any agent work; a refused token (expired, other owner, tampered,
+  // already used, feature off) is an honest 409 — never a silent
+  // fresh restart pretending to resume. The background token rides
+  // only in the worker's non-stream payload and its server-side task
+  // record; client task serialization strips it (gate.js).
+  const continuationOwnerId = parsed.background && worker
+    ? projectContext?.ownerId
+    : !worker ? session?.gid : null;
+  let continuation = continuationOwnerId
+    ? { ownerId: continuationOwnerId } : null;
   if (parsed.continuationToken) {
     const arabic = /[\u0600-\u06FF]/.test(lastUserMessage(parsed.messages));
     const expired = () => errorResponse(409, "continuation_expired", arabic
@@ -1978,10 +1982,10 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       : "This continuation has expired — please start a new request.");
     if (!continuation) return expired();
     const resumed = await consumeCheckpoint({
-      env, ownerId: session.gid, token: parsed.continuationToken,
+      env, ownerId: continuationOwnerId, token: parsed.continuationToken,
     }).catch(() => null);
     if (!resumed || resumed.error) return expired();
-    continuation = { ownerId: session.gid, resume: resumed };
+    continuation = { ownerId: continuationOwnerId, resume: resumed };
     log.set({ continuation: true });
   }
 
