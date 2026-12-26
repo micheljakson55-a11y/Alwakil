@@ -119,6 +119,7 @@ import { enrichPlainOptsWithSearch } from "../_agent/search-fallback.js";
 import {
   isExplicitReminderRequest, REMINDER_PLAIN_BLOCK, tryCreateReminder,
 } from "../_agent/reminder-fallback.js";
+import { tryStoreExplicitMemory } from "../_agent/memory-fallback.js";
 import { shipLogLine } from "../_security/log-sink.js";
 import {
   DEFAULT_MODEL,
@@ -2200,6 +2201,39 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
       },
     };
     log.set({ plan: tier, points: estimate.points });
+  }
+
+  // Hark #72: an explicit "remember / تذكر / احفظ" request is stored
+  // deterministically server-side before any model (or background
+  // task) runs, on every route — plain, agent, or provider-pressure.
+  // The confirmation is produced only after createMemory succeeded;
+  // failure answers honestly here so no model can claim "remembered"
+  // for something that was not saved.
+  if (!parsed.background && !hasAttachments && !continuation?.resume) {
+    const memoryResult = await tryStoreExplicitMemory({
+      env, guestId: parsed.guestId, messages: parsed.messages,
+    }).catch(() => null);
+    if (memoryResult) {
+      log.set({ mode: "memory_store", provider: "fteen-memory",
+        stream: parsed.stream });
+      const billingInfo = billing
+        ? await billing.settle(memoryResult.saved ? 1 : 0) : null;
+      const memoryInfo = {
+        saved: memoryResult.saved,
+        ...(memoryResult.reason ? { reason: memoryResult.reason } : {}),
+        ...(memoryResult.partial ? { partial: true } : {}),
+        ...(memoryResult.deduped ? { deduped: true } : {}),
+        memories: memoryResult.memories,
+      };
+      if (parsed.stream) {
+        return sseFromBuffered([], memoryResult.text, memoryInfo, billingInfo);
+      }
+      return jsonResponse({
+        text: memoryResult.text, model: null, provider: "fteen-memory",
+        memory: memoryInfo,
+        ...(billingInfo ? { billing: billingInfo } : {}),
+      });
+    }
   }
 
   if (classification.requiresApproval && !parsed.background &&

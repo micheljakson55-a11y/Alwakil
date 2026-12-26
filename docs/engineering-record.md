@@ -430,3 +430,23 @@ backlog #4 (continuation) unless Hark severity reorders it.
   wiring/UI guards); full suite/check counts in PR. Points disabled.
 - Remaining: #72 memory store, PR #81 (Hark #73, rebase+stamp),
   #34 slice 2. Hark retest #70 ar/en guest email + reject.
+
+## Cycle 2026-12-26 (Glint) — explicit memory store (#72, v83)
+- Discovered: no chat path wrote memories at all — memoryFlushCandidates
+  was dead code and persistAgentSuccess only mirrors task history, so
+  "Remember my favorite food is kabsa" was confirmed by the model but
+  never stored; Arabic was stored verbatim as «تذكر أن…» when it landed.
+- Changed: functions/_agent/memory-fallback.js — explicit remember/
+  تذكر/احفظ requests (ar/en) parse server-side into normalized facts
+  («Favorite food: kabsa», «لوني المفضل: الأخضر» + «اسم قطتي: لؤلؤة»),
+  multi-fact split, known-subject keys supersede on change, dedupe via
+  createMemory, secrets/identifiers/instruction payloads rejected,
+  questions and "remember to…" fall through. chat.js intercepts before
+  background/model routing on every route; confirmation only after the
+  store succeeded, honest not-saved text otherwise, memory event/field
+  in SSE+JSON. memoryFlushCandidates now returns normalized facts.
+- Verified: tests/memory-store.test.mjs (acceptance ar/en, 5/5 dedupe,
+  supersede, honest failure, secrets, wiring order); full counts in PR.
+  Points stay disabled, no env changes.
+- Remaining: PR #81 (Hark #73, rebase+stamp), #34 slice 2. Hark retest
+  #72 acceptance ar/en + panel count.
