@@ -142,6 +142,42 @@ export function parseTaskKey(key) {
 export function taskObjective(task) {
   return task?.objective || task?.goal || task?.prompt || task?.title || "";
 }
+
+// Hark #76: the reply language is the language of the user's request,
+// stored at creation (metadata.language). It was stored but never
+// read, and the objective mixes replayed conversation context (often
+// Arabic) with the request, so English tasks answered in Arabic.
+// Fallbacks for older tasks: requestText, then the "Current request:"
+// section, then the objective's letter balance.
+export function taskReplyLanguage(task) {
+  const stored = task?.metadata?.language || task?.metadata?.objective?.language;
+  if (stored === "ar" || stored === "en") return stored;
+  const objective = String(taskObjective(task) || "");
+  const current = objective.match(/Current request:\n([\s\S]*)$/)?.[1];
+  const text = String(task?.requestText || current || objective);
+  const arabic = (text.match(/[\u0600-\u06FF]/g) || []).length;
+  const latin = (text.match(/[A-Za-z]/g) || []).length;
+  if (arabic === 0) return "en";
+  if (latin === 0) return "ar";
+  return arabic >= latin / 3 ? "ar" : "en";
+}
+export function taskAssistantName(task) {
+  const raw = String(task?.metadata?.companionName || "")
+    .replace(/[\u0000-\u001f<>]/g, " ").trim();
+  return raw.slice(0, 40);
+}
+// Backstop mirroring functions/_agent/language.js: a task result
+// never opens with «أنا فطين.» / "I am <name>." when content follows.
+export function stripSelfIntroduction(text) {
+  if (typeof text !== "string" || !text.trim()) return text ?? "";
+  let out = text.replace(
+    /^\s*أنا\s+([^\s.،,]{2,30})(?:[،,]\s*[^.\n]{0,80})?\s*[.。!]\s+(?=\S)/,
+    (m, name) => (["آسف", "هنا", "جاهز", "متأكد", "سعيد"].includes(name) ? m : ""));
+  out = out.replace(
+    /^\s*I(?:'m| am)\s+([A-Za-z][A-Za-z'-]{1,29})(?:,\s*[^.\n]{0,100})?\.\s+(?=\S)/,
+    (m, name) => (["sorry", "here", "ready", "happy", "not"].includes(name.toLowerCase()) ? m : ""));
+  return out === text ? text : out.replace(/^\s+/, "");
+}
 export function taskGuestId(task, keyParts) {
   return task?.guestId || task?.userId || task?.user || keyParts?.user || "";
 }
@@ -406,13 +442,22 @@ export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG
   const step = plan[stepIndex];
   const specialist = taskSpecialist(task, step);
   const clarifications = taskClarifications(task);
+  const replyLanguage = taskReplyLanguage(task);
+  const assistantName = taskAssistantName(task);
   const head = [
     "You are executing one step of a background task for the user. " +
       "Execute ONLY the current step below, completely, and report its result. " +
       "Do not attempt later steps. If you create a file, return it as an artifact " +
       "and refer to it by filename only — never invent a download link or a sandbox: URL, " +
       "and never state a retrieval/access date for a source. " +
-      "Reply in the language of the objective.",
+      `Reply language: ${replyLanguage} — write this step's result ` +
+      (replyLanguage === "en"
+        ? "entirely in English, even if the objective or its conversation context contains Arabic. "
+        : "entirely in Arabic, even if the objective or its conversation context contains English. ") +
+      "Do not introduce yourself and do not open with «أنا …» or \"I am …\" — start with the result itself." +
+      (assistantName
+        ? `\nAssistant name: ${assistantName} — your one name in this conversation; never call yourself Fteen, فطين, or any other name.`
+        : ""),
     SPECIALIST_GUIDANCE[specialist],
     `Objective:\n${truncateMiddle(taskObjective(task), 3_000)}`,
     clarifications.length
@@ -431,16 +476,17 @@ export function buildStepMessages(task, plan, stepIndex, config = DEFAULT_CONFIG
     plan: "Current step: plan this task. Reply with ONLY a JSON object, no prose: " +
       '{"steps":[{"label":"<one concrete step with its expected output>","specialist":"research|coding|browser|analysis|general"}]}. ' +
       "Give 2-6 steps derived from the objective itself (not generic phases like understand/plan/verify), " +
-      "in execution order, each label at most 300 characters, in the language of the objective. " +
+      "in execution order, each label at most 300 characters, in the reply language above. " +
       "Do not execute any step now.",
     replan: "Current step: replan the remaining work. A previous step failed or stopped early; " +
       "its error and the results so far are in the checkpoint above. Reply with ONLY a JSON object, no prose: " +
       '{"steps":[{"label":"<one concrete remaining step with its expected output>","specialist":"research|coding|browser|analysis|general"}]}. ' +
       "Give 1-6 steps that finish the objective without repeating completed work, each label at most 300 " +
-      "characters, in the language of the objective. Do not execute any step now.",
+      "characters, in the reply language above. Do not execute any step now.",
     summary: "Current step: write the final deliverable for the objective from the step results above. " +
       "Do not redo the work and do not invent facts: cite only URLs that appear in the step results, " +
-      "keep file references by filename only, and state plainly any part that did not finish.",
+      "keep file references by filename only, and state plainly any part that did not finish. " +
+      `Write the final result entirely in ${replyLanguage === "en" ? "English" : "Arabic"} and start with the result itself — no self-introduction.`,
   }[step.kind];
   const tail = kindTail ||
     `Current step (${stepIndex + 1} of ${plan.length}): ${truncateMiddle(step.label, 500)}`;
@@ -749,13 +795,13 @@ export function buildFinalResult(plan, config = DEFAULT_CONFIG, objective = "") 
     : "";
   const summary = [...plan].reverse().find((s) => s.kind === "summary" && done(s));
   if (summary) {
-    return truncate(stripFakeLinks(summary.result) + note, cfg.maxResultChars);
+    return truncate(stripSelfIntroduction(stripFakeLinks(summary.result)) + note, cfg.maxResultChars);
   }
   let parts = plan.filter((s) => done(s) && s.kind !== "plan" && s.kind !== "replan" &&
     s.kind !== "scope" && !LEGACY_TALK.test(String(s.label || "").trim()));
   if (!parts.length) parts = plan.filter(done);
   if (!parts.length) return truncate(note.trim(), cfg.maxResultChars);
-  if (parts.length === 1) return truncate(stripFakeLinks(parts[0].result) + note, cfg.maxResultChars);
+  if (parts.length === 1) return truncate(stripSelfIntroduction(stripFakeLinks(parts[0].result)) + note, cfg.maxResultChars);
   const body = parts
     .map((s) => `## ${truncateMiddle(s.label || "", 160)}\n${stripFakeLinks(s.result)}`)
     .join("\n\n");

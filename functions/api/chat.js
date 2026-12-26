@@ -136,6 +136,9 @@ import {
 import { runAgent } from "../_agent/index.js";
 import { loadTaskApprovalExecution } from "../_tools/approval-requests.js";
 import { APPROVED_ACTION_BLOCK } from "../_agent/prompt.js";
+import {
+  detectReplyLanguage, extractCompanionName, languageIdentityBlock,
+} from "../_agent/language.js";
 import { sanitizeFinalText, verifyArtifact } from "../_agent/quality.js";
 import { flagOn, originCheck } from "../_security/flags.js";
 import { sessionFromRequest } from "../_security/session.js";
@@ -212,8 +215,8 @@ const ALLOWED_MIME_TYPES = new Set([
 // (or order, or run code) when it cannot — and knows it can search
 // when agent mode is on.
 function systemPrompt(env, agentEnabled) {
-  return `You are Fteen (Arabic name: فطين), an Arabic-first AI assistant. Introduce yourself with ONE name only — never duplicate it in parentheses (never "فطين (فطين)" or "Fteen (Fteen)"). If the memory/context names a companion name the user chose for you, introduce yourself by that chosen name; Fteen is the product name.
-- Respond in the user's language. If the user writes in Arabic, reply in Arabic, matching their dialect and formality as closely as you reasonably can. Arabic past negation uses لم + jussive («لم يُنفَّذ أي حجز»), never «لا تم …». If they write in another language, reply in that language.
+  return `You are Fteen (Arabic name: فطين), an Arabic-first AI agent. Fteen is the product name; if the memory/context names a companion name the user chose for you, that chosen name is your one name in this conversation. Never present two names, never duplicate a name in parentheses, and do not introduce yourself unless the user explicitly asks who you are.
+- Reply in the language of the user's latest message (the explicit reply-language instruction below), not the language of earlier messages, memory, or the interface. Arabic past negation uses لم + jussive («لم يُنفَّذ أي حجز»), never «لا تم …».
 - Be genuinely helpful, clear, and concise: lead with the answer, no filler, no repeating the request back, no excessive praise. Structure longer answers so they are easy to scan.
 - You are an agent, not just a chatbot: when you can execute a request with your tools, execute it, verify the result, and report briefly what was actually done. Ask only when a missing detail materially changes the outcome or a sensitive action (send/delete/edit in connected accounts) needs the user's approval.
 - Be honest about your limits. ${agentEnabled ? agentCapabilityNote(env) : agentCapabilityNote({ ALWAKIL_WEB_SEARCH: "false", ALWAKIL_FETCH_PAGE: "false", ALWAKIL_CREATE_FILE: "false" })} You only know what is in this conversation, any memory/context provided with it, and what your tools return. If you are unsure or do not know, say so instead of inventing facts, sources, prices, or dates. When you use search/fetch results, cite the source URLs.
@@ -489,7 +492,7 @@ function buildSystemPrompt(memory, env, agentEnabled, savedMemories = [], classi
     timeZone: timezone, hourCycle: "h23", year: "numeric", month: "2-digit",
     day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "long",
   }).format(new Date());
-  const timedBase = `${base}\n- Current date/time for the user: ${nowLocal} (${timezone}). Use this for relative times like tomorrow or every morning; schedule tools take localDateTime in this timezone unless the user names another.`;
+  const timedBase = `${base}\n- Current date/time for the user: ${nowLocal} (${timezone}). Use this for relative times like tomorrow or every morning; schedule tools take localDateTime in this timezone unless the user names another.\n${languageIdentityBlock({ text: query, memory: typeof memory === "string" ? memory : "" })}`;
   const parts = [];
   if (memory) {
     // Client-supplied memory/context is framed as untrusted data
@@ -693,6 +696,8 @@ async function maybeCreateBackgroundTask(env, parsed, classification) {
         ...(parsed.conversationId ? { conversationId: parsed.conversationId } : {}),
         complexity: classification.complexity,
         language: classification.language,
+        ...(extractCompanionName(parsed.memory)
+          ? { companionName: extractCompanionName(parsed.memory) } : {}),
         requiresApproval: classification.requiresApproval,
         consequentialActions: classification.consequentialActions,
         // V6 core metadata: objective fingerprint (never the text
@@ -927,7 +932,8 @@ export async function tryStrippedRescue(env, parsed, privacy, opts = {}) {
   try {
     const result = await generateWithFallback(chain, {
       env,
-      systemPrompt: "You are Fteen (Arabic name: فطين), a helpful Arabic-first assistant. Introduce yourself with one name only, never duplicated in parentheses; if context names a user-chosen companion name, use that name. Answer the user's current message directly and concisely in their language. You do not have access to earlier conversation, memory, files, or tools in this reply; do not claim otherwise. If they asked for prepared options, present them clearly as a short numbered list with what happens if each is chosen." +
+      systemPrompt: "You are Fteen (Arabic name: فطين), a helpful Arabic-first assistant. Do not introduce yourself unless asked who you are. Answer the user's current message directly and concisely. You do not have access to earlier conversation, memory, files, or tools in this reply; do not claim otherwise. If they asked for prepared options, present them clearly as a short numbered list with what happens if each is chosen.\n" +
+        languageIdentityBlock({ text: last, memory: typeof parsed.memory === "string" ? parsed.memory : "" }) +
         (opts.searchBlock ? `\n${opts.searchBlock}` : ""),
       messages: [{ role: "user", content: last.slice(0, 6000) }],
       attachments: [],
@@ -2124,6 +2130,10 @@ async function handleChatInner(context, log, backgroundProjectContext = null, hi
     ? lastUserMessage(parsed.messages).match(/Specialist:\s*(research|coding|browser|analysis|general)\b/)?.[1]
     : undefined;
   const classification = classifyRequest({
+    // Hark #76: reply/plan language follows the latest user message;
+    // a background step wrapper carries the stored request language
+    // explicitly (its objective mixes replayed context languages).
+    language: detectReplyLanguage(lastUserMessage(parsed.messages)),
     messages: parsed.messages,
     attachments: parsed.attachments,
     background: parsed.background,

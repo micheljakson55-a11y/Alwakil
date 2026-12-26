@@ -168,6 +168,7 @@ test("log line: trace is capped and a completed run stays ok with no stop_reason
 test("identity prompt: one name only, chosen companion name wins (Hark #45.1)", () => {
   const src = readFileSync(new URL("../functions/api/chat.js", import.meta.url), "utf8");
   assert.ok(!src.includes("You are Fteen (فطين)"), "no duplicated-name identity line");
-  assert.match(src, /never duplicate it in parentheses/);
+  assert.match(src, /never duplicate a name in parentheses/);
+  assert.match(src, /do not introduce yourself unless the user explicitly asks/);
   assert.match(src, /companion name the user chose/);
 });

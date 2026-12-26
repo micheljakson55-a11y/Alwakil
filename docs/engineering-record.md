@@ -496,3 +496,32 @@ backlog #4 (continuation) unless Hark severity reorders it.
   #34 slice 3 (needs TASK_RUNNER binding). Hark retest #74: 10-section
   report inline numbered 1–10 complete; summarize-file inline;
   explicit PDF/file report with summary bubble.
+
+## Cycle 2026-12-26 05:11 +03 (Glint autonomous) — reply language + one name (#76, v88)
+- Discovered: v87 live (health ok, sw v87, pointsDisabled). #76 root
+  causes confirmed in code: prompts only said "answer in the user's
+  language" while system prompt + client memory hint told the model
+  to introduce itself with two names on offer (Fteen + chosen
+  companion); background tasks stored metadata.language but the
+  worker never read it, and its objective mixed Arabic replayed
+  context with the English request, so results returned Arabic
+  opening «أنا فطين.».
+- Changed: functions/_agent/language.js — deterministic latest-
+  message language detection (explicit "in English/بالعربية" wins,
+  worker marker, letter balance, fallback), explicit THIS-turn
+  reply-language + one-name/no-self-introduction block injected on
+  agent, plain and stripped-rescue routes; classification language
+  from the latest message; companion name stored in task metadata;
+  worker stamps Reply language/Assistant name into every step
+  (plan/replan/summary included) with legacy-task fallback to
+  requestText/Current-request; stripSelfIntroduction backstop in
+  sanitizeFinalText and worker final result (apologies and bare
+  who-are-you answers untouched); client memory hint aligned.
+- Verified: tests/reply-language.test.mjs 5/5 (Hark acceptance
+  prompts, block, strip cases, worker steps/summary, wiring);
+  full suite/check counts in PR. Points stay disabled, no env changes.
+- Remaining: #77 settings persistence/back/owner row, #78 schedules,
+  #79 memory clear recall, #80 tasks dialog, #39 decision-card
+  fields, #34 slice 3 (needs TASK_RUNNER binding). Hark retest #76:
+  English request → English answer + English background result,
+  no «أنا …» opening, one name only.
