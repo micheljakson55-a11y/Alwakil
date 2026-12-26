@@ -318,3 +318,23 @@ backlog #4 (continuation) unless Hark severity reorders it.
   in PR. Points stay disabled.
 - Remaining: #34 DO task runtime, #36 plan evidence (owner dashboard),
   #28 background continuation enqueue. Hark retest #45.
+
+## Cycle 2026-12-26 (Glint main-chat delegation) — #28 background continuation, v77
+- Changed: background partial steps now checkpoint exact contents+ledger
+  like foreground. chat.js owner = server-verified task-record owner
+  (ProjectContext), token issued in worker non-stream payload, consumed
+  single-use before billing, refused = honest 409. Orchestrator allows
+  manifest-run checkpoint/resume only when continuation owner matches
+  trusted context; background TTL 24h (queue pickup), foreground 1h.
+  Worker stores token on inserted continuation step (server-side record
+  only), sends it in the step call, clears after use/terminal failure;
+  expired 409 closes the step honestly partial with parent result (no
+  silent label-only restart, no repeated calls). gate.js strips
+  continuationToken from every client task payload incl. DEBUG_TASKS.
+- Verified: regression tests in tests/continuation-wiring.test.mjs
+  (background exact resume, ledger blocks repeat write, other-owner
+  refused, owner-mismatch no token, token absent from public task) and
+  tests/tasks-worker.test.mjs (token lifecycle, expiry partial,
+  malformed token dropped). Full suite/check in PR. Points disabled.
+- Remaining: #34 DO-per-task (CAS single-use), timeout-mid-tool
+  checkpoint gap, #36 owner plan evidence. Hark retest #28 background.
