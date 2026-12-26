@@ -1,0 +1,2 @@
+import test from "node:test";import assert from "node:assert/strict";import{readFileSync}from"node:fs";
+test("decision fields plain",()=>{assert.match(readFileSync("functions/_tools/approval-requests.js","utf8"),/slice\(0,1000\)/);assert.match(readFileSync("functions/_agent/orchestrator.js","utf8"),/summary:describeApproval/);const app=readFileSync("app.js","utf8");assert.match(app,/apLabels/);assert.match(app,/الموضوع/);});

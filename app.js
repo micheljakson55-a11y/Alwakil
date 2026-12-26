@@ -1581,7 +1581,7 @@
         frame.addEventListener("load", function () {
           setTimeout(sendPreview, 300);
         });
-        frame.src = "/preview?v=92";
+        frame.src = "/preview?v=93";
         body.appendChild(frame);
       } else {
         var srcNote = document.createElement("p");
@@ -1956,13 +1956,16 @@
       var ap = document.createElement("div"); ap.className = "approval-request";
       var apText = document.createElement("pre"); apText.dir = "auto";
       var apArgs = task.approvalRequest.args || {};
-      var apLines = Object.keys(apArgs).map(function (k) {
+      var apLabels = prefs.lang === "ar" ? {to:"إلى",cc:"نسخة إلى",subject:"الموضوع",body:"النص",text:"النص",title:"العنوان",name:"الاسم",email:"البريد",date:"التاريخ",time:"الوقت"} : {to:"To",cc:"Cc",subject:"Subject",body:"Body",text:"Text",title:"Title",name:"Name",email:"Email",date:"Date",time:"Time"};
+      var apOrder = ["to","cc","subject","title","name","email","date","time","body","text"];
+      var apKeys = apOrder.filter(function(k){return k in apArgs;}).concat(Object.keys(apArgs).filter(function(k){return apOrder.indexOf(k)<0;}));
+      var apLines = apKeys.map(function (k) {
         var v = apArgs[k];
-        return k + ": " + (Array.isArray(v) ? v.join(", ")
+        return (apLabels[k]||k) + ": " + (Array.isArray(v) ? v.join(", ")
           : v && typeof v === "object" ? (v.dateTime || v.date || v.email || v.name || "")
           : String(v == null ? "" : v));
       }).filter(function (line) { return line.split(": ").slice(1).join(": "); });
-      apText.textContent = [task.approvalRequest.summary || task.approvalRequest.tool]
+      apText.textContent = [task.approvalRequest.summary && task.approvalRequest.summary !== task.approvalRequest.tool ? task.approvalRequest.summary : t("decisionTitle")]
         .concat(apLines).join("\n");
       var apRow = document.createElement("div"); apRow.className = "approval-actions";
       ["approve", "reject"].forEach(function(decision) {
