@@ -175,7 +175,7 @@
       try {
         new Notification(notification.title || "Fteen", {
           body: notification.body || "", tag: notification.id,
-          icon: "/icons/icon-192.png?v=92"
+          icon: "/icons/icon-192.png?v=93"
         });
       } catch (e) { /* in-app inbox remains */ }
     };
@@ -184,7 +184,7 @@
         if (reg && reg.showNotification) {
           reg.showNotification(notification.title || "Fteen", {
             body: notification.body || "", tag: notification.id,
-            icon: "/icons/icon-192.png?v=92"
+            icon: "/icons/icon-192.png?v=93"
           }).catch(show);
         } else show();
       }).catch(show);
